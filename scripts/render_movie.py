@@ -108,7 +108,7 @@ def load(paths: list[Path], categories, start, end, trail_s) -> pd.DataFrame:
         for e in exprs:
             filt = e if filt is None else filt & e
         df = pads.dataset(str(p), format="parquet").to_table(
-            columns=["leg_id", "t", "lon", "lat"], filter=filt).to_pandas()
+            columns=["leg_id", "icao", "t", "lon", "lat"], filter=filt).to_pandas()
         # leg_id is only unique within one converter output; keep days apart.
         df["leg_id"] += i << 44
         frames.append(df)
@@ -146,6 +146,9 @@ def main() -> None:
     ap.add_argument("--line-width", type=float, default=0, help=">0 for antialiased lines (slower)")
     ap.add_argument("--tz", help="time zone for the on-screen clock (default depends on view)")
     ap.add_argument("--no-labels", action="store_true", help="omit plane count and clock")
+    ap.add_argument("--highlight", nargs=2, action="append", default=[], metavar=("START", "END"),
+                    help="tint the clock red between two local times, e.g. "
+                         "--highlight '2026-11-13 15:54' '2026-11-13 20:15' (repeatable)")
     ap.add_argument("--crf", type=int, default=18, help="x264 quality, lower = better (default 18)")
     opts = ap.parse_args()
 
@@ -153,6 +156,11 @@ def main() -> None:
     tz = ZoneInfo(opts.tz or view["tz"])
     categories = None if opts.categories == "all" else [c.strip() for c in opts.categories.split(",") if c.strip()]
     trail_s = opts.trail * 60
+    highlights = []
+    for a, b in opts.highlight:
+        ha, hb = (datetime.fromisoformat(v).replace(tzinfo=tz).timestamp() for v in (a, b))
+        highlights.append((ha, hb))
+
     if opts.day:
         start, end = local_day_window(opts.day, opts.day_start, tz)
     else:
@@ -178,14 +186,12 @@ def main() -> None:
     leg = df["leg_id"].to_numpy()
     t = df["t"].to_numpy()
 
-    # Leg lifetimes, for the "N planes" counter.
-    g = df.groupby("leg_id")["t"]
-    leg_start = np.sort(g.min().to_numpy())
-    leg_end = np.sort(g.max().to_numpy())
+    # Aircraft ids as small integers, for the "N planes" counter.
+    ac = pd.factorize(df["icao"])[0].astype(np.int32)
 
     # Global time order so each frame's window is a contiguous slice.
     order = np.argsort(t, kind="stable")
-    t, x, y, leg = t[order], np.asarray(x)[order], np.asarray(y)[order], leg[order]
+    t, x, y, leg, ac = t[order], np.asarray(x)[order], np.asarray(y)[order], leg[order], ac[order]
     del df, order
     print(f"prepared ({time.time() - t0:.1f}s)", file=sys.stderr)
 
@@ -241,13 +247,17 @@ def main() -> None:
             rgb = empty.copy()
 
         if not opts.no_labels:
-            planes = int(np.searchsorted(leg_start, T, side="right") - np.searchsorted(leg_end, T, side="left"))
+            # Distinct aircraft reporting in the last 90s. Counting legs alive at instant T
+            # undercounts at day-file boundaries, where every leg ends and restarts.
+            a, b = np.searchsorted(t, [T - 90, T], side="right")
+            planes = len(np.unique(ac[a:b]))
             local = datetime.fromtimestamp(T, tz)
             img = Image.fromarray(rgb)
             d = ImageDraw.Draw(img)
             d.text((margin, height - margin), f"{planes:,} planes", font=font, fill=(200, 200, 200), anchor="ls")
+            clock_color = (255, 85, 70) if any(a <= T <= b for a, b in highlights) else (200, 200, 200)
             d.text((width - margin, height - margin), local.strftime("%-d %b  %-H:%M %Z"), font=font,
-                   fill=(200, 200, 200), anchor="rs")
+                   fill=clock_color, anchor="rs")
             rgb = np.asarray(img)
 
         ffmpeg.stdin.write(np.ascontiguousarray(rgb).tobytes())

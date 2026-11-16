@@ -161,6 +161,9 @@ def main() -> None:
         ha, hb = (datetime.fromisoformat(v).replace(tzinfo=tz).timestamp() for v in (a, b))
         highlights.append((ha, hb))
 
+    if len(opts.parquet) > 1 and not (opts.day or opts.start or opts.end):
+        print(f"warning: {len(opts.parquet)} Parquet folders but no --day, --start or --end; rendering the whole "
+              "span of all of them. For one local day, add e.g. --day YYYY-MM-DD", file=sys.stderr)
     if opts.day:
         start, end = local_day_window(opts.day, opts.day_start, tz)
     else:

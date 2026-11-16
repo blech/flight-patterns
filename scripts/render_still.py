@@ -139,6 +139,9 @@ def main() -> None:
     view = VIEWS[opts.view]
     t0 = time.time()
 
+    if len(opts.parquet) > 1 and not (opts.day or opts.start or opts.end):
+        print(f"warning: {len(opts.parquet)} Parquet folders but no --day, --start or --end; rendering the whole "
+              "span of all of them. For one local day, add e.g. --day YYYY-MM-DD", file=sys.stderr)
     if opts.day:
         start, end = local_day_window(opts.day, opts.day_start, ZoneInfo(view["tz"]))
     else:

@@ -31,3 +31,97 @@ def test_several_regions_need_pattern(tmp_path):
     day = two_region_day(tmp_path / "day")
     with pytest.raises(SystemExit):
         main([str(day), "-o", str(tmp_path / "out"), "--region", "us", "--region", "europe"])
+
+
+# ---- stream mode -------------------------------------------------------------------------------------------------
+from datetime import date
+
+from fixtures import two_region_day
+
+
+def fake_stream(tmp_path, n_extra=0, fail_after=None):
+    """Trace members as the release stream would yield them."""
+    day = two_region_day(tmp_path / "src")
+    items = [(f"./traces/{p.parent.name}/{p.name}", p.read_bytes()) for p in sorted(day.glob("traces/*/*.json"))]
+    items += [(f"./traces/zz/trace_full_{k:06x}.json", items[0][1]) for k in range(n_extra)]
+
+    def stream(urls):
+        for k, it in enumerate(items):
+            if fail_after is not None and k >= fail_after:
+                raise RuntimeError("download failed (curl exit 18)")
+            yield it
+    return stream
+
+
+@pytest.fixture
+def stream_env(tmp_path, monkeypatch):
+    import releases
+    published = {date(2026, 11, d) for d in (15, 16, 17)}
+    monkeypatch.setattr(releases, "release",
+                        lambda d, probe=None: (f"v{d}", [f"https://x/{d}.tar.aa"], 100) if d in published else None)
+    monkeypatch.setattr(releases, "newest_published", lambda today, probe=None, back=7: max(published))
+    monkeypatch.setattr(releases, "stream_traces", fake_stream(tmp_path))
+    return tmp_path
+
+
+def stream_args(tmp, *extra):
+    return ["-o", f"{tmp}/pq/{{date}}-{{region}}", "--region", "us", "--region", "europe", "-j", "1",
+            "--min-traces", "1", "--retry-pause", "0", *extra]
+
+
+def test_stream_writes_both_regions(stream_env):
+    from traces_to_parquet import main
+    main(["--stream", "2026-11-16", *stream_args(stream_env)])
+    assert set(read(stream_env / "pq/2026-11-16-us").icao) == {"a0000a"}
+    assert set(read(stream_env / "pq/2026-11-16-europe").icao) == {"40000b"}
+    assert not list((stream_env / "pq").glob("*.tmp-*"))
+
+
+def test_stream_cut_short_leaves_nothing(stream_env, monkeypatch):
+    import releases
+    from traces_to_parquet import main
+    monkeypatch.setattr(releases, "stream_traces", fake_stream(stream_env / "s2", n_extra=10, fail_after=5))
+    with pytest.raises(SystemExit) as e:
+        main(["--stream", "2026-11-16", *stream_args(stream_env)])
+    assert e.value.code == 1
+    assert not (stream_env / "pq").exists() or not list((stream_env / "pq").iterdir())
+
+
+def test_min_traces_guard(stream_env):
+    from traces_to_parquet import main
+    args = stream_args(stream_env)
+    args[args.index("--min-traces") + 1] = "10"
+    with pytest.raises(SystemExit):
+        main(["--stream", "2026-11-16", *args])
+    assert not (stream_env / "pq").exists() or not list((stream_env / "pq").iterdir())
+
+
+def test_stream_new_skips_unpublished(stream_env):
+    from traces_to_parquet import main
+    for r in ("us", "europe"):
+        (stream_env / f"pq/2026-11-15-{r}").mkdir(parents=True)
+    (stream_env / "pq/2026-11-16-us").mkdir()  # europe missing: 16 still counts as not done
+    main(["--stream-new", *stream_args(stream_env, "--force")])
+    names = sorted(p.name for p in (stream_env / "pq").iterdir())
+    assert names == ["2026-11-15-europe", "2026-11-15-us", "2026-11-16-europe", "2026-11-16-us",
+                     "2026-11-17-europe", "2026-11-17-us"]
+    assert list((stream_env / "pq/2026-11-17-us").glob("*.parquet"))
+
+
+def test_stream_new_nothing_new(stream_env, capsys):
+    from traces_to_parquet import main
+    for r in ("us", "europe"):
+        (stream_env / f"pq/2026-11-17-{r}").mkdir(parents=True)
+    main(["--stream-new", *stream_args(stream_env)])
+    assert "nothing new" in capsys.readouterr().err
+
+
+def test_existing_day_skipped_without_force(stream_env, capsys):
+    from traces_to_parquet import main
+    main(["--stream", "2026-11-16", *stream_args(stream_env)])
+    first = read(stream_env / "pq/2026-11-16-us")
+    main(["--stream", "2026-11-16", *stream_args(stream_env)])
+    assert "already converted" in capsys.readouterr().err
+    main(["--stream", "2026-11-16", *stream_args(stream_env, "--force")])
+    assert read(stream_env / "pq/2026-11-16-us").equals(first)
+    assert not list((stream_env / "pq").glob("*.old-*"))

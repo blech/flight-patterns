@@ -93,3 +93,32 @@ def nyc_fixture(dirpath: Path) -> Path:
     rows += racetrack(T_NYC + 60, 40.9, -73.6, 13000, 3, leg_id=3, icao="a00003")
     rows += straight(T_NYC, 40.64, -73.78, 42.36, -71.0, 40, leg_id=2, icao="a00002")
     return write_parquet(dirpath, rows)
+
+
+def write_trace(day_dir: Path, icao: str, base: float, points: list[tuple], reg="N1", typ="A320") -> Path:
+    """A readsb trace_full file: points are (dt, lat, lon, alt, gs, track[, details])."""
+    import gzip
+    import json
+    rows = []
+    for k, p in enumerate(points):
+        dt, lat, lon, alt, gs, track = p[:6]
+        details = p[6] if len(p) > 6 else ({"flight": "TST1    ", "category": "A3"} if k == 0 else None)
+        rows.append([dt, lat, lon, alt, gs, track, 0, 0, details])
+    d = Path(day_dir) / "traces" / icao[-2:]
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"trace_full_{icao}.json"
+    path.write_bytes(gzip.compress(json.dumps({"icao": icao, "timestamp": base, "r": reg, "t": typ,
+                                               "trace": rows}).encode()))
+    return path
+
+
+def line_points(lat0, lon0, lat1, lon1, n=40, step=10, alt=30000):
+    return [(k * step, lat0 + (lat1 - lat0) * k / (n - 1), lon0 + (lon1 - lon0) * k / (n - 1), alt, 450.0, 45.0)
+            for k in range(n)]
+
+
+def two_region_day(day_dir: Path, base: float = 1794528000.0) -> Path:
+    """One aircraft over New York, one over London."""
+    write_trace(day_dir, "a0000a", base, line_points(40.6, -74.0, 40.9, -73.5))
+    write_trace(day_dir, "40000b", base, line_points(51.3, -0.6, 51.6, 0.2))
+    return Path(day_dir)

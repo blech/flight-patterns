@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["datashader>=0.16", "pandas", "pyarrow>=17", "pyproj", "pillow", "numpy"]
+# dependencies = ["datashader>=0.16", "pandas", "pyarrow>=17", "pyproj", "pillow", "numpy", "orjson"]
 # ///
 """Render a Koblin-style still image of flight traces with datashader.
 
@@ -10,6 +10,9 @@ Usage:
     uv run scripts/render_still.py parquet/2026-11-12-us parquet/2026-11-13-us -o renders/2026-11-12-us.png --day 2026-11-12
     uv run scripts/render_still.py parquet/2026-11-13-us -o renders/13-evening.png --start 2026-11-13T20:00 --end 2026-11-14T00:00
     uv run scripts/render_still.py parquet/2026-11-12-us -o renders/all.png --categories all --width 8000
+    # zoomed on New York over land, state lines and runways (clock/day time zone from the nearest airport)
+    uv run scripts/render_still.py parquet/2026-11-12-us -o renders/nyc.png --bbox=-75.2,39.8,-72.4,41.6 \
+        --start 2026-11-12T15:00 --end 2026-11-12T19:00 --basemap land,states,runways
 
 Every leg is drawn as a polyline; datashader counts how many lines cross each
 pixel and the counts are tone-mapped onto a black -> blue -> white ramp.
@@ -21,7 +24,6 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import datashader as ds
 import datashader.transfer_functions as tf
@@ -32,7 +34,8 @@ import pyarrow.dataset as pads
 from PIL import Image
 from pyproj import Transformer
 
-from flightgeo import VIEWS, local_day_window, parse_time, view_extent
+from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, parse_layers
+from flightgeo import VIEWS, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin-ish: faint blue lines, saturating to lavender and white at hubs/corridors.
 PALETTES = {
@@ -44,7 +47,8 @@ PALETTES = {
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
 
 
-def load_points(path: Path, categories: list[str] | None, start: float | None, end: float | None) -> pd.DataFrame:
+def load_points(path: Path, categories: list[str] | None, start: float | None, end: float | None,
+                area: tuple[float, float, float, float] | None = None, columns=("leg_id", "t", "lon", "lat")) -> pd.DataFrame:
     dataset = pads.dataset(str(path), format="parquet")
     filt = None
 
@@ -58,7 +62,10 @@ def load_points(path: Path, categories: list[str] | None, start: float | None, e
         add(pc.field("t") >= start)
     if end is not None:
         add(pc.field("t") < end)
-    table = dataset.to_table(columns=["leg_id", "t", "lon", "lat"], filter=filt)
+    if area is not None:
+        w, so, e, n = area
+        add((pc.field("lon") >= w) & (pc.field("lon") <= e) & (pc.field("lat") >= so) & (pc.field("lat") <= n))
+    table = dataset.to_table(columns=list(columns), filter=filt)
     df = table.to_pandas()
     # Part files are written leg by leg in time order, but don't rely on it.
     if not (df["leg_id"].is_monotonic_increasing):
@@ -81,20 +88,59 @@ def with_breaks(x: np.ndarray, y: np.ndarray, leg: np.ndarray) -> tuple[np.ndarr
     return xo, yo
 
 
-def load(paths: list[Path], categories, start, end) -> pd.DataFrame:
+def load_area(view: dict, is_bbox: bool):
+    """Only load points near a --bbox (half its size around it); preset views load everything, as before."""
+    if not is_bbox:
+        return None
+    w, s, e, n = view["bbox"]
+    mx, my = (e - w) / 2, (n - s) / 2
+    return (w - mx, s - my, e + mx, n + my)
+
+
+def select_spans(df: pd.DataFrame, spans: pd.DataFrame) -> pd.DataFrame:
+    """Keep points of each span's aircraft inside [t0, t1]; each span becomes its own line (leg_id = span number)."""
+    df = df.sort_values(["icao", "t"], kind="stable").reset_index(drop=True)
+    icao = df["icao"].to_numpy()
+    t = df["t"].to_numpy()
+    keep, ids = [], []
+    sp = spans.sort_values(["icao", "t0"]).reset_index(drop=True)
+    lo_by = {k: v for k, v in zip(*np.unique(icao, return_index=True))}
+    hi_by = {k: v for k, v in zip(*np.unique(icao[::-1], return_index=True))}
+    for k, r in enumerate(sp.itertuples()):
+        if r.icao not in lo_by:
+            continue
+        a, b = lo_by[r.icao], len(icao) - hi_by[r.icao]
+        i = a + np.searchsorted(t[a:b], r.t0, side="left")
+        j = a + np.searchsorted(t[a:b], r.t1, side="right")
+        keep.append(np.arange(i, j))
+        ids.append(np.full(j - i, k, dtype=np.int64))
+    if not keep:
+        return df.iloc[0:0]
+    idx = np.concatenate(keep)
+    out = df.iloc[idx].copy()
+    out["leg_id"] = np.concatenate(ids)
+    return out.sort_values(["leg_id", "t"], kind="stable").reset_index(drop=True)
+
+
+def load(paths: list[Path], categories, start, end, area=None, spans: pd.DataFrame | None = None) -> pd.DataFrame:
     frames = []
+    cols = ("leg_id", "icao", "t", "lon", "lat") if spans is not None else ("leg_id", "t", "lon", "lat")
     for i, p in enumerate(paths):
-        f = load_points(p, categories, start, end)
+        f = load_points(p, categories, start, end, area, cols)
         f["leg_id"] += i << 44  # leg_id is only unique within one converter output
         frames.append(f)
-    return pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+    df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+    return select_spans(df, spans) if spans is not None else df
 
 
 def render(paths: list[Path], view: dict, width: int, categories, start, end, palette: str = "koblin",
-           how: str = "log", line_width: float = 0, log=lambda msg: None) -> np.ndarray:
-    """Draw every leg in the window as a density image; returns an HxWx3 uint8 array."""
+           how: str = "log", line_width: float = 0, log=lambda msg: None, basemap: list[str] | None = None,
+           spans: pd.DataFrame | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE) -> np.ndarray:
+    """Draw every leg in the window as a density image; returns an HxWx3 uint8 array.
+    basemap: layers drawn underneath; spans (icao, t0, t1): draw only those parts of those aircraft's tracks."""
     t0 = time.time()
-    df = load(paths, categories, start, end)
+    is_bbox = view not in VIEWS.values()
+    df = load(paths, categories, start, end, load_area(view, is_bbox), spans)
     if df.empty:
         raise ValueError("no points match the filters")
     log(f"loaded {len(df):,} points, {df['leg_id'].nunique():,} legs  ({time.time() - t0:.1f}s)")
@@ -114,14 +160,26 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
 
     img = tf.shade(agg, cmap=PALETTES[palette], how=how)
     img = tf.set_background(img, "black")
-    return np.asarray(img.to_pil().convert("RGB"))
+    rgb = np.asarray(img.to_pil().convert("RGB"))
+    if basemap:
+        base = draw_basemap(basemap, view["bbox"], transformer, (x0, y0, x1, y1), width, height, aero=aero,
+                            cache_dir=cache_dir)
+        rgb = np.maximum(base, rgb)
+    return rgb
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("parquet", type=Path, nargs="+", help="Parquet directories from traces_to_parquet.py")
     ap.add_argument("-o", "--out", type=Path, required=True, help="output PNG")
-    ap.add_argument("--view", choices=sorted(VIEWS), default="us")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--view", choices=sorted(VIEWS), help="preset area (default us)")
+    g.add_argument("--bbox", help="frame this box instead, W,S,E,N in degrees (local equal-area projection); write --bbox=W,... "
+                   "when W is negative")
+    ap.add_argument("--tz", help="time zone for --day (default: the view's, or for --bbox the nearest airport's)")
+    ap.add_argument("--basemap", help="layers to draw underneath, comma list of land,states,runways")
+    ap.add_argument("--aero", type=Path, default=AERO_PATH, help="runways source (airportcity aero.geojsonseq)")
+    ap.add_argument("--t100-db", type=Path, help="t100.db, for --bbox time zones (default ../t100/t100.db)")
     ap.add_argument("--width", type=int, default=3000, help="image width in pixels (default 3000)")
     ap.add_argument("--categories", default=",".join(AIRLINER_CATEGORIES),
                     help="comma-separated ADS-B categories, or 'all' (default A3,A4,A5)")
@@ -138,19 +196,23 @@ def main() -> None:
     opts = ap.parse_args()
 
     categories = None if opts.categories == "all" else [c.strip() for c in opts.categories.split(",") if c.strip()]
-    view = VIEWS[opts.view]
+    try:
+        view, tz = view_and_tz(opts.view, opts.bbox, opts.tz, opts.t100_db)
+        layers = parse_layers(opts.basemap)
+    except ValueError as e:
+        ap.error(str(e))
     t0 = time.time()
 
     if len(opts.parquet) > 1 and not (opts.day or opts.start or opts.end):
         print(f"warning: {len(opts.parquet)} Parquet folders but no --day, --start or --end; rendering the whole "
               "span of all of them. For one local day, add e.g. --day YYYY-MM-DD", file=sys.stderr)
     if opts.day:
-        start, end = local_day_window(opts.day, opts.day_start, ZoneInfo(view["tz"]))
+        start, end = local_day_window(opts.day, opts.day_start, tz)
     else:
         start, end = parse_time(opts.start), parse_time(opts.end)
     try:
         rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
-                     opts.line_width, log=lambda m: print(m, file=sys.stderr))
+                     opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero)
     except ValueError as e:
         sys.exit(str(e))
     opts.out.parent.mkdir(parents=True, exist_ok=True)

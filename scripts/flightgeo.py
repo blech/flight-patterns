@@ -70,3 +70,28 @@ def transformer_for(view: dict) -> Transformer:
 def metres_per_pixel(view: dict, width: int) -> float:
     x0, _, x1, _ = view_extent(view["bbox"], transformer_for(view))
     return (x1 - x0) / width
+
+
+def view_and_tz(view_name: str | None, bbox: str | None, tz_name: str | None, t100_db=None) -> tuple[dict, ZoneInfo]:
+    """The view for --view or --bbox, and the time zone for its clock and --day: --tz if given, else the view's,
+    else (for a box) that of the airport nearest its centre."""
+    if bbox:
+        view = bbox_view(parse_bbox(bbox))
+    else:
+        view = VIEWS[view_name or "us"]
+    if tz_name:
+        return view, ZoneInfo(tz_name)
+    if view["tz"]:
+        return view, ZoneInfo(view["tz"])
+    from airports import T100_DB, tz_near
+    w, s, e, n = view["bbox"]
+    return view, ZoneInfo(tz_near((s + n) / 2, (w + e) / 2, t100_db or T100_DB))
+
+
+def exposure_scale(view: dict, width: int, is_bbox: bool) -> float:
+    """Multiplier for the movie's --exposure. Smaller pixels collect fewer position reports each: the preset views
+    scale by width (tuned at 960 px); a --bbox scales by ground resolution relative to the us view at 960 px, so a
+    given --exposure looks alike at any zoom."""
+    if not is_bbox:
+        return width / 960
+    return metres_per_pixel(VIEWS["us"], 960) / metres_per_pixel(view, width)

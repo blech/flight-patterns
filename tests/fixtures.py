@@ -84,7 +84,7 @@ def straight(t0, lat0, lon0, lat1, lon1, minutes, step_s=4, leg_id=2, icao="a000
                  **kw) for k in range(n + 1)]
 
 
-T_NYC = 1763002800.0  # 2026-11-13 03:00 UTC (22:00 EST on the 12th)
+T_NYC = 1763002800.0  # 2025-11-13 03:00 UTC (22:00 EST on the 12th)
 JFK = (40.64, -73.78)
 
 

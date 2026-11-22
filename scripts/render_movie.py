@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["datashader>=0.16", "pandas", "pyarrow>=17", "pyproj", "pillow", "numpy"]
+# dependencies = ["datashader>=0.16", "pandas", "pyarrow>=17", "pyproj", "pillow", "numpy", "orjson"]
 # ///
 """Render a Koblin-style movie of moving flight trails.
 
@@ -15,6 +15,10 @@ Usage:
     # one Eastern day, 03:00 to 03:00 (spans two UTC files, so pass both)
     uv run scripts/render_movie.py parquet/2026-11-12-us parquet/2026-11-13-us -o renders/2026-11-12-us.mp4 \
         --day 2026-11-12
+
+    # zoomed on New York over a basemap; the clock shows the nearest airport's time zone
+    uv run scripts/render_movie.py parquet/2026-11-12-us -o renders/nyc.mp4 --bbox=-75.2,39.8,-72.4,41.6 \
+        --start 2026-11-12T16:00 --end 2026-11-12T18:00 --basemap land,states,runways --width 960
 
 Frames are piped straight into ffmpeg (must be on PATH).
 """
@@ -37,7 +41,8 @@ import pyarrow.dataset as pads
 from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 
-from flightgeo import VIEWS, local_day_window, parse_time, view_extent
+from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, parse_layers
+from flightgeo import VIEWS, exposure_scale, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin's trail style: dim green-grey tails rising to white heads.
 PALETTES = {
@@ -61,7 +66,16 @@ def make_lut(colors: list[str], n: int = 256) -> np.ndarray:
     return np.stack([np.interp(x, stops, rgb[:, k]) for k in range(3)], axis=1).astype(np.uint8)
 
 
-def load(paths: list[Path], categories, start, end, trail_s) -> pd.DataFrame:
+def load_area(view: dict):
+    """Only load points near a --bbox (half its size around it); preset views load everything, as before."""
+    if view in VIEWS.values():
+        return None
+    w, s, e, n = view["bbox"]
+    mx, my = (e - w) / 2, (n - s) / 2
+    return (w - mx, s - my, e + mx, n + my)
+
+
+def load(paths: list[Path], categories, start, end, trail_s, area=None) -> pd.DataFrame:
     frames = []
     for i, p in enumerate(paths):
         filt = None
@@ -73,6 +87,10 @@ def load(paths: list[Path], categories, start, end, trail_s) -> pd.DataFrame:
             exprs.append(pc.field("t") >= start - trail_s)
         if end is not None:
             exprs.append(pc.field("t") <= end)
+        if area is not None:
+            w, so, e, n = area
+            exprs.append((pc.field("lon") >= w) & (pc.field("lon") <= e) & (pc.field("lat") >= so)
+                         & (pc.field("lat") <= n))
         for e in exprs:
             filt = e if filt is None else filt & e
         df = pads.dataset(str(p), format="parquet").to_table(
@@ -103,11 +121,12 @@ def frame_size(view: dict, width: int) -> tuple[int, int]:
 
 def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, start, end, *, step: float = 60,
            trail_min: float = 15, fade: float = 2.0, exposure: float = 0.6, palette: str = "koblin",
-           line_width: float = 0, labels: bool = True, highlights=(), log=lambda msg: None):
+           line_width: float = 0, labels: bool = True, highlights=(), log=lambda msg: None,
+           basemap: list[str] | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE):
     """Yield the movie's frames as HxWx3 uint8 arrays (size from frame_size). `exposure` is used as given."""
     t0 = time.time()
     trail_s = trail_min * 60
-    df = load(paths, categories, start, end, trail_s)
+    df = load(paths, categories, start, end, trail_s, load_area(view))
     if df.empty:
         raise ValueError("no points match the filters")
     if start is None:
@@ -147,6 +166,9 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
     log(f"{len(times)} frames, {width}x{height}")
 
     empty = np.zeros((height, width, 3), dtype=np.uint8)
+    if basemap:
+        empty = draw_basemap(basemap, view["bbox"], transformer, (x0, y0, x1, y1), width, height, aero=aero,
+                             cache_dir=cache_dir)
     for T in times:
         lo, hi = np.searchsorted(t, [T - trail_s, T], side="right")
         if hi - lo >= 2:
@@ -170,6 +192,8 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
             # Exposure tone map: additive light that saturates smoothly, same for every frame.
             v = 1.0 - np.exp(-v * exposure)
             rgb = lut[(v * 255).astype(np.uint8)]
+            if basemap:
+                rgb = np.maximum(empty, rgb)
         else:
             rgb = empty.copy()
 
@@ -193,7 +217,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("parquet", type=Path, nargs="+")
     ap.add_argument("-o", "--out", type=Path, required=True, help="output .mp4")
-    ap.add_argument("--view", choices=sorted(VIEWS), default="us")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--view", choices=sorted(VIEWS), help="preset area (default us)")
+    g.add_argument("--bbox", help="frame this box instead, W,S,E,N in degrees (local equal-area projection); write --bbox=W,... "
+                   "when W is negative")
+    ap.add_argument("--basemap", help="layers to draw underneath, comma list of land,states,runways")
+    ap.add_argument("--aero", type=Path, default=AERO_PATH, help="runways source (airportcity aero.geojsonseq)")
+    ap.add_argument("--t100-db", type=Path, help="t100.db, for --bbox time zones (default ../t100/t100.db)")
     ap.add_argument("--day", help="local date (YYYY-MM-DD) to render, from --day-start to the same time next day; "
                     "pass the Parquet for this day and the next")
     ap.add_argument("--day-start", default="03:00", help="local start time for --day (default 03:00)")
@@ -209,7 +239,8 @@ def main() -> None:
     ap.add_argument("--categories", default=",".join(AIRLINER_CATEGORIES), help="comma list or 'all'")
     ap.add_argument("--palette", choices=sorted(PALETTES), default="koblin")
     ap.add_argument("--line-width", type=float, default=0, help=">0 for antialiased lines (slower)")
-    ap.add_argument("--tz", help="time zone for the on-screen clock (default depends on view)")
+    ap.add_argument("--tz", help="time zone for the clock and --day (default: the view's, or for --bbox the "
+                    "nearest airport's)")
     ap.add_argument("--no-labels", action="store_true", help="omit plane count and clock")
     ap.add_argument("--highlight", nargs=2, action="append", default=[], metavar=("START", "END"),
                     help="tint the clock red between two local times, e.g. "
@@ -217,8 +248,11 @@ def main() -> None:
     ap.add_argument("--crf", type=int, default=18, help="x264 quality, lower = better (default 18)")
     opts = ap.parse_args()
 
-    view = VIEWS[opts.view]
-    tz = ZoneInfo(opts.tz or view["tz"])
+    try:
+        view, tz = view_and_tz(opts.view, opts.bbox, opts.tz, opts.t100_db)
+        layers = parse_layers(opts.basemap)
+    except ValueError as e:
+        ap.error(str(e))
     categories = None if opts.categories == "all" else [c.strip() for c in opts.categories.split(",") if c.strip()]
     highlights = []
     for a, b in opts.highlight:
@@ -233,13 +267,11 @@ def main() -> None:
     else:
         start, end = parse_time(opts.start), parse_time(opts.end)
     width, height = frame_size(view, opts.width)
-    # Smaller pixels collect fewer position reports each, so scale exposure with
-    # resolution: a given --exposure looks the same at any --width (tuned at 960px).
-    exposure = opts.exposure * width / 960
+    exposure = opts.exposure * exposure_scale(view, width, bool(opts.bbox))
     write_movie(frames(opts.parquet, view, opts.width, tz, categories, start, end, step=opts.step,
                        trail_min=opts.trail, fade=opts.fade, exposure=exposure, palette=opts.palette,
                        line_width=opts.line_width, labels=not opts.no_labels, highlights=highlights,
-                       log=lambda m: print(m, file=sys.stderr)),
+                       log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero),
                 width, height, opts.out, opts.fps, opts.crf)
 
 

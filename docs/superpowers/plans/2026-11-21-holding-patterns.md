@@ -330,7 +330,7 @@ turns = floor(|cum[end] - cum[start]| / 360); direction = "R" if cum increases e
   with no trail equals runway grey; pixel on a trail ≥ trail value); `test_spans_filter` (fixture with a racetrack
   and a straight leg, spans covering only the racetrack → no lit pixels along the straight leg).
 - [ ] **Step 2: Run TEST**, fail. **Step 3: Implement.** **Step 4: Run TEST**, pass.
-- [ ] **Step 5: Look at one real render:** `uv run scripts/render_still.py parquet/2026-11-12-us parquet/2026-11-13-us -o renders/test-nyc.png --bbox -75.2,39.8,-72.4,41.6 --start 2026-11-12T22:00 --end 2026-11-13T02:00 --basemap land,states,runways --width 1600`
+- [ ] **Step 5: Look at one real render:** `uv run scripts/render_still.py parquet/2026-11-12-us parquet/2026-11-13-us -o renders/test-nyc.png --bbox=-75.2,39.8,-72.4,41.6 --start 2026-11-12T22:00 --end 2026-11-13T02:00 --basemap land,states,runways --width 1600`
   and check (Read the PNG) that runways, coast and loops are visible and the map stays quieter than the trails.
 - [ ] **Step 6: Commit** "Render zoomed boxes over a basemap"
 

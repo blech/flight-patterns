@@ -4,7 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A reimplementation of Aaron Koblin's "Flight Patterns" visualisation, built daily from adsb.lol `globe_history` trace data. There is no package, build step, linter or test suite: just three standalone scripts in `scripts/`, each declaring its own dependencies inline (PEP 723 `# /// script` header) and run with `uv run`. Rendering movies also needs `ffmpeg` on PATH.
+A reimplementation of Aaron Koblin's "Flight Patterns" visualisation, built daily from adsb.lol `globe_history` trace data, plus an analysis that finds holding patterns and renders the unusual stacks. No package or build step: standalone scripts in `scripts/`, each declaring its own dependencies inline (PEP 723 `# /// script` header) and run with `uv run`. Shared modules in `scripts/` (`flightgeo.py`, `basemap.py`, `airports.py`) have no header; scripts import them because `uv run scripts/x.py` puts `scripts/` on `sys.path`, so a script that imports one must list that module's dependencies in its own header. Rendering movies needs `ffmpeg` on PATH.
+
+## Tests
+
+`tests/run.sh` runs the pytest suite with the scripts' dependencies (`tests/run.sh -k name` for one test). `tests/fixtures.py` builds synthetic Parquet (racetrack holds, straight legs). `tests/golden/*.npy` pin the existing `--view` render output: a change that alters them changes every preset render, so only regenerate them (delete and re-run) on purpose. Tests that need `../t100` or `../airportcity` data skip when it is absent.
 
 ## Pipeline
 
@@ -17,21 +21,41 @@ parquet/<date>-<region>/part-xx.parquet   (one points table, one row per positio
    │  uv run scripts/render_movie.py parquet/2026-11-12-us parquet/2026-11-13-us -o renders/x.mp4 --day 2026-11-12
    ▼
 renders/*.png, *.mp4
+
+Holding patterns:
+parquet/*-us …
+   │  uv run scripts/find_loops.py parquet/2026-11-1[2345]-us -o analysis/holds.parquet
+   ▼
+analysis/holds.parquet                    (one row per hold, all aircraft categories)
+   │  uv run scripts/rank_holds.py analysis/holds.parquet --days 2026-11-12..2026-11-15 -o analysis/
+   ▼
+analysis/places.csv, events.csv, …        (airliners only by default)
+   │  uv run scripts/report.py
+   ▼
+renders/report/index.html
 ```
 
-`data/`, `parquet/`, `renders/` and `inspiration/` (reference video/screenshot of Koblin's original) are gitignored. For a quick movie test, use a short `--start/--end` window and `--width 960`. Each script's docstring has more usage examples; `--help` lists all options.
+`data/`, `parquet/`, `renders/`, `analysis/` and `inspiration/` (reference video/screenshot of Koblin's original) are gitignored. For a quick movie test, use a short `--start/--end` window and `--width 960`. Each script's docstring has more usage examples; `--help` lists all options. Design and plan for the holding-pattern work: `docs/superpowers/specs/2026-11-21-holding-patterns-design.md`, `docs/superpowers/plans/2026-11-21-holding-patterns.md`.
 
 ## Key concepts that span scripts
 
 - **Legs.** `traces_to_parquet.py` splits each aircraft's trace into continuous legs: a new leg starts on readsb's new-leg flag, a gap over `--max-gap`, an antimeridian crossing, landing (ground points dropped unless `--keep-ground`), or leaving/re-entering the region bbox. Points implying speeds over `--max-speed` are dropped as glitches. Renderers draw each leg as a separate polyline by inserting NaN breaks between legs before calling datashader's `canvas.line`.
-- **`leg_id` is only unique within one converter output** (`shard_index << 32 | counter`). When renderers load several Parquet folders, they add `i << 44` per folder to keep IDs apart. Preserve this if touching loading code.
-- **Days are UTC files, but renders use local days.** adsb.lol files cover a UTC day, so one local day (`--day`, starting at `--day-start`, default 03:00 local) spans two Parquet folders; pass both. The window is computed from local wall-clock time so it survives DST. Passing several folders without `--day/--start/--end` renders their whole span (the scripts warn). `--start/--end` are UTC.
-- **Views vs regions.** The converter's `REGIONS` are generous clipping boxes; the renderers' `VIEWS` are tighter framing boxes, each with an equal-area projection and a default time zone (`us` → EPSG:5070 / America/New_York, `europe` → EPSG:3035, `world` → EPSG:8857). The view's bbox is projected (densified edges) to get the canvas extent and aspect ratio.
-- **Category filter.** Renderers default to ADS-B categories A3–A5 (airliners); `--categories all` disables it.
-- **Duplicated helpers.** Because each script is self-contained, `VIEWS`, `parse_time`, `local_day_window` and `view_extent` are copied between `render_still.py` and `render_movie.py`. Change both together.
+- **`leg_id` is only unique within one converter output** (`shard_index << 32 | counter`). When renderers or `find_loops.py` load several Parquet folders, they add `i << 44` per folder to keep IDs apart, so a `leg_id` in `holds.parquet` does not match a renderer's; join holds to points by `icao` and time instead (`render_still.render(spans=…)` does).
+- **Days are UTC files, but renders and rankings use local days.** adsb.lol files cover a UTC day, so one local day (`--day`, starting at `--day-start`, default 03:00 local) spans two Parquet folders; pass both. The window is computed from local wall-clock time so it survives DST. Passing several folders without `--day/--start/--end` renders their whole span (the scripts warn). `--start/--end` are UTC. Legs, and so holds, are cut at 00:00 UTC; holds are not joined across it.
+- **Views, boxes and regions.** The converter's `REGIONS` are generous clipping boxes; `flightgeo.VIEWS` are tighter framing boxes, each with an equal-area projection and a default time zone (`us` → EPSG:5070 / America/New_York, `europe` → EPSG:3035, `world` → EPSG:8857). `--bbox=W,S,E,N` frames any box in a LAEA projection centred on it, loads only nearby points, and takes its time zone from the nearest airport (`airports.tz_near`). Write `--bbox=` with `=` because US longitudes start with `-`.
+- **Category filter.** Renderers and `rank_holds.py` default to ADS-B categories A3–A5 (airliners); `--categories all` disables it. `find_loops.py` keeps every category.
+- **Exposure.** The movie scales `--exposure` by `width / 960` for preset views and by ground metres per pixel relative to the `us` view at 960 px for `--bbox` (`flightgeo.exposure_scale`), so zoomed movies aren't dark.
+
+## Holding-pattern analysis
+
+- `find_loops.py`: per leg, unwraps heading (`track`, else bearing between points) and finds spans that turn ≥ 360° within 10 min, inside a 1–15 km radius, changing altitude by no more than 3,000 ft (departure and approach spirals are rejected). A gap over 60 s breaks the turn. Consecutive loops at one place merge into a hold. A cheap whole-table prefilter (absolute turning within the window) skips most legs.
+- `rank_holds.py`: places = holds clustered by centre (leader clustering, 10 km, so a busy area doesn't chain into one place), labelled by nearest major airport. Events are scored per **airport area**, not per place: the most distinct aircraft holding anywhere in the area at once (each aircraft's holds merged if ≤ 5 min apart), per local day; usual = median over the `--days` span (days with none count as 0); score = peak − usual; each area appears once, on its best day, with a 2-hour window centred on the peak.
+- `airports.py`: major airports (top 100 per region by passengers) and areas come from the sibling T-100 project: `../t100/t100.db` (`airport_dir_year` 2025, BTS city markets in `airport_market`, so JFK/LGA/EWR are one "New York, NY" area; `openflights_airports` for coordinates and Olson `tz`) and `../t100/t_avia.db` (`pair_year` 2024 passengers, reporting airports only; European areas are airports within 60 km). IST and BER are missing from openflights and fall back to `airport_info` coordinates.
+- `basemap.py`: land/coast from Natural Earth TopoJSON in `../t100/static/globe/vendor/` (50m for boxes under 20° wide, else 110m), US state borders (arcs shared by two states) from `states-10m.json`, runways from `../airportcity/build/aero.geojsonseq` (scanned per box, cached in `analysis/runways/`). Composited under trails with `np.maximum`.
+- `report.py`: renders event stills (and movies for the top `--movies`), a map per region of hold spans only, and `renders/report/index.html`; existing renders are reused unless `--force`.
 
 ## Renderer specifics
 
-- `render_still.py`: counts lines per pixel (`ds.count()`) and shades with datashader's `tf.shade` (`--how log|eq_hist|cbrt|linear`).
-- `render_movie.py`: data is sorted globally by time so each frame's trail window (`--trail` minutes) is a contiguous `searchsorted` slice, then regrouped by leg. Points are weighted by age (`--fade` exponent) and summed; brightness uses a fixed exponential tone map (`1 - exp(-v * exposure)`), identical across frames so busy and quiet hours are comparable. Exposure is scaled by `width / 960` so a given `--exposure` looks the same at any resolution. Raw RGB frames are piped to an `ffmpeg` subprocess (libx264).
+- `render_still.py`: `render()` counts lines per pixel (`ds.count()`) and shades with datashader's `tf.shade` (`--how log|eq_hist|cbrt|linear`).
+- `render_movie.py`: `frames()` sorts data globally by time so each frame's trail window (`--trail` minutes) is a contiguous `searchsorted` slice, then regroups by leg. Points are weighted by age (`--fade` exponent) and summed; brightness uses a fixed exponential tone map (`1 - exp(-v * exposure)`), identical across frames so busy and quiet hours are comparable. `write_movie()` pipes raw RGB frames to an `ffmpeg` subprocess (libx264).
 - The movie's plane counter counts distinct aircraft (`icao`) reporting in the previous 90 s, not legs alive at the frame instant, because legs all end and restart at UTC day-file boundaries.

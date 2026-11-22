@@ -1,0 +1,166 @@
+"""Major airports, city areas and time zones, from the T-100 project's databases (stdlib only).
+
+US: busiest airports by passengers in t100.db `airport_dir_year`, grouped by BTS city market (`airport_market`).
+Europe: busiest reporting airports by passengers in t_avia.db `pair_year`, grouped by distance.
+Coordinates and Olson time zones come from t100.db `openflights_airports`.
+"""
+from __future__ import annotations
+
+import math
+import sqlite3
+import sys
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+T100_DB = ROOT.parent / "t100" / "t100.db"
+T_AVIA_DB = ROOT.parent / "t100" / "t_avia.db"
+
+# Same boxes as traces_to_parquet.py REGIONS (west, south, east, north).
+REGION_BBOX = {"us": (-135.0, 15.0, -55.0, 60.0), "europe": (-30.0, 30.0, 45.0, 72.0)}
+US_YEAR, EUROPE_YEAR = 2025, 2024  # newest full year in each database (t_avia's 2025 is UK only)
+
+
+@dataclass
+class Airport:
+    code: str
+    name: str
+    lat: float
+    lon: float
+    tz: str
+    area: str
+    area_name: str
+    region: str
+    passengers: int
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+
+def km_between(lat1, lon1, lat2, lon2) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 6371.0088 * 2 * math.asin(min(1.0, math.sqrt(a)))
+
+
+@lru_cache(maxsize=4)
+def _openflights(t100_db: Path) -> dict[str, tuple]:
+    con = connect(t100_db)
+    rows = con.execute("SELECT iata_code, name, city, latitude, longitude, tz FROM openflights_airports "
+                       "WHERE iata_code IS NOT NULL AND iata_code NOT IN ('', '\\N') "
+                       "AND tz IS NOT NULL AND tz NOT IN ('', '\\N')").fetchall()
+    con.close()
+    return {r[0]: r[1:] for r in rows}
+
+
+def _busiest_us(t100_db: Path) -> list[tuple[str, int]]:
+    con = connect(t100_db)
+    rows = con.execute("SELECT airport, COALESCE(passengers_out, 0) + COALESCE(passengers_in, 0) AS p "
+                       "FROM airport_dir_year WHERE year = ? ORDER BY p DESC", (US_YEAR,)).fetchall()
+    con.close()
+    return rows
+
+
+def _busiest_europe(t_avia_db: Path) -> list[tuple[str, int]]:
+    con = connect(t_avia_db)
+    rows = con.execute(
+        "SELECT x, SUM(p) AS s FROM ("
+        " SELECT a AS x, passengers AS p FROM pair_year WHERE year = ?"
+        " UNION ALL SELECT b, passengers FROM pair_year WHERE year = ?)"
+        " WHERE x IN (SELECT code FROM airport_info WHERE reporting = 1)"
+        " GROUP BY x ORDER BY s DESC", (EUROPE_YEAR, EUROPE_YEAR)).fetchall()
+    con.close()
+    return rows
+
+
+def _t_avia_coords(t_avia_db: Path) -> dict[str, tuple]:
+    con = connect(t_avia_db)
+    rows = con.execute("SELECT code, name, city, latitude, longitude FROM airport_info "
+                       "WHERE latitude IS NOT NULL AND longitude IS NOT NULL").fetchall()
+    con.close()
+    return {r[0]: r[1:] for r in rows}
+
+
+def _us_markets(t100_db: Path) -> dict[str, tuple[str, str]]:
+    con = connect(t100_db)
+    rows = con.execute("SELECT a.code, a.market_id, m.name FROM airport_market a "
+                       "LEFT JOIN market_name m ON m.market_id = a.market_id").fetchall()
+    con.close()
+    return {code: (mid, name) for code, mid, name in rows}
+
+
+def major_airports(region: str, t100_db: Path = T100_DB, t_avia_db: Path = T_AVIA_DB, n: int = 100,
+                   europe_area_km: float = 60.0) -> list[Airport]:
+    of = _openflights(t100_db)
+    w, s, e, nn = REGION_BBOX[region]
+    ranked = _busiest_us(t100_db) if region == "us" else _busiest_europe(t_avia_db)
+    extra = _t_avia_coords(t_avia_db) if region == "europe" else {}
+    out: list[Airport] = []
+    missing = []
+    for code, pax in ranked:
+        if code in of:
+            name, city, lat, lon, tz = of[code]
+        elif code in extra:  # newer airports openflights lacks (IST, BER)
+            name, city, lat, lon = extra[code]
+            tz = tz_near(lat, lon, t100_db)
+            of = {**of, code: (name, city, lat, lon, tz)}
+        else:
+            missing.append(code)
+            continue
+        if not (w <= lon <= e and s <= lat <= nn):
+            continue
+        out.append(Airport(code, name, lat, lon, tz, "", "", region, int(pax or 0)))
+        if len(out) == n:
+            break
+    if missing:
+        print(f"warning: no coordinates or time zone for {', '.join(missing[:10])}"
+              f"{' …' if len(missing) > 10 else ''}; skipped", file=sys.stderr)
+
+    if region == "us":
+        markets = _us_markets(t100_db)
+        for a in out:
+            a.area, a.area_name = markets.get(a.code, (a.code, of[a.code][1]))
+            a.area_name = a.area_name or of[a.code][1]
+    else:
+        # single-linkage groups within europe_area_km; out is busiest first, so a group's first member names it
+        parent = list(range(len(out)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i in range(len(out)):
+            for j in range(i + 1, len(out)):
+                if km_between(out[i].lat, out[i].lon, out[j].lat, out[j].lon) <= europe_area_km:
+                    ri, rj = find(i), find(j)
+                    if ri != rj:
+                        parent[max(ri, rj)] = min(ri, rj)
+        for i, a in enumerate(out):
+            head = out[find(i)]
+            a.area, a.area_name = head.code, of[head.code][1]
+    return out
+
+
+def nearest(airports: list[Airport], lat: float, lon: float, max_km: float = 150) -> tuple[Airport | None, float]:
+    best, best_km = None, math.inf
+    for a in airports:
+        d = km_between(lat, lon, a.lat, a.lon)
+        if d < best_km:
+            best, best_km = a, d
+    return (best, best_km) if best_km <= max_km else (None, best_km)
+
+
+def tz_near(lat: float, lon: float, t100_db: Path = T100_DB) -> str:
+    """Time zone of the openflights airport nearest a point (for framing a box with no named airport)."""
+    best, best_km = "UTC", math.inf
+    for _, _, alat, alon, tz in _openflights(t100_db).values():
+        if abs(alat - lat) > 5:
+            continue
+        d = km_between(lat, lon, alat, alon)
+        if d < best_km:
+            best, best_km = tz, d
+    return best

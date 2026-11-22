@@ -101,10 +101,14 @@ def _area_label(code: str, airports: list[Airport], t100_db: Path) -> tuple[str,
     return code, (info[1] or info[0]) if info else code, info[4] if info else "UTC"
 
 
+ATTACH_KM = 250.0  # a holding fix belongs to a landing airport only within this distance (O'Hare's are ~170 km out)
+
+
 def places(holds: pd.DataFrame, airports: list[Airport], cluster_km: float = 10.0,
-           t100_db: Path = T100_DB) -> pd.DataFrame:
+           t100_db: Path = T100_DB, attach_km: float = ATTACH_KM) -> pd.DataFrame:
     """Cluster holds into places (adds holds['place_id'], 'land_code', 'land_area' in place); one row per place.
-    A place belongs to the area most of its aircraft land in; with no known landings, the nearest major airport's."""
+    A place belongs to the area most of its aircraft land in, counting landings within attach_km; otherwise the
+    nearest major airport's (within 150 km), else it is labelled by its coordinates."""
     holds["place_id"] = -1
     _landings(holds, airports, t100_db)
     rows = []
@@ -118,6 +122,10 @@ def places(holds: pd.DataFrame, airports: list[Airport], cluster_km: float = 10.
             m = g[labels == k]
             lat, lon = float(m["lat"].mean()), float(m["lon"].mean())
             known = m[m["land_area"].notna()]
+            if len(known):  # only landings near the place say whose holding fix it is
+                km = np.hypot((known["land_lat"] - lat) * KM_PER_DEG,
+                              (known["land_lon"] - lon) * KM_PER_DEG * math.cos(math.radians(lat)))
+                known = known[km.to_numpy() <= attach_km]
             if len(known):
                 area = known["land_area"].value_counts().idxmax()
                 airport = known[known["land_area"] == area]["land_code"].value_counts().idxmax()

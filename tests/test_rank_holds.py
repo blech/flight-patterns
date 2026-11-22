@@ -128,8 +128,8 @@ def test_landings_and_diversions_listed():
 
 
 def test_place_attributed_to_landing_airport():
-    # holds closest to Boston, but every aircraft lands at JFK: the place belongs to New York
-    rows = landed(stack("2026-11-12", "18:00", 3, 42.3, -71.3), JFK, 60)
+    # holds closest to Boston (~60 km), but every aircraft lands at JFK (~220 km): the place belongs to New York
+    rows = landed(stack("2026-11-12", "18:00", 3, 41.9, -71.6), JFK, 60)
     _, pl, _, ev = run(rows)
     assert pl.iloc[0].area_name == "New York, NY" and pl.iloc[0].airport == "JFK"
     assert ev.iloc[0].area_name == "New York, NY"
@@ -207,3 +207,10 @@ def test_places_scale_to_many_holds():
     pl = places(holds, AIRPORTS)
     assert time.time() - start < 20
     assert len(pl) > 1000
+
+
+def test_far_landing_not_attributed():
+    # a cruise-level loop 1,900 km from where its aircraft later landed is not that airport's holding fix
+    rows = landed(stack("2026-11-12", "18:00", 2, 45.3, -60.0), JFK, 180)
+    _, pl, _, _ = run(rows)
+    assert pl.iloc[0].area == "45.30,-60.00"

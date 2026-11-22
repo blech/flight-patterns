@@ -247,3 +247,19 @@ and the arrivals around them share altitudes):
 - **Fix over-exposed zoomed movies**: the `--bbox` exposure rule (linear in ground resolution) multiplied brightness
   ~20× for the NYC box and saturated everything white. Scale by the square root of that ratio instead, checked by
   eye on the NYC peak.
+
+## Addendum 2 (2026-11-21): through to landing, attribution by landing, 16:9
+
+Paul wants every holding aircraft followed to its landing (PHL 12 Nov: about half of the late holders diverted to
+BWI, IAD, MDT, RIC, PIT, BOS; GRR 13 Nov was really O'Hare arrivals holding over Michigan). Agreed:
+
+1. Each hold records its leg's end (time, position, altitude). A landing is the nearest airport within 10 km of the
+   end, below 2,000 ft (any openflights airport). Legs cut at 00:00 UTC have an unknown landing.
+2. A place's area is the area of the airport most of its holds' aircraft land at (all days); no known landings →
+   nearest major airport, as before.
+3. Events as before on those areas; each lists where its holders landed, with landings outside the area as
+   diversions.
+4. Window: from 1 h before the peak until the last landing of aircraft holding in the first 2 h, capped at peak + 3 h.
+5. One box: holds, the area's main airport and every holder's landing, padded, then exactly 16:9 (4:3 also allowed);
+   stills match the movie frame (1600×900, 960×540).
+6. Amber while holding, pale gold from leaving the hold to landing, other traffic dimmed.

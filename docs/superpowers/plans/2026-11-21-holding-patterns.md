@@ -390,3 +390,25 @@ Test: `tests/test_highlight.py`
   frame); `test_no_holds_unchanged` (goldens still pass); `test_bbox_exposure_sqrt` (±0.5° box at 960 px: scale equals
   the square root of the ground-resolution ratio).
 - [ ] Run, fail; implement; run, pass; look at the NYC peak frame and still; commit.
+
+### Task 12: Through to landing; attribution by landing; 16:9 frames (spec addendum 2)
+
+**Interfaces:**
+- `find_loops`: holds gain `land_t, land_lat, land_lon, land_alt` (last point of the leg) and `land_cut` (leg ends
+  within 120 s of the end of its UTC day).
+- `airports.landing_code(lat, lon, alt, airports, t100_db, max_km=10, max_alt=2000) -> str | None` (major airports
+  first, then every openflights airport).
+- `rank_holds.places`: adds holds `land_code, land_area`; place `area` = majority `land_area`, else nearest major.
+- `rank_holds.events`: `t_start = peak − 3600`; `t_end = min(max(peak + 3600, last land_t of holders), peak + 10800)`
+  (cap if any holder's landing is cut); bbox includes holders' landings and is 16:9 in km; new columns
+  `landings` ("PHL 7 · EWR 5"), `diverted` ("BWI 4 · IAD 3").
+- `flightgeo.bbox_view(bbox, aspect=None)`, `flightgeo.extent_for(view, transformer)` (extent widened to `aspect`);
+  renderers use `extent_for`; `--aspect 16:9|4:3` on both CLIs.
+- `flightgeo.span_mask(icao, t, starts, ends)`; renderers draw `t1 < t ≤ land_t` in a `"gold"` palette when the holds
+  table has `land_t`.
+- `report.py`: passes `land_t`, aspect 16/9; event text shows landings and diversions.
+
+- [ ] Tests (fail first): landing recorded and `land_cut`; `landing_code` near JFK / too high / too far; place
+  attributed to ORD area though nearest major is GRR; window runs to last landing and caps; bbox 16:9 and covers
+  landings; `extent_for` gives exact 16:9 frames (960 → 540); after-hold pixels gold, holding pixels amber.
+- [ ] Implement, pass, rerun detection + ranking + report on US data, look at us-2 and us-3; commit.

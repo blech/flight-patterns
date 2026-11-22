@@ -177,3 +177,33 @@ def test_event_counts_whole_area():
     _, pl, _, ev = run(rows)
     assert len(pl) == 2 and len(ev) == 1
     assert ev.iloc[0].peak == 6 and ev.iloc[0].area_name == "New York, NY"
+
+
+def test_cli_creates_output_folder(tmp_path):
+    from rank_holds import main
+    pytest.importorskip("sqlite3")
+    pd.DataFrame(stack("2026-11-12", "18:00", 4)).to_parquet(tmp_path / "holds.parquet")
+    out = tmp_path / "new" / "folder"
+    main([str(tmp_path / "holds.parquet"), "--days", "2026-11-12..2026-11-20", "-o", str(out)])
+    assert (out / "events.csv").exists() and (out / "area_peaks.csv").exists()
+
+
+def test_places_scale_to_many_holds():
+    # --categories all over many days gives hundreds of thousands of holds; clustering and landing lookups must
+    # stay vectorised (each hold landing away from a major airport used to scan every openflights airport)
+    import time
+    import numpy as np
+    from rank_holds import places
+    rng = np.random.default_rng(1)
+    n = 20000
+    lat = rng.uniform(30, 45, n)
+    lon = rng.uniform(-120, -75, n)
+    holds = pd.DataFrame(dict(icao=[f"x{k}" for k in range(n)], t0=1.7e9 + rng.uniform(0, 8e5, n), lat=lat, lon=lon,
+                              alt_min=9000.0, alt_max=9000.0, region="us", category="A1",
+                              land_lat=lat + 0.2, land_lon=lon + 0.2, land_alt=500.0, land_cut=False))
+    holds["t1"] = holds.t0 + 600
+    holds["land_t"] = holds.t1 + 600
+    start = time.time()
+    pl = places(holds, AIRPORTS)
+    assert time.time() - start < 20
+    assert len(pl) > 1000

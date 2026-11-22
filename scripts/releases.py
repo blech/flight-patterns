@@ -76,14 +76,33 @@ def parse_days(spec: str) -> list[date]:
     return [d0 + timedelta(days=k) for k in range((d1 - d0).days + 1)]
 
 
-def stream_traces(urls: list[str]) -> Iterator[tuple[str, bytes]]:
+class _Counted:
+    """A read-only stream that counts the bytes read through it."""
+
+    def __init__(self, raw):
+        self.raw, self.n = raw, 0
+
+    def read(self, size=-1):
+        b = self.raw.read(size)
+        self.n += len(b)
+        return b
+
+    def drain(self) -> None:
+        while self.read(1 << 20):
+            pass
+
+
+def stream_traces(urls: list[str], expected_size: int | None = None) -> Iterator[tuple[str, bytes]]:
     """Yield (member name, raw bytes) for every traces/…/trace_full_* file in the concatenated parts.
-    Raises RuntimeError if the download fails or the archive is cut short."""
-    proc = subprocess.Popen(["curl", "-sSfL", "-A", UA, *urls], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            bufsize=8 << 20)
+    Raises RuntimeError if the download fails or the archive is cut short. With expected_size (the release's total
+    bytes), also checks every byte arrived: when one part fails mid-way and the next succeeds, tarfile sees a clean
+    end and curl reports only the last URL's status."""
+    proc = subprocess.Popen(["curl", "-sSfL", "--fail-early", "-A", UA, *urls], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, bufsize=8 << 20)
+    counted = _Counted(proc.stdout)
     try:
         try:
-            with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+            with tarfile.open(fileobj=counted, mode="r|") as tar:
                 for m in tar:
                     if not m.isfile() or "/traces/" not in "/" + m.name or "trace_full" not in m.name:
                         continue
@@ -92,12 +111,15 @@ def stream_traces(urls: list[str]) -> Iterator[tuple[str, bytes]]:
                     if len(data) != m.size:
                         raise RuntimeError(f"{m.name}: archive cut short")
                     yield m.name, data
+            counted.drain()  # tar stops reading at its end marker; count the padding after it too
         except (tarfile.TarError, EOFError, OSError) as e:
             raise RuntimeError(f"archive stream failed: {e}") from e
         rc = proc.wait()
         if rc != 0:
             err = proc.stderr.read().decode(errors="replace").strip() if proc.stderr else ""
             raise RuntimeError(f"download failed (curl exit {rc}): {err}")
+        if expected_size is not None and counted.n != expected_size:
+            raise RuntimeError(f"received {counted.n:,} bytes of {expected_size:,}: archive incomplete")
     finally:
         if proc.poll() is None:
             proc.kill()

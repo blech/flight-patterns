@@ -45,7 +45,7 @@ def fake_stream(tmp_path, n_extra=0, fail_after=None):
     items = [(f"./traces/{p.parent.name}/{p.name}", p.read_bytes()) for p in sorted(day.glob("traces/*/*.json"))]
     items += [(f"./traces/zz/trace_full_{k:06x}.json", items[0][1]) for k in range(n_extra)]
 
-    def stream(urls):
+    def stream(urls, expected_size=None):
         for k, it in enumerate(items):
             if fail_after is not None and k >= fail_after:
                 raise RuntimeError("download failed (curl exit 18)")
@@ -125,3 +125,21 @@ def test_existing_day_skipped_without_force(stream_env, capsys):
     main(["--stream", "2026-11-16", *stream_args(stream_env, "--force")])
     assert read(stream_env / "pq/2026-11-16-us").equals(first)
     assert not list((stream_env / "pq").glob("*.old-*"))
+
+
+def test_stale_temp_folders_removed(stream_env):
+    # left behind by a run killed with a signal (its pid is in the name)
+    from traces_to_parquet import main
+    for name in ("2026-11-16-us.tmp-999", "2026-11-16-europe.old-999"):
+        (stream_env / "pq" / name).mkdir(parents=True)
+        (stream_env / "pq" / name / "part-0000.parquet").write_bytes(b"partial")
+    main(["--stream", "2026-11-16", *stream_args(stream_env)])
+    assert sorted(p.name for p in (stream_env / "pq").iterdir()) == ["2026-11-16-europe", "2026-11-16-us"]
+
+
+def test_sigterm_raises_systemexit():
+    import signal
+    from traces_to_parquet import exit_on_signal
+    with exit_on_signal():
+        with pytest.raises(SystemExit):
+            signal.raise_signal(signal.SIGTERM)

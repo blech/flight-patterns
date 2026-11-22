@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from airports import (T100_DB, T_AVIA_DB, Airport, airport_info, km_between, landing_code, major_airports,
+from airports import (T100_DB, T_AVIA_DB, Airport, airport_info, km_between, landing_codes, major_airports,
                       nearest, tz_near)
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
@@ -32,32 +32,43 @@ KM_PER_DEG = 111.32
 
 
 def _leader_clusters(lat: np.ndarray, lon: np.ndarray, radius_km: float, passes: int = 3) -> np.ndarray:
-    """Assign points to centres no more than radius_km away (no chaining); centres move to their members' mean."""
-    order = np.arange(len(lat))
-    centres: list[tuple[float, float]] = []
+    """Assign points to centres no more than radius_km away (no chaining); centres move to their members' mean.
+    Centres are kept in a grid of radius-sized cells, so each point only checks its neighbouring cells."""
     labels = np.full(len(lat), -1)
-    cos0 = np.cos(np.radians(lat))
+    cos = np.cos(np.radians(lat))
+    centres: list[tuple[float, float]] = []
     for _ in range(passes):
         if centres:
-            c = np.array(centres)
-            new = []
-            for k in range(len(c)):
-                m = labels == k
-                if m.any():
-                    new.append((lat[m].mean(), lon[m].mean()))
-            centres = new
-        labels[:] = -1
-        for i in order:
-            if centres:
-                c = np.array(centres)
-                d = np.hypot((c[:, 0] - lat[i]) * KM_PER_DEG, (c[:, 1] - lon[i]) * KM_PER_DEG * cos0[i])
-                k = int(np.argmin(d))
-                if d[k] <= radius_km:
-                    labels[i] = k
-                    continue
-            centres.append((lat[i], lon[i]))
-            labels[i] = len(centres) - 1
-    # renumber densely
+            k = labels
+            n = np.bincount(k, minlength=len(centres))
+            keep = n > 0
+            clat = np.bincount(k, weights=lat, minlength=len(centres))[keep] / n[keep]
+            clon = np.bincount(k, weights=lon, minlength=len(centres))[keep] / n[keep]
+            centres = list(zip(clat, clon))
+        cell = radius_km / KM_PER_DEG  # degrees of latitude per cell; longitude cells widened by 1/cos below
+        grid: dict[tuple[int, int], list[int]] = {}
+
+        def key(la, lo):
+            return int(la // cell), int(lo * max(math.cos(math.radians(la)), 0.1) // cell)
+
+        for j, (la, lo) in enumerate(centres):
+            grid.setdefault(key(la, lo), []).append(j)
+        labels = np.full(len(lat), -1)
+        for i in range(len(lat)):
+            ky, kx = key(lat[i], lon[i])
+            best, best_d = -1, radius_km
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    for j in grid.get((ky + dy, kx + dx), ()):
+                        cla, clo = centres[j]
+                        d = math.hypot((cla - lat[i]) * KM_PER_DEG, (clo - lon[i]) * KM_PER_DEG * cos[i])
+                        if d <= best_d:
+                            best, best_d = j, d
+            if best < 0:
+                centres.append((lat[i], lon[i]))
+                best = len(centres) - 1
+                grid.setdefault((ky, kx), []).append(best)
+            labels[i] = best
     _, labels = np.unique(labels, return_inverse=True)
     return labels
 
@@ -69,11 +80,11 @@ def local_day(ts: float, tz: ZoneInfo, day_start: str = "03:00") -> str:
 
 def _landings(holds: pd.DataFrame, airports: list[Airport], t100_db: Path) -> None:
     """Add land_code (airport the hold's leg ended at, or None) and land_area to holds, in place."""
-    codes = []
     if "land_lat" in holds:
-        cut = holds["land_cut"] if "land_cut" in holds else pd.Series(False, index=holds.index)
-        for la, lo, al, c in zip(holds["land_lat"], holds["land_lon"], holds["land_alt"], cut):
-            codes.append(None if c or la != la else landing_code(la, lo, al, airports, t100_db))
+        cut = holds["land_cut"].fillna(False).to_numpy(bool) if "land_cut" in holds else np.zeros(len(holds), bool)
+        codes = landing_codes(holds["land_lat"].to_numpy(float), holds["land_lon"].to_numpy(float),
+                              holds["land_alt"].to_numpy(float), airports, t100_db)
+        codes = [None if c else code for c, code in zip(cut, codes)]
     else:
         codes = [None] * len(holds)
     area_of = {a.code: a.area for a in airports}
@@ -217,11 +228,12 @@ def area_peaks(holds: pd.DataFrame, places_df: pd.DataFrame, days: list[str], da
 
 
 def events(places_df: pd.DataFrame, holds: pd.DataFrame, airports: list[Airport], days: list[str],
-           window_s: float = 7200, top: int = 20, cap_s: float = 10800, aspect: float | None = 16 / 9) -> pd.DataFrame:
+           window_s: float = 7200, top: int = 20, cap_s: float = 10800, aspect: float | None = 16 / 9,
+           peaks: pd.DataFrame | None = None) -> pd.DataFrame:
     """Each area's best day, scored as the area's peak stack minus its usual (median daily peak); top per region.
     The window starts window_s/2 before the peak and runs until every aircraft holding in its first window_s has
     landed (at most cap_s after the peak); the box covers the holds, the area's airport and those landings."""
-    ap = area_peaks(holds, places_df, days)
+    ap = (area_peaks(holds, places_df, days) if peaks is None else peaks).copy()
     ap["score"] = ap["peak"] - ap["usual_peak"]
     above = ap[ap["peak"] > ap["usual_peak"]]
     best = ap[ap["peak"] > 0].sort_values(["score", "peak", "day"], ascending=[False, False, True]) \
@@ -310,9 +322,10 @@ def main(argv=None) -> None:
     days = parse_days(opts.days)
     pl = places(holds, airports, opts.cluster_km, opts.t100_db)
     pk = daily_peaks(holds, pl, days)
-    ev = events(pl, holds, airports, days, opts.window * 60, opts.top)
-    area_peaks(holds, pl, days).to_csv(opts.out / "area_peaks.csv", index=False)
     opts.out.mkdir(parents=True, exist_ok=True)
+    ap = area_peaks(holds, pl, days)
+    ap.to_csv(opts.out / "area_peaks.csv", index=False)
+    ev = events(pl, holds, airports, days, opts.window * 60, opts.top, peaks=ap)
     pl.sort_values(["region", "days_with_holds", "holds"], ascending=[True, False, False]).to_csv(
         opts.out / "places.csv", index=False)
     pk.to_csv(opts.out / "daily_peaks.csv", index=False)

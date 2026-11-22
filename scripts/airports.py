@@ -166,11 +166,31 @@ def tz_near(lat: float, lon: float, t100_db: Path = T100_DB) -> str:
     return best
 
 
+LANDING_CELL = 0.1  # degrees: airports bucketed so a lookup checks only nearby cells
+
+
 @lru_cache(maxsize=4)
-def _all_airports(t100_db: Path) -> tuple[list[str], list[float], list[float]]:
-    of = _openflights(t100_db)
-    codes = list(of)
-    return codes, [of[c][2] for c in codes], [of[c][3] for c in codes]
+def _airport_grid(t100_db: Path) -> dict[tuple[int, int], list[tuple[str, float, float]]]:
+    grid: dict[tuple[int, int], list] = {}
+    for code, (_, _, lat, lon, _) in _openflights(t100_db).items():
+        grid.setdefault((int(lat // LANDING_CELL), int(lon // LANDING_CELL)), []).append((code, lat, lon))
+    return grid
+
+
+def landing_codes(lats, lons, alts, airports: list[Airport], t100_db: Path = T100_DB, max_km: float = 10.0,
+                  max_alt: float = 2000.0) -> list[str | None]:
+    """landing_code for many leg ends at once (cached by rounded position)."""
+    cache: dict[tuple, str | None] = {}
+    out = []
+    for la, lo, al in zip(lats, lons, alts):
+        if la != la or lo != lo:
+            out.append(None)
+            continue
+        k = (round(la, 3), round(lo, 3), al != al or al <= max_alt)
+        if k not in cache:
+            cache[k] = landing_code(la, lo, al, airports, t100_db, max_km, max_alt)
+        out.append(cache[k])
+    return out
 
 
 def landing_code(lat: float, lon: float, alt: float, airports: list[Airport], t100_db: Path = T100_DB,
@@ -184,14 +204,16 @@ def landing_code(lat: float, lon: float, alt: float, airports: list[Airport], t1
         return ap.code
     if not Path(t100_db).exists():
         return None
-    codes, lats, lons = _all_airports(Path(t100_db))
+    grid = _airport_grid(Path(t100_db))
+    reach = int(max_km / (111.0 * LANDING_CELL * max(math.cos(math.radians(lat)), 0.1))) + 1
+    cy, cx = int(lat // LANDING_CELL), int(lon // LANDING_CELL)
     best, best_km = None, max_km
-    for c, a, o in zip(codes, lats, lons):
-        if abs(a - lat) > 0.2:
-            continue
-        d = km_between(lat, lon, a, o)
-        if d <= best_km:
-            best, best_km = c, d
+    for dy in range(-reach, reach + 1):
+        for dx in range(-reach, reach + 1):
+            for c, a, o in grid.get((cy + dy, cx + dx), ()):
+                d = km_between(lat, lon, a, o)
+                if d <= best_km:
+                    best, best_km = c, d
     return best
 
 

@@ -82,3 +82,24 @@ def test_stream_truncated_raises(tmp_path):
     urls = make_tar_parts(tmp_path, ["./traces/aa/trace_full_aaaaaa.json"] * 3, cut=512 * 6 + 700)
     with pytest.raises(RuntimeError):
         list(stream_traces(urls[:1]))
+
+
+def test_stream_spliced_parts_raise(tmp_path):
+    # part .aa arrives cut short but .ab arrives whole: tarfile sees a clean end, curl exits 0 for the last URL;
+    # only the byte count against the release size catches it
+    from releases import stream_traces
+    names = [f"./traces/aa/trace_full_{k:06x}.json" for k in range(30)]
+    urls = make_tar_parts(tmp_path, names)
+    a = tmp_path / "x.tar.aa"
+    full = a.stat().st_size + (tmp_path / "x.tar.ab").stat().st_size
+    a.write_bytes(a.read_bytes()[:a.stat().st_size // 2])
+    with pytest.raises(RuntimeError, match="bytes"):
+        list(stream_traces(urls, expected_size=full))
+
+
+def test_stream_full_size_passes(tmp_path):
+    from releases import stream_traces
+    names = [f"./traces/aa/trace_full_{k:06x}.json" for k in range(5)]
+    urls = make_tar_parts(tmp_path, names)
+    full = sum((tmp_path / f"x.tar.{p}").stat().st_size for p in ("aa", "ab"))
+    assert len(list(stream_traces(urls, expected_size=full))) == 5

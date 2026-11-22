@@ -43,11 +43,13 @@ Columns:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import math
 import os
 import re
 import shutil
+import signal
 from datetime import date, datetime, timedelta, timezone
 import sys
 import time
@@ -281,6 +283,27 @@ def day_dirs(pattern: str, day: date, targets) -> dict[str, Path]:
     return {name: Path(pattern.replace("{date}", day.isoformat()).replace("{region}", name)) for name, _ in targets}
 
 
+@contextlib.contextmanager
+def exit_on_signal():
+    """Turn SIGTERM and SIGHUP into SystemExit while streaming, so temp folders are cleaned up on the way out."""
+    def handler(signum, frame):
+        raise SystemExit(f"stopped by signal {signum}")
+    old = {sig: signal.signal(sig, handler) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
+
+
+def remove_stale(final: Path) -> None:
+    """Remove <final>.tmp-* / .old-* folders left by an earlier run that was killed outright."""
+    for p in final.parent.glob(f"{final.name}.tmp-*"):
+        shutil.rmtree(p, ignore_errors=True)
+    for p in final.parent.glob(f"{final.name}.old-*"):
+        shutil.rmtree(p, ignore_errors=True)
+
+
 def stream_day(day: date, targets, pattern: str, opts, log) -> None:
     """Convert one published day into its region folders, whole or not at all. Raises on failure."""
     rel = releases.release(day)
@@ -308,9 +331,9 @@ def stream_day(day: date, targets, pattern: str, opts, log) -> None:
                 counts["rows"] += table.num_rows
 
     try:
-        for t in temps.values():
-            if t.exists():
-                shutil.rmtree(t)
+        for final, t in zip(finals.values(), temps.values()):
+            if final.parent.is_dir():
+                remove_stale(final)
             t.mkdir(parents=True)
         bboxes = [b for _, b in targets]
         with ProcessPoolExecutor(max_workers=opts.jobs) as pool:
@@ -332,7 +355,7 @@ def stream_day(day: date, targets, pattern: str, opts, log) -> None:
                     write(tables, next_write)
                     next_write += 1
 
-            for item in releases.stream_traces(urls):
+            for item in releases.stream_traces(urls, expected_size=size):
                 batch.append(item)
                 if len(batch) >= BATCH:
                     pending[pool.submit(convert_batch, batch, index, bboxes, opts)] = index
@@ -414,6 +437,14 @@ def stream_main(ap, opts, targets) -> None:
     else:
         days = releases.parse_days(opts.stream)
     failed = []
+    with exit_on_signal():
+        _stream_days(days, targets, pattern, opts, log, failed)
+    if failed:
+        log(f"FAILED: {' '.join(d.isoformat() for d in failed)}")
+        sys.exit(1)
+
+
+def _stream_days(days, targets, pattern, opts, log, failed: list) -> None:
     for day in days:
         if all(d.exists() for d in day_dirs(pattern, day, targets).values()) and not opts.force:
             log(f"{day}: already converted (use --force to redo)")
@@ -432,9 +463,6 @@ def stream_main(ap, opts, targets) -> None:
                     failed.append(day)
                 else:
                     time.sleep(opts.retry_pause)
-    if failed:
-        log(f"FAILED: {' '.join(d.isoformat() for d in failed)}")
-        sys.exit(1)
 
 
 def main(argv=None) -> None:

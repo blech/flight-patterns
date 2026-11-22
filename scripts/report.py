@@ -14,6 +14,7 @@ Renders that already exist are kept unless --force, so re-running after a change
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import re
 import sys
@@ -32,6 +33,14 @@ from flightgeo import VIEWS, bbox_view, exposure_scale
 
 AIRLINERS = ["A3", "A4", "A5"]
 REGION_TITLES = {"us": "US", "europe": "Europe"}
+
+
+def render_key(ev) -> str:
+    """A file name for an event's renders, from what they show (area, day, window, box), not its rank, so a re-run
+    after re-ranking never reuses another event's pictures."""
+    spec = f"{ev.t_start:.0f},{ev.t_end:.0f},{ev.bbox_w:.3f},{ev.bbox_s:.3f},{ev.bbox_e:.3f},{ev.bbox_n:.3f}"
+    area = re.sub(r"[^A-Za-z0-9.]+", "_", str(ev.area))
+    return f"{ev.region}-{area}-{ev.day}-{hashlib.sha1(spec.encode()).hexdigest()[:8]}"
 
 
 def parquet_dirs(root: Path, region: str) -> dict[str, Path]:
@@ -182,8 +191,9 @@ def main(argv=None) -> None:
         blocks = []
         for i, e in enumerate(ev.itertuples(), 1):
             paths = dirs_for(dirs, e.t_start - 900, e.t_end)
-            img = f"events/{region}-{i}.png"
-            video = f"events/{region}-{i}.mp4" if i <= opts.movies else None
+            key = render_key(e)
+            img = f"events/{key}.png"
+            video = f"events/{key}.mp4" if i <= opts.movies else None
             if not paths:
                 print(f"{region} #{i} {e.area_name}: no Parquet for its window; skipped", file=sys.stderr)
                 continue

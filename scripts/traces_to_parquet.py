@@ -1,7 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pyarrow>=17", "orjson>=3.10"]
-# (stream mode also needs curl on PATH)
 # ///
 """Convert adsb.lol / readsb globe_history trace files into a Parquet points table.
 

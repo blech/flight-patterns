@@ -34,7 +34,9 @@ import pyarrow.dataset as pads
 from PIL import Image
 from pyproj import Transformer
 
-from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, parse_layers
+from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, draw_labels, draw_legend, parse_layers
+from airports import airports_for_view
+from style import THEMES, alt_colours, density_alpha, over as style_over
 from flightgeo import VIEWS, after_hold_mask, extent_for, parse_aspect, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin-ish: faint blue lines, saturating to lavender and white at hubs/corridors.
@@ -136,9 +138,11 @@ def select_spans(df: pd.DataFrame, spans: pd.DataFrame) -> pd.DataFrame:
 
 
 def load(paths: list[Path], categories, start, end, area=None, spans: pd.DataFrame | None = None,
-         with_icao: bool = False) -> pd.DataFrame:
+         with_icao: bool = False, with_alt: bool = False) -> pd.DataFrame:
     frames = []
     cols = ("leg_id", "icao", "t", "lon", "lat") if spans is not None or with_icao else ("leg_id", "t", "lon", "lat")
+    if with_alt:
+        cols = cols + ("alt",)
     for i, p in enumerate(paths):
         f = load_points(p, categories, start, end, area, cols,
                         None if spans is None else sorted(spans["icao"].unique()))
@@ -151,14 +155,19 @@ def load(paths: list[Path], categories, start, end, area=None, spans: pd.DataFra
 def render(paths: list[Path], view: dict, width: int, categories, start, end, palette: str = "koblin",
            how: str = "log", line_width: float = 0, log=lambda msg: None, basemap: list[str] | None = None,
            spans: pd.DataFrame | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE,
-           holds: pd.DataFrame | None = None) -> np.ndarray:
+           holds: pd.DataFrame | None = None, theme: str | None = None, airports=None, labels=None,
+           legend: bool = True) -> np.ndarray:
     """Draw every leg in the window as a density image; returns an HxWx3 uint8 array.
+    theme ("light"/"dark"): the t100 look instead: grey traffic on the theme background, aircraft that hold
+    coloured by altitude from hold to landing, runways only near airports [(code, lat, lon)], IATA labels
+    [(code, lat, lon)] and an altitude legend.
     basemap: layers drawn underneath; spans (icao, t0, t1): draw only those parts of those aircraft's tracks;
     holds (icao, t0, t1[, land_t]): draw aircraft in amber while they hold (and gold from then until land_t),
     everything else dimmed."""
     t0 = time.time()
     is_bbox = view not in VIEWS.values()
-    df = load(paths, categories, start, end, load_area(view, is_bbox), spans, with_icao=holds is not None)
+    df = load(paths, categories, start, end, load_area(view, is_bbox), spans, with_icao=holds is not None,
+              with_alt=theme is not None)
     if df.empty:
         raise ValueError("no points match the filters")
     log(f"loaded {len(df):,} points, {df['leg_id'].nunique():,} legs  ({time.time() - t0:.1f}s)")
@@ -169,12 +178,17 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
     leg = df["leg_id"].to_numpy()
     held = hold_mask(df["icao"].to_numpy(), df["t"].to_numpy(), holds) if holds is not None else None
     after = after_hold_mask(df["icao"].to_numpy(), df["t"].to_numpy(), holds) if holds is not None else None
+    alt = df["alt"].to_numpy(np.float64, na_value=np.nan) if theme is not None else None
     del df
     log(f"projected to {view['proj']}  ({time.time() - t0:.1f}s)")
 
     x0, y0, x1, y1 = extent_for(view, transformer)
     height = int(round(width * (y1 - y0) / (x1 - x0)))
     canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
+
+    if theme is not None:
+        return _themed(theme, x, y, leg, alt, held, after, canvas, view, transformer, (x0, y0, x1, y1), width,
+                       height, basemap, aero, cache_dir, airports, labels, legend, line_width)
 
     def shade(sel, cmap):
         if sel is not None and not sel.any():
@@ -201,6 +215,45 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
     return rgb
 
 
+def _themed(theme, x, y, leg, alt, held, after, canvas, view, transformer, extent, width, height, basemap, aero,
+            cache_dir, airports, labels, legend, line_width) -> np.ndarray:
+    th = THEMES[theme]
+    holder = (held | after) if held is not None else np.zeros(len(x), dtype=bool)
+    runs = np.cumsum(np.r_[False, (leg[1:] != leg[:-1]) | (holder[1:] != holder[:-1])])
+
+    def lines(sel, extra=None):
+        xb, yb = with_breaks(x[sel], y[sel], runs[sel])
+        df = pd.DataFrame({"x": xb, "y": yb})
+        if extra is not None:
+            vb = np.full(len(xb), np.nan)
+            vb[~np.isnan(xb)] = extra[sel]
+            df["v"] = vb
+        return df
+
+    if basemap:
+        rgb = draw_basemap(basemap, view["bbox"], transformer, extent, width, height, aero=aero, cache_dir=cache_dir,
+                           theme=theme, airports=airports)
+    else:
+        rgb = np.full((height, width, 3), th["bg"], dtype=np.uint8)
+    if (~holder).any():
+        count = canvas.line(lines(~holder), "x", "y", agg=ds.count(), line_width=line_width).to_numpy()[::-1]
+        rgb = style_over(rgb, th["muted"], density_alpha(count, 0.25, 0.85))
+    if holder.any():
+        d = lines(holder, np.nan_to_num(alt, nan=np.nanmedian(alt) if np.isfinite(alt).any() else 10000.0))
+        # datashader's y axis points up
+        count = canvas.line(d, "x", "y", agg=ds.count(), line_width=line_width).to_numpy()[::-1]
+        mean = canvas.line(d, "x", "y", agg=ds.mean("v"), line_width=line_width).to_numpy()[::-1]
+        colours = alt_colours(mean.ravel(), th["scale"]).reshape(height, width, 3)
+        rgb = style_over(rgb, colours, density_alpha(count, 0.75))
+    img = Image.fromarray(rgb)
+    size = max(12, width // 70)
+    if labels:
+        draw_labels(img, labels, transformer, extent, theme, size)
+    if legend and holder.any():
+        draw_legend(img, th["scale"], theme, size)
+    return np.asarray(img)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("parquet", type=Path, nargs="+", help="Parquet directories from traces_to_parquet.py")
@@ -210,6 +263,10 @@ def main() -> None:
     g.add_argument("--bbox", help="frame this box instead, W,S,E,N in degrees (local equal-area projection); write --bbox=W,... "
                    "when W is negative")
     ap.add_argument("--tz", help="time zone for --day (default: the view's, or for --bbox the nearest airport's)")
+    ap.add_argument("--theme", choices=["light", "dark"], help="the t100 look: grey traffic, holders coloured by "
+                    "altitude (with --holds), runways and IATA codes for the top airports (default: the classic look)")
+    ap.add_argument("--top-airports", type=int, default=100,
+                    help="with --theme: runways and labels for this many of the region's busiest airports (default 100)")
     ap.add_argument("--aspect", help="frame a --bbox at this shape, e.g. 16:9 or 4:3 (default: the box's own)")
     ap.add_argument("--basemap", help="layers to draw underneath, comma list of land,states,runways")
     ap.add_argument("--aero", type=Path, default=AERO_PATH, help="runways source (airportcity aero.geojsonseq)")
@@ -250,10 +307,12 @@ def main() -> None:
         start, end = local_day_window(opts.day, opts.day_start, tz)
     else:
         start, end = parse_time(opts.start), parse_time(opts.end)
+    tops = airports_for_view(view, opts.top_airports) if opts.theme and opts.top_airports else None
     try:
         rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
                      opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
-                     holds=pd.read_parquet(opts.holds) if opts.holds else None)
+                     holds=pd.read_parquet(opts.holds) if opts.holds else None, theme=opts.theme,
+                     airports=tops, labels=tops)
     except ValueError as e:
         sys.exit(str(e))
     opts.out.parent.mkdir(parents=True, exist_ok=True)

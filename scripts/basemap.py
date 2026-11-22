@@ -13,7 +13,9 @@ from pathlib import Path
 
 import numpy as np
 import orjson
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
+
+from style import FONT, THEMES
 
 ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT.parent / "t100" / "static" / "globe" / "vendor"
@@ -132,11 +134,23 @@ def _bbox_hits(ring, bbox, margin):
     return max(xs) >= w - margin and min(xs) <= e + margin and max(ys) >= s - margin and min(ys) <= n + margin
 
 
+def _near_any(ln, airports, km: float) -> bool:
+    x, y = ln[len(ln) // 2]
+    k = math.cos(math.radians(y))
+    return any(math.hypot((lat - y) * 111.32, (lon - x) * 111.32 * k) <= km for _, lat, lon in airports)
+
+
 def draw(layers, bbox, transformer, extent, width: int, height: int, *, aero: Path = AERO_PATH,
-         cache_dir: Path = RUNWAY_CACHE, land_path: Path | None = None, states_path: Path = STATES) -> np.ndarray:
-    """The basemap as an HxWx3 uint8 image in the render's projection."""
+         cache_dir: Path = RUNWAY_CACHE, land_path: Path | None = None, states_path: Path = STATES,
+         theme: str | None = None, airports=None, runway_km: float = 6.0) -> np.ndarray:
+    """The basemap as an HxWx3 uint8 image in the render's projection.
+    theme ("light"/"dark", from style.THEMES): theme background, coastline and state lines in the line colour (no
+    land fill), runways in ink. airports [(code, lat, lon)]: draw only runways within runway_km of one of them."""
     x0, y0, x1, y1 = extent
-    img = Image.new("RGB", (width, height))
+    th = THEMES[theme] if theme else None
+    land_fill, coast, state_line, runway = (None, th["line"], th["line"], th["ink"]) if th else \
+        (LAND_FILL, COAST, STATE_LINE, RUNWAY)
+    img = Image.new("RGB", (width, height), th["bg"] if th else (0, 0, 0))
     d = ImageDraw.Draw(img)
     margin = max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * 0.5
 
@@ -155,11 +169,17 @@ def draw(layers, bbox, transformer, extent, width: int, height: int, *, aero: Pa
                     continue
                 outer = px(poly[0])
                 if len(outer) >= 3:
-                    d.polygon(outer, fill=LAND_FILL, outline=COAST)
+                    if land_fill:
+                        d.polygon(outer, fill=land_fill, outline=coast)
+                    else:
+                        d.line(outer + outer[:1], fill=coast, width=1)
                 for hole in poly[1:]:
                     h = px(hole)
                     if len(h) >= 3:
-                        d.polygon(h, fill=(0, 0, 0), outline=COAST)
+                        if land_fill:
+                            d.polygon(h, fill=(0, 0, 0), outline=coast)
+                        else:
+                            d.line(h + h[:1], fill=coast, width=1)
         else:
             print(f"warning: land file {path} not found", file=sys.stderr)
     if "states" in layers:
@@ -168,17 +188,49 @@ def draw(layers, bbox, transformer, extent, width: int, height: int, *, aero: Pa
                 if _bbox_hits(ln, bbox, margin):
                     p = px(ln)
                     if len(p) >= 2:
-                        d.line(p, fill=STATE_LINE, width=1)
+                        d.line(p, fill=state_line, width=1)
         else:
             print(f"warning: states file {states_path} not found", file=sys.stderr)
     if "runways" in layers:
         m_per_px = (x1 - x0) / width
         lw = 2 if 100 / m_per_px >= 2 else 1
         for ln in runways(bbox, aero, cache_dir):
+            if airports is not None and not _near_any(ln, airports, runway_km):
+                continue
             p = px(ln)
             if len(p) >= 2:
-                d.line(p, fill=RUNWAY, width=lw)
+                d.line(p, fill=runway, width=lw)
     return np.asarray(img)
+
+
+def draw_labels(img: Image.Image, labels, transformer, extent, theme: str, size: int) -> list[tuple]:
+    """IATA codes in B612 Mono beside their airports, in the theme's muted colour with a halo of the background.
+    Each label tries the right, left, above and below of its point and is skipped if all four collide.
+    Returns the boxes drawn."""
+    th = THEMES[theme]
+    font = ImageFont.truetype(str(FONT), size)
+    d = ImageDraw.Draw(img)
+    x0, y0, x1, y1 = extent
+    w, h = img.size
+    placed: list[tuple] = []
+    halo = max(2, size // 6)
+    for code, lat, lon in labels:
+        X, Y = transformer.transform(lon, lat)
+        u, v = (X - x0) / (x1 - x0) * w, (y1 - Y) / (y1 - y0) * h
+        if not (0 <= u < w and 0 <= v < h):
+            continue
+        l, t, r, b = d.textbbox((0, 0), code, font=font)
+        tw, tht = r - l, b - t
+        gap = size // 2
+        for ox, oy in ((gap, -tht / 2), (-gap - tw, -tht / 2), (-tw / 2, -gap - tht), (-tw / 2, gap)):
+            box = (u + ox - halo, v + oy - halo, u + ox + tw + halo, v + oy + tht + halo)
+            if any(not (box[2] <= q[0] or q[2] <= box[0] or box[3] <= q[1] or q[3] <= box[1]) for q in placed):
+                continue
+            d.text((u + ox - l, v + oy - t), code, font=font, fill=th["muted"], stroke_width=halo,
+                   stroke_fill=th["bg"])
+            placed.append(box)
+            break
+    return placed
 
 
 def parse_layers(s: str | None) -> list[str]:
@@ -189,3 +241,22 @@ def parse_layers(s: str | None) -> list[str]:
     if bad:
         raise ValueError(f"unknown basemap layer(s) {', '.join(bad)}; choose from {', '.join(LAYERS)}")
     return layers
+
+
+def draw_legend(img: Image.Image, scale: str, theme: str, size: int) -> None:
+    """A small altitude bar in the bottom-left corner, labelled in B612 Mono."""
+    from style import alt_colours, legend_range
+    th = THEMES[theme]
+    w, h = img.size
+    lo, hi = legend_range(scale)
+    bar_w, bar_h = max(120, w // 6), max(6, size // 2)
+    x0, y0 = size, h - size * 3
+    cols = alt_colours(np.linspace(lo, hi, bar_w), scale)
+    d = ImageDraw.Draw(img)
+    for i, c in enumerate(cols):
+        d.line([(x0 + i, y0), (x0 + i, y0 + bar_h)], fill=tuple(int(v) for v in c))
+    font = ImageFont.truetype(str(FONT), max(10, int(size * 0.8)))
+    halo = max(1, size // 8)
+    d.text((x0, y0 + bar_h + 3), f"{lo:,.0f} ft", font=font, fill=th["muted"], stroke_width=halo, stroke_fill=th["bg"])
+    d.text((x0 + bar_w, y0 + bar_h + 3), f"{hi:,.0f} ft", font=font, fill=th["muted"], anchor="ra",
+           stroke_width=halo, stroke_fill=th["bg"])

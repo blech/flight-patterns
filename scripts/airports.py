@@ -222,3 +222,10 @@ def airport_info(code: str, t100_db: Path = T100_DB) -> tuple | None:
     if not Path(t100_db).exists():
         return None
     return _openflights(Path(t100_db)).get(code)
+
+
+def airports_for_view(view: dict, n: int, t100_db: Path = T100_DB, t_avia_db: Path = T_AVIA_DB) -> list[tuple]:
+    """(code, lat, lon) of the top n airports of the region a view is in (US west of 30°W, else Europe)."""
+    w, s, e, nn = view["bbox"]
+    region = "us" if (w + e) / 2 < -30 else "europe"
+    return [(a.code, a.lat, a.lon) for a in major_airports(region, t100_db, t_avia_db, n)]

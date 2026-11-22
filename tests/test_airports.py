@@ -76,3 +76,12 @@ def test_landing_code(us):
     assert landing_code(41.2, -72.0, 500, aps, DB) is None             # nowhere near an airport
     assert landing_code(40.274, -76.763, 500, aps, DB) == "MDT"         # Harrisburg: not a top-100 airport
     assert landing_code(40.645, -73.775, float("nan"), aps, DB) == "JFK"  # no altitude reported: trust position
+
+
+def test_airports_for_view():
+    from airports import airports_for_view
+    from flightgeo import VIEWS, bbox_view
+    us = airports_for_view(bbox_view((-75, 40, -73, 41)), 50, DB, AVIA)
+    assert len(us) == 50 and ("JFK", pytest.approx(40.64, abs=0.01), pytest.approx(-73.78, abs=0.01)) in us
+    eu = airports_for_view(VIEWS["europe"], 10, DB, AVIA)
+    assert eu[0][0] == "LHR"

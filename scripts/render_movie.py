@@ -41,7 +41,9 @@ import pyarrow.dataset as pads
 from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 
-from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, parse_layers
+from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, draw_labels, draw_legend, parse_layers
+from airports import airports_for_view
+from style import FONT, THEMES, alt_colours, over as style_over
 from flightgeo import VIEWS, after_hold_mask, extent_for, parse_aspect, exposure_scale, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin's trail style: dim green-grey tails rising to white heads.
@@ -99,7 +101,7 @@ def load(paths: list[Path], categories, start, end, trail_s, area=None) -> pd.Da
         for e in exprs:
             filt = e if filt is None else filt & e
         df = pads.dataset(str(p), format="parquet").to_table(
-            columns=["leg_id", "icao", "t", "lon", "lat"], filter=filt).to_pandas()
+            columns=["leg_id", "icao", "t", "lon", "lat", "alt"], filter=filt).to_pandas()
         # leg_id is only unique within one converter output; keep days apart.
         df["leg_id"] += i << 44
         frames.append(df)
@@ -128,7 +130,8 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
            trail_min: float = 15, fade: float = 2.0, exposure: float = 0.6, palette: str = "koblin",
            line_width: float = 0, labels: bool = True, highlights=(), log=lambda msg: None,
            basemap: list[str] | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE,
-           holds: pd.DataFrame | None = None):
+           holds: pd.DataFrame | None = None, theme: str | None = None, airports=None, airport_labels=None,
+           legend: bool = True):
     """Yield the movie's frames as HxWx3 uint8 arrays (size from frame_size). `exposure` is used as given."""
     t0 = time.time()
     trail_s = trail_min * 60
@@ -150,6 +153,9 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
     x, y = transformer.transform(df["lon"].to_numpy(np.float64), df["lat"].to_numpy(np.float64))
     leg = df["leg_id"].to_numpy()
     t = df["t"].to_numpy()
+    alt = df["alt"].to_numpy(np.float64, na_value=np.nan)
+    if np.isfinite(alt).any():
+        alt = np.where(np.isfinite(alt), alt, np.nanmedian(alt))
 
     # Aircraft ids as small integers, for the "N planes" counter.
     ac = pd.factorize(df["icao"])[0].astype(np.int32)
@@ -159,7 +165,7 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
 
     # Global time order so each frame's window is a contiguous slice.
     order = np.argsort(t, kind="stable")
-    t, x, y, leg, ac = t[order], np.asarray(x)[order], np.asarray(y)[order], leg[order], ac[order]
+    t, x, y, leg, ac, alt = t[order], np.asarray(x)[order], np.asarray(y)[order], leg[order], ac[order], alt[order]
     if held is not None:
         held, after = held[order], after[order]
     del df, order
@@ -178,10 +184,14 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
     times = np.arange(start, end + 1e-9, step)
     log(f"{len(times)} frames, {width}x{height}")
 
-    empty = np.zeros((height, width, 3), dtype=np.uint8)
+    th = THEMES[theme] if theme else None
+    empty = np.full((height, width, 3), th["bg"] if th else 0, dtype=np.uint8)
     if basemap:
         empty = draw_basemap(basemap, view["bbox"], transformer, (x0, y0, x1, y1), width, height, aero=aero,
-                             cache_dir=cache_dir)
+                             cache_dir=cache_dir, theme=theme, airports=airports)
+    if th:
+        font = ImageFont.truetype(str(FONT), max(12, width // 80))
+        label_size = max(12, width // 70)
     for T in times:
         lo, hi = np.searchsorted(t, [T - trail_s, T], side="right")
         if hi - lo >= 2:
@@ -207,7 +217,24 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
                 v = 1.0 - np.exp(-v * exposure)
                 return table[(v * 255).astype(np.uint8)]
 
-            if held is None:
+            def grid(weights):
+                agg = canvas.line(pd.DataFrame({"x": xs, "y": ys, "w": weights}), "x", "y", agg=ds.sum("w"),
+                                  line_width=line_width)
+                return np.nan_to_num(agg.to_numpy()[::-1])  # datashader's y axis points up
+
+            if th:
+                hw = np.zeros(n, dtype=bool)
+                if held is not None:
+                    hw[pos] = held[sel] | after[sel]
+                rgb = style_over(empty, th["muted"], 0.85 * (1.0 - np.exp(-grid(np.where(hw, 0.0, ws)) * exposure)))
+                if hw.any():
+                    av = np.zeros(n)
+                    av[pos] = alt[sel]
+                    sw = grid(np.where(hw, ws, 0.0))
+                    mean = grid(np.where(hw, ws * av, 0.0)) / np.where(sw > 0, sw, 1.0)
+                    colours = alt_colours(mean.ravel(), th["scale"]).reshape(height, width, 3)
+                    rgb = style_over(rgb, colours, 1.0 - np.exp(-sw * exposure * 3))
+            elif held is None:
                 rgb = tone(ws, lut)
             else:
                 hw = np.zeros(n, dtype=bool)
@@ -219,10 +246,18 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
                     rgb = np.maximum(rgb, tone(np.where(aw, ws, 0.0), after_lut))
                 if hw.any():
                     rgb = np.maximum(rgb, tone(np.where(hw, ws, 0.0), hold_lut))
-            if basemap:
+            if basemap and not th:
                 rgb = np.maximum(empty, rgb)
         else:
             rgb = empty.copy()
+
+        if th and (airport_labels or (legend and holds is not None)):
+            img = Image.fromarray(rgb)
+            if airport_labels:
+                draw_labels(img, airport_labels, transformer, (x0, y0, x1, y1), theme, label_size)
+            if legend and holds is not None:
+                draw_legend(img, th["scale"], theme, label_size)
+            rgb = np.asarray(img)
 
         if labels:
             # Distinct aircraft reporting in the last 90s. Counting legs alive at instant T
@@ -232,10 +267,14 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
             local = datetime.fromtimestamp(T, tz)
             img = Image.fromarray(rgb)
             d = ImageDraw.Draw(img)
-            d.text((margin, height - margin), f"{planes:,} planes", font=font, fill=(200, 200, 200), anchor="ls")
-            clock_color = (255, 85, 70) if any(a <= T <= b for a, b in highlights) else (200, 200, 200)
+            text = th["muted"] if th else (200, 200, 200)
+            halo = dict(stroke_width=2, stroke_fill=th["bg"]) if th else {}
+            corner = (margin, margin) if th and legend and holds is not None else (margin, height - margin)
+            d.text(corner, f"{planes:,} planes", font=font, fill=text, anchor="lt" if corner[1] == margin else "ls",
+                   **halo)  # the legend, when shown, takes the bottom-left corner
+            clock_color = (255, 85, 70) if any(a <= T <= b for a, b in highlights) else text
             d.text((width - margin, height - margin), local.strftime("%-d %b  %-H:%M %Z"), font=font,
-                   fill=clock_color, anchor="rs")
+                   fill=clock_color, anchor="rs", **halo)
             rgb = np.asarray(img)
         yield rgb
 
@@ -248,6 +287,10 @@ def main() -> None:
     g.add_argument("--view", choices=sorted(VIEWS), help="preset area (default us)")
     g.add_argument("--bbox", help="frame this box instead, W,S,E,N in degrees (local equal-area projection); write --bbox=W,... "
                    "when W is negative")
+    ap.add_argument("--theme", choices=["light", "dark"], help="the t100 look: grey traffic, holders coloured by "
+                    "altitude (with --holds), runways and IATA codes for the top airports (default: the classic look)")
+    ap.add_argument("--top-airports", type=int, default=100,
+                    help="with --theme: runways and labels for this many of the region's busiest airports (default 100)")
     ap.add_argument("--aspect", help="frame a --bbox at this shape, e.g. 16:9 or 4:3 (default: the box's own)")
     ap.add_argument("--basemap", help="layers to draw underneath, comma list of land,states,runways")
     ap.add_argument("--aero", type=Path, default=AERO_PATH, help="runways source (airportcity aero.geojsonseq)")
@@ -300,13 +343,15 @@ def main() -> None:
         start, end = local_day_window(opts.day, opts.day_start, tz)
     else:
         start, end = parse_time(opts.start), parse_time(opts.end)
+    tops = airports_for_view(view, opts.top_airports) if opts.theme and opts.top_airports else None
     width, height = frame_size(view, opts.width)
     exposure = opts.exposure * exposure_scale(view, width, bool(opts.bbox))
     write_movie(frames(opts.parquet, view, opts.width, tz, categories, start, end, step=opts.step,
                        trail_min=opts.trail, fade=opts.fade, exposure=exposure, palette=opts.palette,
                        line_width=opts.line_width, labels=not opts.no_labels, highlights=highlights,
                        log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
-                       holds=pd.read_parquet(opts.holds) if opts.holds else None),
+                       holds=pd.read_parquet(opts.holds) if opts.holds else None, theme=opts.theme,
+                       airports=tops, airport_labels=tops),
                 width, height, opts.out, opts.fps, opts.crf)
 
 

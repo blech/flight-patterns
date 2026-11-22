@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import shutil
 import html
 import re
 import sys
@@ -29,6 +30,8 @@ from PIL import Image
 import render_movie
 import render_still
 from basemap import AERO_PATH, RUNWAY_CACHE
+from style import FONT
+from airports import airport_info, major_airports
 from flightgeo import VIEWS, bbox_view, exposure_scale
 
 AIRLINERS = ["A3", "A4", "A5"]
@@ -38,7 +41,7 @@ REGION_TITLES = {"us": "US", "europe": "Europe"}
 def render_key(ev) -> str:
     """A file name for an event's renders, from what they show (area, day, window, box), not its rank, so a re-run
     after re-ranking never reuses another event's pictures."""
-    spec = f"{ev.t_start:.0f},{ev.t_end:.0f},{ev.bbox_w:.3f},{ev.bbox_s:.3f},{ev.bbox_e:.3f},{ev.bbox_n:.3f}"
+    spec = f"{LOOK},{ev.t_start:.0f},{ev.t_end:.0f},{ev.bbox_w:.3f},{ev.bbox_s:.3f},{ev.bbox_e:.3f},{ev.bbox_n:.3f}"
     area = re.sub(r"[^A-Za-z0-9.]+", "_", str(ev.area))
     return f"{ev.region}-{area}-{ev.day}-{hashlib.sha1(spec.encode()).hexdigest()[:8]}"
 
@@ -63,6 +66,33 @@ def layers_for(region: str) -> list[str]:
     return ["land", "states", "runways"] if region == "us" else ["land", "runways"]
 
 
+STILL_THEME, MOVIE_THEME = "light", "dark"
+TOP_AIRPORTS = 100  # runways and labels for this many of the region's busiest airports
+LOOK = "t100-v1"    # part of every render's file name: bump when the look changes so old renders aren't reused
+
+
+def top_airports(region: str, n: int = TOP_AIRPORTS) -> list[tuple[str, float, float]]:
+    try:
+        return [(a.code, a.lat, a.lon) for a in major_airports(region, n=n)]
+    except Exception as e:  # the T-100 databases are optional: draw every runway and label nothing
+        print(f"warning: no airport list for {region} ({e}); drawing all runways, no labels", file=sys.stderr)
+        return []
+
+
+def event_labels(top: list, holds: pd.DataFrame, ev) -> list[tuple[str, float, float]]:
+    """The region's top airports plus every airport an aircraft holding in this event landed at."""
+    out = list(top)
+    have = {c for c, _, _ in out}
+    if "land_code" in holds:
+        w = holds[(holds["t1"] >= ev.t_start) & (holds["t0"] <= ev.t_end) & holds["land_code"].notna()]
+        for code in w["land_code"].unique():
+            info = airport_info(code)
+            if code not in have and info:
+                out.append((code, info[2], info[3]))
+                have.add(code)
+    return out
+
+
 def fmt_num(v: float) -> str:
     return f"{v:.0f}" if float(v).is_integer() else f"{v:.1f}"
 
@@ -81,44 +111,55 @@ def holds_near(holds: pd.DataFrame, ev) -> pd.DataFrame:
     return holds[(holds["t1"] >= ev.t_start - TRAIL_MIN * 60) & (holds["t0"] <= ev.t_end)][cols]
 
 
-def render_event_still(ev, paths, out: Path, width: int, cache: Path, aero: Path, log, holds=None) -> None:
+def render_event_still(ev, paths, out: Path, width: int, cache: Path, aero: Path, log, holds=None, airports=None,
+                       labels=None) -> None:
     view = bbox_view((ev.bbox_w, ev.bbox_s, ev.bbox_e, ev.bbox_n), aspect=ASPECT)
     rgb = render_still.render(paths, view, width, AIRLINERS, ev.t_start, ev.t_end, basemap=layers_for(ev.region),
-                              aero=aero, cache_dir=cache, log=log, holds=holds)
+                              aero=aero, cache_dir=cache, log=log, holds=holds, theme=STILL_THEME,
+                              airports=airports or None, labels=labels)
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(rgb).save(out)
 
 
-def render_event_movie(ev, paths, out: Path, width: int, cache: Path, aero: Path, log, holds=None) -> None:
+def render_event_movie(ev, paths, out: Path, width: int, cache: Path, aero: Path, log, holds=None, airports=None,
+                       labels=None) -> None:
     view = bbox_view((ev.bbox_w, ev.bbox_s, ev.bbox_e, ev.bbox_n), aspect=ASPECT)
     w, h = render_movie.frame_size(view, width)
     exposure = 0.6 * exposure_scale(view, w, True)
     frames = render_movie.frames(paths, view, width, ZoneInfo(ev.tz), AIRLINERS, ev.t_start, ev.t_end, step=30,
                                  trail_min=TRAIL_MIN, exposure=exposure, basemap=layers_for(ev.region), aero=aero,
-                                 cache_dir=cache, log=log, holds=holds)
+                                 cache_dir=cache, log=log, holds=holds, theme=MOVIE_THEME,
+                                 airports=airports or None, airport_labels=labels)
     render_movie.write_movie(frames, w, h, out, fps=30)
 
 
 def render_places_map(region: str, holds: pd.DataFrame, paths, out: Path, width: int, cache: Path, aero: Path,
                       log) -> None:
     spans = holds[holds["region"] == region][["icao", "t0", "t1"]]
+    # only hold spans are drawn, so every line is a hold: coloured by altitude on the light theme
     rgb = render_still.render(paths, VIEWS[region], width, AIRLINERS, float(spans["t0"].min()),
-                              float(spans["t1"].max()) + 1, palette="amber", how="eq_hist",
-                              basemap=["land", "states"] if region == "us" else ["land"], spans=spans,
-                              aero=aero, cache_dir=cache, log=log)
+                              float(spans["t1"].max()) + 1, basemap=["land", "states"] if region == "us" else ["land"],
+                              spans=spans, holds=spans, aero=aero, cache_dir=cache, log=log, theme=STILL_THEME)
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(rgb).save(out)
 
 
 CSS = """
-body { background: #000; color: #ccc; font: 15px/1.45 -apple-system, Helvetica, sans-serif; margin: 2em auto;
-       max-width: 1100px; padding: 0 1em; }
-h1, h2 { color: #eee; font-weight: 500; } h3 { color: #ddd; font-weight: 500; margin-bottom: .2em; }
-.event { margin: 2.5em 0; } .meta { color: #999; margin: .2em 0 .6em; }
-img, video { width: 100%; height: auto; display: block; background: #000; margin: .4em 0; }
-table { border-collapse: collapse; width: 100%; } td, th { padding: .25em .6em; text-align: right; }
+:root { --bg: #ffffff; --fg: #09090b; --muted: #71717a; --line: #d3d3d3; --accent: #e36d2a; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #09090b; --fg: #fafafa; --muted: #a1a1aa; --line: #343436; --accent: #ec863f; }
+}
+@font-face { font-family: "B612 Mono"; src: url("b612-mono.ttf"); }
+body { background: var(--bg); color: var(--fg); font: 15px/1.45 -apple-system, Helvetica, sans-serif;
+       margin: 2em auto; max-width: 1100px; padding: 0 1em; }
+h1, h2, h3 { font-weight: 500; } h3 { margin-bottom: .2em; }
+.event { margin: 2.5em 0; } .meta { color: var(--muted); margin: .2em 0 .6em; }
+img, video { width: 100%; height: auto; display: block; margin: .4em 0; border: 1px solid var(--line); }
+table { border-collapse: collapse; width: 100%; } td, th { padding: .25em .6em; text-align: right;
+       border-bottom: 1px solid var(--line); }
 td:first-child, th:first-child, td:nth-child(2), th:nth-child(2) { text-align: left; }
-tr:nth-child(even) { background: #0b0b0b; } th { color: #999; font-weight: 500; }
+td:first-child { font-family: "B612 Mono", ui-monospace, monospace; font-size: .8125rem; }
+th { color: var(--muted); font-weight: 500; }
 """
 
 
@@ -187,6 +228,7 @@ def main(argv=None) -> None:
     sections = []
     for region in regions:
         dirs = parquet_dirs(opts.parquet, region)
+        top = top_airports(region)
         ev = events[events["region"] == region].sort_values("score", ascending=False).reset_index(drop=True)
         blocks = []
         for i, e in enumerate(ev.itertuples(), 1):
@@ -200,11 +242,11 @@ def main(argv=None) -> None:
             if opts.force or not (opts.out / img).exists():
                 print(f"{region} #{i} {e.area_name}: still  ({time.time() - t0:.0f}s)", file=sys.stderr)
                 render_event_still(e, paths, opts.out / img, opts.still_width, opts.runway_cache, opts.aero, log,
-                                   holds_near(holds, e))
+                                   holds_near(holds, e), top, event_labels(top, holds, e))
             if video and (opts.force or not (opts.out / video).exists()):
                 print(f"{region} #{i} {e.area_name}: movie  ({time.time() - t0:.0f}s)", file=sys.stderr)
                 render_event_movie(e, paths, opts.out / video, opts.movie_width, opts.runway_cache, opts.aero, log,
-                                   holds_near(holds, e))
+                                   holds_near(holds, e), top, event_labels(top, holds, e))
             blocks.append(event_html(i, e, img, video))
         sections.append(f"<h2>{REGION_TITLES.get(region, region)} events</h2>\n" + "\n".join(blocks))
 
@@ -231,6 +273,8 @@ def main(argv=None) -> None:
             f"<body><h1>Holding patterns{(', ' + days[0] + ' to ' + days[-1]) if days else ''}</h1>{intro}"
             + "\n".join(sections) + "</body></html>")
     opts.out.mkdir(parents=True, exist_ok=True)
+    if FONT.exists() and not (opts.out / "b612-mono.ttf").exists():
+        shutil.copy(FONT, opts.out / "b612-mono.ttf")
     (opts.out / "index.html").write_text(page)
     print(f"wrote {opts.out / 'index.html'}  ({time.time() - t0:.0f}s)", file=sys.stderr)
 

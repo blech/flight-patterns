@@ -197,13 +197,18 @@ def daily_peaks(holds: pd.DataFrame, places_df: pd.DataFrame, days: list[str], d
     return pk
 
 
-def _bbox(lats, lons, pad=0.15, min_km=40.0, aspect=16 / 9):
-    """A box around the points, padded, at least min_km tall, widened or heightened to aspect (width / height)."""
+MIN_WIDTH_KM = 250.0  # event boxes are at least this wide, so most events share a scale
+
+
+def _bbox(lats, lons, pad=0.15, min_km=40.0, aspect=16 / 9, min_width_km=MIN_WIDTH_KM):
+    """A box around the points, padded, at least min_km tall and min_width_km wide, widened or heightened to aspect
+    (width / height)."""
     s, n, w, e = min(lats), max(lats), min(lons), max(lons)
     clat = (s + n) / 2
     kx = KM_PER_DEG * math.cos(math.radians(clat))
     wkm = (e - w) * kx * (1 + 2 * pad)
     hkm = max((n - s) * KM_PER_DEG * (1 + 2 * pad), min_km)
+    wkm = max(wkm, min_width_km)
     if aspect:
         wkm, hkm = max(wkm, hkm * aspect), max(hkm, wkm / aspect)
     else:

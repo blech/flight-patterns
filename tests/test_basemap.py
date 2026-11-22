@@ -87,3 +87,41 @@ def test_draw_missing_runway_file(tmp_path, capsys):
 def test_draw_nyc_layers(tmp_path):
     img = _draw((-74.3, 40.5, -73.6, 40.9), ["land", "states", "runways"], cache_dir=tmp_path)
     assert (img == 0).all(axis=2).any() and (img > 0).any(axis=2).mean() > 0.3  # sea and land both present
+
+
+@need_aero
+def test_themed_draw_white_runways_only_near_airports(tmp_path):
+    # JFK listed, LGA not: LGA's runways (about 15 km away) must not be drawn
+    from basemap import draw
+    bbox = (-74.0, 40.6, -73.7, 40.82)
+    view = bbox_view(bbox)
+    tr = transformer_for(view)
+    ext = view_extent(bbox, tr)
+    img = draw(["runways"], bbox, tr, ext, 600, 440, cache_dir=tmp_path, theme="light",
+               airports=[("JFK", 40.64, -73.78)])
+    assert tuple(img[0, 0]) == (255, 255, 255)
+
+    def ink_near(lat, lon, r=12):
+        x, y = tr.transform(lon, lat)
+        c = int((x - ext[0]) / (ext[2] - ext[0]) * 600)
+        rr = int((ext[3] - y) / (ext[3] - ext[1]) * 440)
+        return (img[max(rr - r, 0):rr + r, max(c - r, 0):c + r].sum(axis=2) < 300).sum()
+    assert ink_near(40.64, -73.78, 40) > 30 and ink_near(40.777, -73.872, 20) == 0
+
+
+def test_labels_drawn_without_overlap():
+    from PIL import Image
+    from basemap import draw_labels
+    from flightgeo import extent_for
+    bbox = (-74.3, 40.5, -73.6, 40.9)
+    view = bbox_view(bbox)
+    tr = transformer_for(view)
+    img = Image.new("RGB", (800, 460), (255, 255, 255))
+    boxes = draw_labels(img, [("JFK", 40.64, -73.78), ("XXX", 40.641, -73.781), ("LGA", 40.777, -73.872)],
+                        tr, extent_for(view, tr), "light", 16)
+    assert len(boxes) == 3
+    for i in range(3):
+        for j in range(i + 1, 3):
+            a, b = boxes[i], boxes[j]
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+    assert (np.asarray(img).sum(axis=2) < 500).sum() > 50

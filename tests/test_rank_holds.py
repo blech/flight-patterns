@@ -214,3 +214,13 @@ def test_far_landing_not_attributed():
     rows = landed(stack("2026-11-12", "18:00", 2, 45.3, -60.0), JFK, 180)
     _, pl, _, _ = run(rows)
     assert pl.iloc[0].area == "45.30,-60.00"
+
+
+def test_bbox_at_least_250_km_wide():
+    import math
+    from rank_holds import KM_PER_DEG
+    rows = landed(stack("2026-11-12", "18:00", 3, 40.66, -73.8), JFK, 20)  # compact: holds right by JFK
+    _, _, _, ev = run(rows)
+    e = ev.iloc[0]
+    kx = KM_PER_DEG * math.cos(math.radians((e.bbox_s + e.bbox_n) / 2))
+    assert (e.bbox_e - e.bbox_w) * kx >= 249.9

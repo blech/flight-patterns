@@ -1,10 +1,12 @@
-"""Shared geography helpers for the render and analysis scripts (needs numpy, pyproj)."""
+"""Shared geography helpers for the render and analysis scripts (needs numpy, pandas, pyproj)."""
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import numpy as np
+import pandas as pd
 from pyproj import Transformer
 
 # view: (west, south, east, north) of the framed area; proj: target CRS; tz: default clock/day time zone.
@@ -94,4 +96,32 @@ def exposure_scale(view: dict, width: int, is_bbox: bool) -> float:
     given --exposure looks alike at any zoom."""
     if not is_bbox:
         return width / 960
-    return metres_per_pixel(VIEWS["us"], 960) / metres_per_pixel(view, width)
+    # Square root, not linear: a zoomed box over a busy area overlaps many tracks per pixel anyway, and the linear
+    # ratio (~20x for New York) saturated every track to white.
+    return math.sqrt(metres_per_pixel(VIEWS["us"], 960) / metres_per_pixel(view, width))
+
+
+def hold_mask(icao, t, holds) -> np.ndarray:
+    """True for points whose aircraft is inside one of its holds (holds: DataFrame with icao, t0, t1)."""
+    icao = np.asarray(icao, dtype=object)
+    t = np.asarray(t, dtype=float)
+    mask = np.zeros(len(t), dtype=bool)
+    if holds is None or len(holds) == 0 or len(t) == 0:
+        return mask
+    codes, uniq = pd.factorize(icao)
+    order = np.lexsort((t, codes))
+    sc, st = codes[order], t[order]
+    lo = np.searchsorted(sc, np.arange(len(uniq)), side="left")
+    hi = np.searchsorted(sc, np.arange(len(uniq)), side="right")
+    index = {k: i for i, k in enumerate(uniq)}
+    hit = np.zeros(len(t), dtype=bool)
+    for ic, t0, t1 in zip(holds["icao"], holds["t0"], holds["t1"]):
+        k = index.get(ic)
+        if k is None:
+            continue
+        a, b = lo[k], hi[k]
+        i = a + np.searchsorted(st[a:b], t0, side="left")
+        j = a + np.searchsorted(st[a:b], t1, side="right")
+        hit[i:j] = True
+    mask[order] = hit
+    return mask

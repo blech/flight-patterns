@@ -62,20 +62,29 @@ def fmt_alt(lo: float, hi: float) -> str:
     return f"{lo:,.0f}–{hi:,.0f} ft" if lo == lo and hi == hi else "altitude unknown"
 
 
-def render_event_still(ev, paths, out: Path, width: int, cache: Path, aero: Path, log) -> None:
+TRAIL_MIN = 5  # about one holding circuit: overflights become short dashes, holds stay loops
+
+
+def holds_near(holds: pd.DataFrame, ev) -> pd.DataFrame:
+    """Holds overlapping the event's window (with a trail's slack): the ones to draw in amber."""
+    return holds[(holds["t1"] >= ev.t_start - TRAIL_MIN * 60) & (holds["t0"] <= ev.t_end)][["icao", "t0", "t1"]]
+
+
+def render_event_still(ev, paths, out: Path, width: int, cache: Path, aero: Path, log, holds=None) -> None:
     view = bbox_view((ev.bbox_w, ev.bbox_s, ev.bbox_e, ev.bbox_n))
     rgb = render_still.render(paths, view, width, AIRLINERS, ev.t_start, ev.t_end, basemap=layers_for(ev.region),
-                              aero=aero, cache_dir=cache, log=log)
+                              aero=aero, cache_dir=cache, log=log, holds=holds)
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(rgb).save(out)
 
 
-def render_event_movie(ev, paths, out: Path, width: int, cache: Path, aero: Path, log) -> None:
+def render_event_movie(ev, paths, out: Path, width: int, cache: Path, aero: Path, log, holds=None) -> None:
     view = bbox_view((ev.bbox_w, ev.bbox_s, ev.bbox_e, ev.bbox_n))
     w, h = render_movie.frame_size(view, width)
     exposure = 0.6 * exposure_scale(view, w, True)
     frames = render_movie.frames(paths, view, width, ZoneInfo(ev.tz), AIRLINERS, ev.t_start, ev.t_end, step=30,
-                                 exposure=exposure, basemap=layers_for(ev.region), aero=aero, cache_dir=cache, log=log)
+                                 trail_min=TRAIL_MIN, exposure=exposure, basemap=layers_for(ev.region), aero=aero,
+                                 cache_dir=cache, log=log, holds=holds)
     render_movie.write_movie(frames, w, h, out, fps=30)
 
 
@@ -169,10 +178,12 @@ def main(argv=None) -> None:
                 continue
             if opts.force or not (opts.out / img).exists():
                 print(f"{region} #{i} {e.area_name}: still  ({time.time() - t0:.0f}s)", file=sys.stderr)
-                render_event_still(e, paths, opts.out / img, opts.still_width, opts.runway_cache, opts.aero, log)
+                render_event_still(e, paths, opts.out / img, opts.still_width, opts.runway_cache, opts.aero, log,
+                                   holds_near(holds, e))
             if video and (opts.force or not (opts.out / video).exists()):
                 print(f"{region} #{i} {e.area_name}: movie  ({time.time() - t0:.0f}s)", file=sys.stderr)
-                render_event_movie(e, paths, opts.out / video, opts.movie_width, opts.runway_cache, opts.aero, log)
+                render_event_movie(e, paths, opts.out / video, opts.movie_width, opts.runway_cache, opts.aero, log,
+                                   holds_near(holds, e))
             blocks.append(event_html(i, e, img, video))
         sections.append(f"<h2>{REGION_TITLES.get(region, region)} events</h2>\n" + "\n".join(blocks))
 
@@ -191,7 +202,7 @@ def main(argv=None) -> None:
     days = sorted({str(d) for d in events.get("day", [])})
     intro = ("<p>Stacks of aircraft flying holding loops at the same time. Each airport area appears once, on the day "
              "its stack most exceeded its usual (the median of its daily peaks); each picture shows the hour either "
-             "side of the peak. Airliners only. Data: adsb.lol (ODbL).</p>")
+             "side of the peak, with aircraft drawn in amber while they hold. Airliners only. Data: adsb.lol (ODbL).</p>")
     page = (f"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Holding patterns</title>"
             f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><style>{CSS}</style></head>"
             f"<body><h1>Holding patterns{(', ' + days[0] + ' to ' + days[-1]) if days else ''}</h1>{intro}"

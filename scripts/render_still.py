@@ -35,7 +35,7 @@ from PIL import Image
 from pyproj import Transformer
 
 from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, parse_layers
-from flightgeo import VIEWS, local_day_window, parse_time, view_and_tz, view_extent
+from flightgeo import VIEWS, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin-ish: faint blue lines, saturating to lavender and white at hubs/corridors.
 PALETTES = {
@@ -45,6 +45,8 @@ PALETTES = {
 }
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
+HOLD_PALETTE = "amber"  # aircraft while holding, with --holds
+BASE_DIM = 0.6          # other traffic is dimmed to this, with --holds
 
 
 def load_points(path: Path, categories: list[str] | None, start: float | None, end: float | None,
@@ -125,9 +127,10 @@ def select_spans(df: pd.DataFrame, spans: pd.DataFrame) -> pd.DataFrame:
     return out.sort_values(["leg_id", "t"], kind="stable").reset_index(drop=True)
 
 
-def load(paths: list[Path], categories, start, end, area=None, spans: pd.DataFrame | None = None) -> pd.DataFrame:
+def load(paths: list[Path], categories, start, end, area=None, spans: pd.DataFrame | None = None,
+         with_icao: bool = False) -> pd.DataFrame:
     frames = []
-    cols = ("leg_id", "icao", "t", "lon", "lat") if spans is not None else ("leg_id", "t", "lon", "lat")
+    cols = ("leg_id", "icao", "t", "lon", "lat") if spans is not None or with_icao else ("leg_id", "t", "lon", "lat")
     for i, p in enumerate(paths):
         f = load_points(p, categories, start, end, area, cols,
                         None if spans is None else sorted(spans["icao"].unique()))
@@ -139,32 +142,48 @@ def load(paths: list[Path], categories, start, end, area=None, spans: pd.DataFra
 
 def render(paths: list[Path], view: dict, width: int, categories, start, end, palette: str = "koblin",
            how: str = "log", line_width: float = 0, log=lambda msg: None, basemap: list[str] | None = None,
-           spans: pd.DataFrame | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE) -> np.ndarray:
+           spans: pd.DataFrame | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE,
+           holds: pd.DataFrame | None = None) -> np.ndarray:
     """Draw every leg in the window as a density image; returns an HxWx3 uint8 array.
-    basemap: layers drawn underneath; spans (icao, t0, t1): draw only those parts of those aircraft's tracks."""
+    basemap: layers drawn underneath; spans (icao, t0, t1): draw only those parts of those aircraft's tracks;
+    holds (icao, t0, t1): draw aircraft in amber while they hold, everything else dimmed."""
     t0 = time.time()
     is_bbox = view not in VIEWS.values()
-    df = load(paths, categories, start, end, load_area(view, is_bbox), spans)
+    df = load(paths, categories, start, end, load_area(view, is_bbox), spans, with_icao=holds is not None)
     if df.empty:
         raise ValueError("no points match the filters")
     log(f"loaded {len(df):,} points, {df['leg_id'].nunique():,} legs  ({time.time() - t0:.1f}s)")
 
     transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
     x, y = transformer.transform(df["lon"].to_numpy(np.float64), df["lat"].to_numpy(np.float64))
-    xb, yb = with_breaks(np.asarray(x), np.asarray(y), df["leg_id"].to_numpy())
-    lines = pd.DataFrame({"x": xb, "y": yb})
-    del df, x, y, xb, yb
+    x, y = np.asarray(x), np.asarray(y)
+    leg = df["leg_id"].to_numpy()
+    held = hold_mask(df["icao"].to_numpy(), df["t"].to_numpy(), holds) if holds is not None else None
+    del df
     log(f"projected to {view['proj']}  ({time.time() - t0:.1f}s)")
 
     x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
     height = int(round(width * (y1 - y0) / (x1 - x0)))
     canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
-    agg = canvas.line(lines, "x", "y", agg=ds.count(), line_width=line_width)
-    log(f"aggregated {width}x{height}, max {int(agg.max())} lines/pixel  ({time.time() - t0:.1f}s)")
 
-    img = tf.shade(agg, cmap=PALETTES[palette], how=how)
-    img = tf.set_background(img, "black")
-    rgb = np.asarray(img.to_pil().convert("RGB"))
+    def shade(sel, cmap):
+        if sel is not None and not sel.any():
+            return np.zeros((height, width, 3), dtype=np.uint8)
+        xs, ys, lg = (x, y, leg) if sel is None else (x[sel], y[sel], runs[sel])
+        xb, yb = with_breaks(xs, ys, lg)
+        agg = canvas.line(pd.DataFrame({"x": xb, "y": yb}), "x", "y", agg=ds.count(), line_width=line_width)
+        log(f"aggregated {width}x{height}, max {int(agg.max())} lines/pixel  ({time.time() - t0:.1f}s)")
+        img = tf.set_background(tf.shade(agg, cmap=cmap, how=how), "black")
+        return np.asarray(img.to_pil().convert("RGB"))
+
+    if held is None:
+        rgb = shade(None, PALETTES[palette])
+    else:
+        # a new line wherever the leg changes or the aircraft enters or leaves a hold
+        change = np.r_[False, (leg[1:] != leg[:-1]) | (held[1:] != held[:-1])]
+        runs = np.cumsum(change)
+        base = (shade(~held, PALETTES[palette]) * BASE_DIM).astype(np.uint8)
+        rgb = np.maximum(base, shade(held, PALETTES[HOLD_PALETTE]))
     if basemap:
         base = draw_basemap(basemap, view["bbox"], transformer, (x0, y0, x1, y1), width, height, aero=aero,
                             cache_dir=cache_dir)
@@ -184,6 +203,8 @@ def main() -> None:
     ap.add_argument("--basemap", help="layers to draw underneath, comma list of land,states,runways")
     ap.add_argument("--aero", type=Path, default=AERO_PATH, help="runways source (airportcity aero.geojsonseq)")
     ap.add_argument("--t100-db", type=Path, help="t100.db, for --bbox time zones (default ../t100/t100.db)")
+    ap.add_argument("--holds", type=Path, help="holds table (icao, t0, t1), e.g. analysis/holds_placed.parquet: "
+                    "draw aircraft in amber while they hold")
     ap.add_argument("--width", type=int, default=3000, help="image width in pixels (default 3000)")
     ap.add_argument("--categories", default=",".join(AIRLINER_CATEGORIES),
                     help="comma-separated ADS-B categories, or 'all' (default A3,A4,A5)")
@@ -216,7 +237,8 @@ def main() -> None:
         start, end = parse_time(opts.start), parse_time(opts.end)
     try:
         rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
-                     opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero)
+                     opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
+                     holds=pd.read_parquet(opts.holds, columns=["icao", "t0", "t1"]) if opts.holds else None)
     except ValueError as e:
         sys.exit(str(e))
     opts.out.parent.mkdir(parents=True, exist_ok=True)

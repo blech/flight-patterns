@@ -42,14 +42,17 @@ from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 
 from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, parse_layers
-from flightgeo import VIEWS, exposure_scale, local_day_window, parse_time, view_and_tz, view_extent
+from flightgeo import VIEWS, exposure_scale, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin's trail style: dim green-grey tails rising to white heads.
 PALETTES = {
     "koblin": ["#000000", "#0d1a14", "#2a4a3a", "#6f8f80", "#c8d8d0", "#ffffff"],
     "white": ["#000000", "#2a2a2a", "#808080", "#ffffff"],
     "blue": ["#000000", "#0b0b3a", "#22228a", "#4a4ad0", "#8f8fef", "#ffffff"],
+    "amber": ["#000000", "#1a0d00", "#663300", "#cc6a00", "#ffb340", "#fff2cc"],
 }
+HOLD_PALETTE = "amber"  # aircraft while holding, with --holds
+BASE_DIM = 0.6          # other traffic is dimmed to this, with --holds
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
 FONT_CANDIDATES = [
@@ -122,7 +125,8 @@ def frame_size(view: dict, width: int) -> tuple[int, int]:
 def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, start, end, *, step: float = 60,
            trail_min: float = 15, fade: float = 2.0, exposure: float = 0.6, palette: str = "koblin",
            line_width: float = 0, labels: bool = True, highlights=(), log=lambda msg: None,
-           basemap: list[str] | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE):
+           basemap: list[str] | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE,
+           holds: pd.DataFrame | None = None):
     """Yield the movie's frames as HxWx3 uint8 arrays (size from frame_size). `exposure` is used as given."""
     t0 = time.time()
     trail_s = trail_min * 60
@@ -147,10 +151,14 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
 
     # Aircraft ids as small integers, for the "N planes" counter.
     ac = pd.factorize(df["icao"])[0].astype(np.int32)
+    # points flown while holding, drawn in amber
+    held = hold_mask(df["icao"].to_numpy(), t, holds) if holds is not None else None
 
     # Global time order so each frame's window is a contiguous slice.
     order = np.argsort(t, kind="stable")
     t, x, y, leg, ac = t[order], np.asarray(x)[order], np.asarray(y)[order], leg[order], ac[order]
+    if held is not None:
+        held = held[order]
     del df, order
     log(f"prepared ({time.time() - t0:.1f}s)")
 
@@ -158,6 +166,7 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
     width, height = frame_size(view, width)
     canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
     lut = make_lut(PALETTES[palette])
+    hold_lut = make_lut(PALETTES[HOLD_PALETTE])
 
     font = load_font(max(12, width // 80))
     margin = width // 40
@@ -186,12 +195,21 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
             xs[pos] = x[sel]
             ys[pos] = y[sel]
             ws[pos] = (1.0 - (T - t[sel]) / trail_s) ** fade
-            frame_df = pd.DataFrame({"x": xs, "y": ys, "w": ws})
-            agg = canvas.line(frame_df, "x", "y", agg=ds.sum("w"), line_width=line_width)
-            v = np.nan_to_num(agg.to_numpy()[::-1])  # datashader's y axis points up
-            # Exposure tone map: additive light that saturates smoothly, same for every frame.
-            v = 1.0 - np.exp(-v * exposure)
-            rgb = lut[(v * 255).astype(np.uint8)]
+            def tone(weights, table):
+                agg = canvas.line(pd.DataFrame({"x": xs, "y": ys, "w": weights}), "x", "y", agg=ds.sum("w"),
+                                  line_width=line_width)
+                v = np.nan_to_num(agg.to_numpy()[::-1])  # datashader's y axis points up
+                # Exposure tone map: additive light that saturates smoothly, same for every frame.
+                v = 1.0 - np.exp(-v * exposure)
+                return table[(v * 255).astype(np.uint8)]
+
+            if held is None:
+                rgb = tone(ws, lut)
+            else:
+                hw = np.zeros(n, dtype=bool)
+                hw[pos] = held[sel]
+                rgb = np.maximum((tone(np.where(hw, 0.0, ws), lut) * BASE_DIM).astype(np.uint8),
+                                 tone(np.where(hw, ws, 0.0), hold_lut))
             if basemap:
                 rgb = np.maximum(empty, rgb)
         else:
@@ -224,6 +242,8 @@ def main() -> None:
     ap.add_argument("--basemap", help="layers to draw underneath, comma list of land,states,runways")
     ap.add_argument("--aero", type=Path, default=AERO_PATH, help="runways source (airportcity aero.geojsonseq)")
     ap.add_argument("--t100-db", type=Path, help="t100.db, for --bbox time zones (default ../t100/t100.db)")
+    ap.add_argument("--holds", type=Path, help="holds table (icao, t0, t1), e.g. analysis/holds_placed.parquet: "
+                    "draw aircraft in amber while they hold")
     ap.add_argument("--day", help="local date (YYYY-MM-DD) to render, from --day-start to the same time next day; "
                     "pass the Parquet for this day and the next")
     ap.add_argument("--day-start", default="03:00", help="local start time for --day (default 03:00)")
@@ -271,7 +291,8 @@ def main() -> None:
     write_movie(frames(opts.parquet, view, opts.width, tz, categories, start, end, step=opts.step,
                        trail_min=opts.trail, fade=opts.fade, exposure=exposure, palette=opts.palette,
                        line_width=opts.line_width, labels=not opts.no_labels, highlights=highlights,
-                       log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero),
+                       log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
+                       holds=pd.read_parquet(opts.holds, columns=["icao", "t0", "t1"]) if opts.holds else None),
                 width, height, opts.out, opts.fps, opts.crf)
 
 

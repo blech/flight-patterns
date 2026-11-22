@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -30,14 +29,10 @@ import numpy as np
 import pandas as pd
 import pyarrow.compute as pc
 import pyarrow.dataset as pads
+from PIL import Image
 from pyproj import Transformer
 
-# view: (west, south, east, north) of the framed area; proj: target CRS.
-VIEWS = {
-    "us": {"bbox": (-127.0, 22.0, -64.0, 51.0), "proj": "EPSG:5070", "tz": "America/New_York"},  # CONUS Albers
-    "europe": {"bbox": (-15.0, 34.0, 35.0, 64.0), "proj": "EPSG:3035", "tz": "Europe/London"},  # ETRS89 LAEA
-    "world": {"bbox": (-180.0, -60.0, 180.0, 80.0), "proj": "EPSG:8857", "tz": "UTC"},  # Equal Earth
-}
+from flightgeo import VIEWS, local_day_window, parse_time, view_extent
 
 # Koblin-ish: faint blue lines, saturating to lavender and white at hubs/corridors.
 PALETTES = {
@@ -47,25 +42,6 @@ PALETTES = {
 }
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
-
-
-def parse_time(s: str | None) -> float | None:
-    if s is None:
-        return None
-    dt = datetime.fromisoformat(s)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.timestamp()
-
-
-def local_day_window(day: str, day_start: str, tz: ZoneInfo) -> tuple[float, float]:
-    """One local day starting at day_start (e.g. 03:00), as UTC unix seconds.
-    Built from local wall-clock times so it stays at the same hour across DST changes."""
-    d = date.fromisoformat(day)
-    h, m = (int(v) for v in day_start.split(":"))
-    start = datetime.combine(d, dtime(h, m), tzinfo=tz)
-    end = datetime.combine(d + timedelta(days=1), dtime(h, m), tzinfo=tz)
-    return start.timestamp(), end.timestamp()
 
 
 def load_points(path: Path, categories: list[str] | None, start: float | None, end: float | None) -> pd.DataFrame:
@@ -105,14 +81,40 @@ def with_breaks(x: np.ndarray, y: np.ndarray, leg: np.ndarray) -> tuple[np.ndarr
     return xo, yo
 
 
-def view_extent(bbox, transformer) -> tuple[float, float, float, float]:
-    """Projected envelope of the bbox edges (densified, since edges curve)."""
-    w, s, e, n = bbox
-    k = 200
-    lons = np.concatenate([np.linspace(w, e, k), np.full(k, e), np.linspace(e, w, k), np.full(k, w)])
-    lats = np.concatenate([np.full(k, s), np.linspace(s, n, k), np.full(k, n), np.linspace(n, s, k)])
-    xs, ys = transformer.transform(lons, lats)
-    return float(np.min(xs)), float(np.min(ys)), float(np.max(xs)), float(np.max(ys))
+def load(paths: list[Path], categories, start, end) -> pd.DataFrame:
+    frames = []
+    for i, p in enumerate(paths):
+        f = load_points(p, categories, start, end)
+        f["leg_id"] += i << 44  # leg_id is only unique within one converter output
+        frames.append(f)
+    return pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+
+
+def render(paths: list[Path], view: dict, width: int, categories, start, end, palette: str = "koblin",
+           how: str = "log", line_width: float = 0, log=lambda msg: None) -> np.ndarray:
+    """Draw every leg in the window as a density image; returns an HxWx3 uint8 array."""
+    t0 = time.time()
+    df = load(paths, categories, start, end)
+    if df.empty:
+        raise ValueError("no points match the filters")
+    log(f"loaded {len(df):,} points, {df['leg_id'].nunique():,} legs  ({time.time() - t0:.1f}s)")
+
+    transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
+    x, y = transformer.transform(df["lon"].to_numpy(np.float64), df["lat"].to_numpy(np.float64))
+    xb, yb = with_breaks(np.asarray(x), np.asarray(y), df["leg_id"].to_numpy())
+    lines = pd.DataFrame({"x": xb, "y": yb})
+    del df, x, y, xb, yb
+    log(f"projected to {view['proj']}  ({time.time() - t0:.1f}s)")
+
+    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
+    height = int(round(width * (y1 - y0) / (x1 - x0)))
+    canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
+    agg = canvas.line(lines, "x", "y", agg=ds.count(), line_width=line_width)
+    log(f"aggregated {width}x{height}, max {int(agg.max())} lines/pixel  ({time.time() - t0:.1f}s)")
+
+    img = tf.shade(agg, cmap=PALETTES[palette], how=how)
+    img = tf.set_background(img, "black")
+    return np.asarray(img.to_pil().convert("RGB"))
 
 
 def main() -> None:
@@ -146,33 +148,13 @@ def main() -> None:
         start, end = local_day_window(opts.day, opts.day_start, ZoneInfo(view["tz"]))
     else:
         start, end = parse_time(opts.start), parse_time(opts.end)
-    frames = []
-    for i, p in enumerate(opts.parquet):
-        f = load_points(p, categories, start, end)
-        f["leg_id"] += i << 44  # leg_id is only unique within one converter output
-        frames.append(f)
-    df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
-    if df.empty:
-        sys.exit("no points match the filters")
-    print(f"loaded {len(df):,} points, {df['leg_id'].nunique():,} legs  ({time.time() - t0:.1f}s)", file=sys.stderr)
-
-    transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
-    x, y = transformer.transform(df["lon"].to_numpy(np.float64), df["lat"].to_numpy(np.float64))
-    xb, yb = with_breaks(np.asarray(x), np.asarray(y), df["leg_id"].to_numpy())
-    lines = pd.DataFrame({"x": xb, "y": yb})
-    del df, x, y, xb, yb
-    print(f"projected to {view['proj']}  ({time.time() - t0:.1f}s)", file=sys.stderr)
-
-    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
-    height = int(round(opts.width * (y1 - y0) / (x1 - x0)))
-    canvas = ds.Canvas(plot_width=opts.width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
-    agg = canvas.line(lines, "x", "y", agg=ds.count(), line_width=opts.line_width)
-    print(f"aggregated {opts.width}x{height}, max {int(agg.max())} lines/pixel  ({time.time() - t0:.1f}s)", file=sys.stderr)
-
-    img = tf.shade(agg, cmap=PALETTES[opts.palette], how=opts.how)
-    img = tf.set_background(img, "black")
+    try:
+        rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
+                     opts.line_width, log=lambda m: print(m, file=sys.stderr))
+    except ValueError as e:
+        sys.exit(str(e))
     opts.out.parent.mkdir(parents=True, exist_ok=True)
-    img.to_pil().convert("RGB").save(opts.out)
+    Image.fromarray(rgb).save(opts.out)
     print(f"wrote {opts.out}  ({time.time() - t0:.1f}s)", file=sys.stderr)
 
 

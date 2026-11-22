@@ -25,7 +25,7 @@ import argparse
 import subprocess
 import sys
 import time
-from datetime import date, datetime, time as dtime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -37,11 +37,7 @@ import pyarrow.dataset as pads
 from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 
-VIEWS = {
-    "us": {"bbox": (-127.0, 22.0, -64.0, 51.0), "proj": "EPSG:5070", "tz": "America/New_York"},
-    "europe": {"bbox": (-15.0, 34.0, 35.0, 64.0), "proj": "EPSG:3035", "tz": "Europe/London"},
-    "world": {"bbox": (-180.0, -60.0, 180.0, 80.0), "proj": "EPSG:8857", "tz": "UTC"},
-}
+from flightgeo import VIEWS, local_day_window, parse_time, view_extent
 
 # Koblin's trail style: dim green-grey tails rising to white heads.
 PALETTES = {
@@ -58,39 +54,11 @@ FONT_CANDIDATES = [
 ]
 
 
-def parse_time(s: str | None) -> float | None:
-    if s is None:
-        return None
-    dt = datetime.fromisoformat(s)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.timestamp()
-
-
 def make_lut(colors: list[str], n: int = 256) -> np.ndarray:
     rgb = np.array([[int(c[i : i + 2], 16) for i in (1, 3, 5)] for c in colors], dtype=np.float64)
     stops = np.linspace(0, 1, len(colors))
     x = np.linspace(0, 1, n)
     return np.stack([np.interp(x, stops, rgb[:, k]) for k in range(3)], axis=1).astype(np.uint8)
-
-
-def view_extent(bbox, transformer):
-    w, s, e, n = bbox
-    k = 200
-    lons = np.concatenate([np.linspace(w, e, k), np.full(k, e), np.linspace(e, w, k), np.full(k, w)])
-    lats = np.concatenate([np.full(k, s), np.linspace(s, n, k), np.full(k, n), np.linspace(n, s, k)])
-    xs, ys = transformer.transform(lons, lats)
-    return float(np.min(xs)), float(np.min(ys)), float(np.max(xs)), float(np.max(ys))
-
-
-def local_day_window(day: str, day_start: str, tz: ZoneInfo) -> tuple[float, float]:
-    """One local day starting at day_start (e.g. 03:00), as UTC unix seconds.
-    Built from local wall-clock times so it stays at the same hour across DST changes."""
-    d = date.fromisoformat(day)
-    h, m = (int(v) for v in day_start.split(":"))
-    start = datetime.combine(d, dtime(h, m), tzinfo=tz)
-    end = datetime.combine(d + timedelta(days=1), dtime(h, m), tzinfo=tz)
-    return start.timestamp(), end.timestamp()
 
 
 def load(paths: list[Path], categories, start, end, trail_s) -> pd.DataFrame:
@@ -124,6 +92,103 @@ def load_font(size: int):
     return ImageFont.load_default()
 
 
+def frame_size(view: dict, width: int) -> tuple[int, int]:
+    """Even pixel dimensions for the view at about this width (x264 needs even sizes)."""
+    transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
+    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
+    width = width - width % 2
+    height = int(round(width * (y1 - y0) / (x1 - x0)))
+    return width, height - height % 2
+
+
+def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, start, end, *, step: float = 60,
+           trail_min: float = 15, fade: float = 2.0, exposure: float = 0.6, palette: str = "koblin",
+           line_width: float = 0, labels: bool = True, highlights=(), log=lambda msg: None):
+    """Yield the movie's frames as HxWx3 uint8 arrays (size from frame_size). `exposure` is used as given."""
+    t0 = time.time()
+    trail_s = trail_min * 60
+    df = load(paths, categories, start, end, trail_s)
+    if df.empty:
+        raise ValueError("no points match the filters")
+    if start is None:
+        start = float(df["t"].min())
+    data_end = float(df["t"].max())
+    if end is None:
+        end = data_end
+    elif end > data_end + 600:
+        log(f"warning: data ends at {datetime.fromtimestamp(data_end, tz):%d %b %H:%M %Z}, before the requested end; "
+            "stopping there (pass the next day's Parquet for a full day)")
+        end = data_end
+    log(f"loaded {len(df):,} points ({time.time() - t0:.1f}s)")
+
+    transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
+    x, y = transformer.transform(df["lon"].to_numpy(np.float64), df["lat"].to_numpy(np.float64))
+    leg = df["leg_id"].to_numpy()
+    t = df["t"].to_numpy()
+
+    # Aircraft ids as small integers, for the "N planes" counter.
+    ac = pd.factorize(df["icao"])[0].astype(np.int32)
+
+    # Global time order so each frame's window is a contiguous slice.
+    order = np.argsort(t, kind="stable")
+    t, x, y, leg, ac = t[order], np.asarray(x)[order], np.asarray(y)[order], leg[order], ac[order]
+    del df, order
+    log(f"prepared ({time.time() - t0:.1f}s)")
+
+    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
+    width, height = frame_size(view, width)
+    canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
+    lut = make_lut(PALETTES[palette])
+
+    font = load_font(max(12, width // 80))
+    margin = width // 40
+
+    times = np.arange(start, end + 1e-9, step)
+    log(f"{len(times)} frames, {width}x{height}")
+
+    empty = np.zeros((height, width, 3), dtype=np.uint8)
+    for T in times:
+        lo, hi = np.searchsorted(t, [T - trail_s, T], side="right")
+        if hi - lo >= 2:
+            # Regroup the window by leg (stable keeps time order within each leg).
+            sel = lo + np.argsort(leg[lo:hi], kind="stable")
+            lg = leg[sel]
+            brk = np.empty(len(sel), dtype=bool)
+            brk[0] = False
+            np.not_equal(lg[1:], lg[:-1], out=brk[1:])
+            pos = np.arange(len(sel)) + np.cumsum(brk)
+            n = len(sel) + int(brk.sum())
+            xs = np.full(n, np.nan)
+            ys = np.full(n, np.nan)
+            ws = np.zeros(n)
+            xs[pos] = x[sel]
+            ys[pos] = y[sel]
+            ws[pos] = (1.0 - (T - t[sel]) / trail_s) ** fade
+            frame_df = pd.DataFrame({"x": xs, "y": ys, "w": ws})
+            agg = canvas.line(frame_df, "x", "y", agg=ds.sum("w"), line_width=line_width)
+            v = np.nan_to_num(agg.to_numpy()[::-1])  # datashader's y axis points up
+            # Exposure tone map: additive light that saturates smoothly, same for every frame.
+            v = 1.0 - np.exp(-v * exposure)
+            rgb = lut[(v * 255).astype(np.uint8)]
+        else:
+            rgb = empty.copy()
+
+        if labels:
+            # Distinct aircraft reporting in the last 90s. Counting legs alive at instant T
+            # undercounts at day-file boundaries, where every leg ends and restarts.
+            a, b = np.searchsorted(t, [T - 90, T], side="right")
+            planes = len(np.unique(ac[a:b]))
+            local = datetime.fromtimestamp(T, tz)
+            img = Image.fromarray(rgb)
+            d = ImageDraw.Draw(img)
+            d.text((margin, height - margin), f"{planes:,} planes", font=font, fill=(200, 200, 200), anchor="ls")
+            clock_color = (255, 85, 70) if any(a <= T <= b for a, b in highlights) else (200, 200, 200)
+            d.text((width - margin, height - margin), local.strftime("%-d %b  %-H:%M %Z"), font=font,
+                   fill=clock_color, anchor="rs")
+            rgb = np.asarray(img)
+        yield rgb
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("parquet", type=Path, nargs="+")
@@ -155,7 +220,6 @@ def main() -> None:
     view = VIEWS[opts.view]
     tz = ZoneInfo(opts.tz or view["tz"])
     categories = None if opts.categories == "all" else [c.strip() for c in opts.categories.split(",") if c.strip()]
-    trail_s = opts.trail * 60
     highlights = []
     for a, b in opts.highlight:
         ha, hb = (datetime.fromisoformat(v).replace(tzinfo=tz).timestamp() for v in (a, b))
@@ -168,112 +232,42 @@ def main() -> None:
         start, end = local_day_window(opts.day, opts.day_start, tz)
     else:
         start, end = parse_time(opts.start), parse_time(opts.end)
-    t0 = time.time()
-
-    df = load(opts.parquet, categories, start, end, trail_s)
-    if df.empty:
-        sys.exit("no points match the filters")
-    if start is None:
-        start = float(df["t"].min())
-    data_end = float(df["t"].max())
-    if end is None:
-        end = data_end
-    elif end > data_end + 600:
-        print(f"warning: data ends at {datetime.fromtimestamp(data_end, tz):%d %b %H:%M %Z}, before the requested end; "
-              "stopping there (pass the next day's Parquet for a full day)", file=sys.stderr)
-        end = data_end
-    print(f"loaded {len(df):,} points ({time.time() - t0:.1f}s)", file=sys.stderr)
-
-    transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
-    x, y = transformer.transform(df["lon"].to_numpy(np.float64), df["lat"].to_numpy(np.float64))
-    leg = df["leg_id"].to_numpy()
-    t = df["t"].to_numpy()
-
-    # Aircraft ids as small integers, for the "N planes" counter.
-    ac = pd.factorize(df["icao"])[0].astype(np.int32)
-
-    # Global time order so each frame's window is a contiguous slice.
-    order = np.argsort(t, kind="stable")
-    t, x, y, leg, ac = t[order], np.asarray(x)[order], np.asarray(y)[order], leg[order], ac[order]
-    del df, order
-    print(f"prepared ({time.time() - t0:.1f}s)", file=sys.stderr)
-
-    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
-    width = opts.width - opts.width % 2
-    height = int(round(width * (y1 - y0) / (x1 - x0)))
-    height -= height % 2
-    canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
-    lut = make_lut(PALETTES[opts.palette])
+    width, height = frame_size(view, opts.width)
     # Smaller pixels collect fewer position reports each, so scale exposure with
     # resolution: a given --exposure looks the same at any --width (tuned at 960px).
     exposure = opts.exposure * width / 960
+    write_movie(frames(opts.parquet, view, opts.width, tz, categories, start, end, step=opts.step,
+                       trail_min=opts.trail, fade=opts.fade, exposure=exposure, palette=opts.palette,
+                       line_width=opts.line_width, labels=not opts.no_labels, highlights=highlights,
+                       log=lambda m: print(m, file=sys.stderr)),
+                width, height, opts.out, opts.fps, opts.crf)
 
-    font = load_font(max(12, width // 80))
-    margin = width // 40
 
-    times = np.arange(start, end + 1e-9, opts.step)
-    print(f"{len(times)} frames, {width}x{height}, {len(times) / opts.fps:.1f}s of video", file=sys.stderr)
-
-    opts.out.parent.mkdir(parents=True, exist_ok=True)
+def write_movie(frame_iter, width: int, height: int, out: Path, fps: int = 30, crf: int = 18) -> None:
+    """Pipe frames into ffmpeg (libx264)."""
+    t0 = time.time()
+    out.parent.mkdir(parents=True, exist_ok=True)
     ffmpeg = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
-         "-r", str(opts.fps), "-i", "-", "-c:v", "libx264", "-preset", "slow", "-crf", str(opts.crf),
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(opts.out)],
+         "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "slow", "-crf", str(crf),
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)],
         stdin=subprocess.PIPE,
     )
-
-    empty = np.zeros((height, width, 3), dtype=np.uint8)
-    for i, T in enumerate(times):
-        lo, hi = np.searchsorted(t, [T - trail_s, T], side="right")
-        if hi - lo >= 2:
-            # Regroup the window by leg (stable keeps time order within each leg).
-            sel = lo + np.argsort(leg[lo:hi], kind="stable")
-            lg = leg[sel]
-            brk = np.empty(len(sel), dtype=bool)
-            brk[0] = False
-            np.not_equal(lg[1:], lg[:-1], out=brk[1:])
-            pos = np.arange(len(sel)) + np.cumsum(brk)
-            n = len(sel) + int(brk.sum())
-            xs = np.full(n, np.nan)
-            ys = np.full(n, np.nan)
-            ws = np.zeros(n)
-            xs[pos] = x[sel]
-            ys[pos] = y[sel]
-            ws[pos] = (1.0 - (T - t[sel]) / trail_s) ** opts.fade
-            frame_df = pd.DataFrame({"x": xs, "y": ys, "w": ws})
-            agg = canvas.line(frame_df, "x", "y", agg=ds.sum("w"), line_width=opts.line_width)
-            v = np.nan_to_num(agg.to_numpy()[::-1])  # datashader's y axis points up
-            # Exposure tone map: additive light that saturates smoothly, same for every frame.
-            v = 1.0 - np.exp(-v * exposure)
-            rgb = lut[(v * 255).astype(np.uint8)]
-        else:
-            rgb = empty.copy()
-
-        if not opts.no_labels:
-            # Distinct aircraft reporting in the last 90s. Counting legs alive at instant T
-            # undercounts at day-file boundaries, where every leg ends and restarts.
-            a, b = np.searchsorted(t, [T - 90, T], side="right")
-            planes = len(np.unique(ac[a:b]))
-            local = datetime.fromtimestamp(T, tz)
-            img = Image.fromarray(rgb)
-            d = ImageDraw.Draw(img)
-            d.text((margin, height - margin), f"{planes:,} planes", font=font, fill=(200, 200, 200), anchor="ls")
-            clock_color = (255, 85, 70) if any(a <= T <= b for a, b in highlights) else (200, 200, 200)
-            d.text((width - margin, height - margin), local.strftime("%-d %b  %-H:%M %Z"), font=font,
-                   fill=clock_color, anchor="rs")
-            rgb = np.asarray(img)
-
-        ffmpeg.stdin.write(np.ascontiguousarray(rgb).tobytes())
-        if i % 30 == 0 or i == len(times) - 1:
-            el = time.time() - t0
-            print(f"\rframe {i + 1}/{len(times)}  {el:.0f}s", end="", file=sys.stderr)
-
+    try:
+        for i, rgb in enumerate(frame_iter):
+            ffmpeg.stdin.write(np.ascontiguousarray(rgb).tobytes())
+            if i % 30 == 0:
+                print(f"\rframe {i + 1}  {time.time() - t0:.0f}s", end="", file=sys.stderr)
+    except ValueError as e:
+        ffmpeg.stdin.close()
+        ffmpeg.wait()
+        sys.exit(str(e))
     ffmpeg.stdin.close()
     rc = ffmpeg.wait()
     print(file=sys.stderr)
     if rc != 0:
         sys.exit(f"ffmpeg exited with {rc}")
-    print(f"wrote {opts.out}  ({time.time() - t0:.0f}s)", file=sys.stderr)
+    print(f"wrote {out}  ({time.time() - t0:.0f}s)", file=sys.stderr)
 
 
 if __name__ == "__main__":

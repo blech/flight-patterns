@@ -3,3 +3,6 @@ data/
 inspiration/
 renders/
 parquet/
+analysis/
+__pycache__/
+.pytest_cache/

@@ -33,7 +33,7 @@ def run(rows):
     holds = pd.DataFrame(rows)
     pl = places(holds, AIRPORTS)
     pk = daily_peaks(holds, pl, DAYS)
-    return holds, pl, pk, events(pl, pk, holds, AIRPORTS)
+    return holds, pl, pk, events(pl, holds, AIRPORTS, DAYS)
 
 
 def test_peak_counts_distinct_aircraft():
@@ -61,6 +61,7 @@ def test_local_day_boundary_0300():
 def test_usual_peak_median_with_zero_days():
     _, pl, _, ev = run(stack("2026-11-14", "18:00", 5))
     assert pl.iloc[0].usual_peak == 0 and pl.iloc[0].days_with_holds == 1
+    assert ev.iloc[0].usual_peak == 0
     assert ev.iloc[0].score == 5 and ev.iloc[0].peak == 5
 
 
@@ -119,3 +120,11 @@ def test_cli(tmp_path):
     ev = pd.read_csv(tmp_path / "events.csv")
     assert len(ev) == 1 and ev.iloc[0].area_name == "New York, NY"
     assert (tmp_path / "places.csv").exists() and (tmp_path / "daily_peaks.csv").exists()
+
+
+def test_event_counts_whole_area():
+    # two fixes 40 km apart in the New York area, three aircraft at each at the same time: a stack of six
+    rows = stack("2026-11-12", "18:00", 3, 40.9, -73.6, "a") + stack("2026-11-12", "18:00", 3, 40.2, -74.5, "b")
+    _, pl, _, ev = run(rows)
+    assert len(pl) == 2 and len(ev) == 1
+    assert ev.iloc[0].peak == 6 and ev.iloc[0].area_name == "New York, NY"

@@ -7,8 +7,9 @@
 Usage:
     uv run scripts/rank_holds.py analysis/holds.parquet --days 2026-11-12..2026-11-15 -o analysis/
 
-Writes places.csv (where holds recur), holds_placed.parquet (the holds used, with place_id), daily_peaks.csv (each place's biggest stack per local day) and events.csv
-(per region, the best day of each airport area, ranked by how far its stack exceeded the place's usual).
+Writes places.csv (where holds recur, one row per holding fix), holds_placed.parquet (the holds used, with
+place_id), daily_peaks.csv (each place's biggest stack per local day), area_peaks.csv (the same counted across each
+airport area) and events.csv (per region, each area's best day, ranked by how far its stack exceeded its usual).
 """
 
 from __future__ import annotations
@@ -155,15 +156,38 @@ def _bbox(lats, lons, pad=0.25, min_km=40.0):
     return cx - hw, cy - hh, cx + hw, cy + hh
 
 
-def events(places_df: pd.DataFrame, peaks: pd.DataFrame, holds: pd.DataFrame, airports: list[Airport],
+def area_peaks(holds: pd.DataFrame, places_df: pd.DataFrame, days: list[str], day_start: str = "03:00") -> pd.DataFrame:
+    """Biggest stack per airport area and local day, counting aircraft holding anywhere in the area (several fixes
+    feed one airport, and a render shows them all). Every day in `days` gets a row; peak 0 when no holds."""
+    pl = places_df.set_index("place_id")
+    area = holds["place_id"].map(pl["area"])
+    # an area's clock: the time zone of its busiest place
+    tz_of = places_df.sort_values("holds", ascending=False).drop_duplicates("area").set_index("area")["tz"]
+    rows = []
+    for ar, g in holds.groupby(area):
+        tz = ZoneInfo(tz_of[ar])
+        found = {}
+        for d, gd in g.groupby(g["t0"].map(lambda x: local_day(x, tz, day_start))):
+            found[d] = _peak(list(zip(gd["t0"], gd["t1"], gd["icao"])))
+        for d in sorted(set(days) | set(found)):
+            pk, pt = found.get(d, (0, math.nan))
+            rows.append(dict(area=ar, day=d, peak=pk, peak_t=pt))
+    out = pd.DataFrame(rows)
+    inspan = out[out["day"].isin(days)] if days else out
+    out["usual_peak"] = out["area"].map(inspan.groupby("area")["peak"].median()).fillna(0.0)
+    return out
+
+
+def events(places_df: pd.DataFrame, holds: pd.DataFrame, airports: list[Airport], days: list[str],
            window_s: float = 7200, top: int = 20) -> pd.DataFrame:
-    """Each area's best place-day, scored as peak minus the place's usual peak; top per region."""
-    pk = peaks[peaks["peak"] > 0].merge(places_df[["place_id", "region", "area", "area_name", "airport", "tz",
-                                                   "usual_peak", "lat", "lon"]], on="place_id")
-    pk["score"] = pk["peak"] - pk["usual_peak"]
-    above = pk[pk["peak"] > pk["usual_peak"]]
-    best = pk.sort_values(["score", "peak"], ascending=False).drop_duplicates("area")
-    area_place = places_df.set_index("place_id")["area"]
+    """Each area's best day, scored as the area's peak stack minus its usual (median daily peak); top per region."""
+    ap = area_peaks(holds, places_df, days)
+    ap["score"] = ap["peak"] - ap["usual_peak"]
+    above = ap[ap["peak"] > ap["usual_peak"]]
+    best = ap[ap["peak"] > 0].sort_values(["score", "peak", "day"], ascending=[False, False, True]) \
+        .drop_duplicates("area")
+    pl = places_df.set_index("place_id")
+    area_of = holds["place_id"].map(pl["area"])
     busiest = {}
     for a in airports:
         if a.area not in busiest or a.passengers > busiest[a.area].passengers:
@@ -171,20 +195,22 @@ def events(places_df: pd.DataFrame, peaks: pd.DataFrame, holds: pd.DataFrame, ai
     rows = []
     for r in best.itertuples():
         t_start, t_end = r.peak_t - window_s / 2, r.peak_t + window_s / 2
-        in_area = holds["place_id"].map(area_place) == r.area
-        w = holds[in_area & (holds["t1"] >= t_start) & (holds["t0"] <= t_end)]
+        w = holds[(area_of == r.area) & (holds["t1"] >= t_start) & (holds["t0"] <= t_end)]
+        main_place = int(w["place_id"].value_counts().idxmax())
+        p = pl.loc[main_place]
         lats, lons = list(w["lat"]), list(w["lon"])
         if r.area in busiest:
             lats.append(busiest[r.area].lat)
             lons.append(busiest[r.area].lon)
         bw, bs, be, bn = _bbox(lats, lons)
         other = above[(above["area"] == r.area) & (above["day"] != r.day)]["day"].nunique()
-        rows.append(dict(region=r.region, area=r.area, area_name=r.area_name, place_id=r.place_id, day=r.day,
+        rows.append(dict(region=p["region"], area=r.area, area_name=p["area_name"], place_id=main_place, day=r.day,
                          peak_t=r.peak_t, peak=int(r.peak), usual_peak=float(r.usual_peak), score=float(r.score),
                          other_days_above=int(other), t_start=t_start, t_end=t_end,
                          bbox_w=bw, bbox_s=bs, bbox_e=be, bbox_n=bn,
                          alt_min=float(w["alt_min"].min()), alt_max=float(w["alt_max"].max()),
-                         airport=r.airport, tz=r.tz, lat=r.lat, lon=r.lon))
+                         airport=busiest[r.area].code if r.area in busiest else p["airport"], tz=p["tz"],
+                         lat=float(w["lat"].mean()), lon=float(w["lon"].mean())))
     ev = pd.DataFrame(rows)
     if ev.empty:
         return ev
@@ -227,7 +253,8 @@ def main(argv=None) -> None:
     days = parse_days(opts.days)
     pl = places(holds, airports, opts.cluster_km, opts.t100_db)
     pk = daily_peaks(holds, pl, days)
-    ev = events(pl, pk, holds, airports, opts.window * 60, opts.top)
+    ev = events(pl, holds, airports, days, opts.window * 60, opts.top)
+    area_peaks(holds, pl, days).to_csv(opts.out / "area_peaks.csv", index=False)
     opts.out.mkdir(parents=True, exist_ok=True)
     pl.sort_values(["region", "days_with_holds", "holds"], ascending=[True, False, False]).to_csv(
         opts.out / "places.csv", index=False)

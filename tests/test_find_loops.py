@@ -103,3 +103,20 @@ def test_cli_writes_holds(tmp_path):
 def test_tiny_spin_none():
     # GPS jitter or a taxiing turn: a full circle of 300 m radius
     assert holds_of(circle_rows(0.3, 2, degrees=420)) == []
+
+
+def test_climbing_spiral_none():
+    # a departure turning right through 360° while climbing from 500 to 9,000 ft is not a hold
+    rows = circle_rows(6, 5, degrees=400)
+    for k, r in enumerate(rows):
+        r["alt"] = 500 + 8500 * k / (len(rows) - 1)
+    assert holds_of(rows) == []
+
+
+def test_descending_stack_still_holds():
+    # moved down the stack 1,000 ft per circuit
+    rows = racetrack(0, LAT, LON, 12000, 3)
+    for r in rows:
+        r["alt"] = 12000 - 1000 * max(0, (r["t"] - 640) // 240)
+    h = holds_of(rows)
+    assert len(h) == 1 and h[0]["turns"] == 3

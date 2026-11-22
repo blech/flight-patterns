@@ -54,8 +54,9 @@ def _wrap180(d):
 
 
 def find_holds(t, lon, lat, track, alt, *, min_turn=360.0, max_loop_s=600.0, max_radius_km=15.0,
-               min_radius_km=1.0, merge_gap_s=300.0, max_step_s=60.0) -> list[dict]:
-    """Holds on one leg (arrays in time order)."""
+               min_radius_km=1.0, merge_gap_s=300.0, max_step_s=60.0, max_climb_ft=3000.0) -> list[dict]:
+    """Holds on one leg (arrays in time order). A loop is flown roughly level: a turn that climbs or descends
+    more than max_climb_ft is a departure or approach turn, not a hold."""
     t = np.asarray(t, dtype=float)
     n = len(t)
     if n < 3:
@@ -96,7 +97,10 @@ def find_holds(t, lon, lat, track, alt, *, min_turn=360.0, max_loop_s=600.0, max
                 xs, ys = x[a + i:a + j + 1], y[a + i:a + j + 1]
                 cx, cy = xs.mean(), ys.mean()
                 rad = np.max(np.hypot(xs - cx, ys - cy))
-                if min_radius_km <= rad <= max_radius_km:
+                al = alt[a + i:a + j + 1]
+                al = al[np.isfinite(al)]
+                level = len(al) == 0 or al.max() - al.min() <= max_climb_ft
+                if level and min_radius_km <= rad <= max_radius_km:
                     loops.append((a + i, a + j, 1 if cum[j] > cum[i] else -1))
                     i = j
                     continue
@@ -190,13 +194,16 @@ def main(argv=None) -> None:
     ap.add_argument("--max-radius", type=float, default=15.0, help="largest loop radius, km (default 15)")
     ap.add_argument("--min-radius", type=float, default=1.0,
                     help="smallest loop radius, km; rejects GPS jitter and turns on the ground (default 1)")
+    ap.add_argument("--max-climb", type=float, default=3000.0,
+                    help="most altitude change within one loop, ft; rejects climbing or descending turns (default 3000)")
     ap.add_argument("--merge-gap", type=float, default=300.0,
                     help="loops this close in time (s) and place merge into one hold (default 300)")
     ap.add_argument("--max-step", type=float, default=60.0, help="a gap longer than this (s) breaks a turn (default 60)")
     ap.add_argument("-j", "--jobs", type=int, default=4, help="input directories processed at once (default 4)")
     opts = ap.parse_args(argv)
     params = dict(min_turn=opts.min_turn, max_loop_s=opts.max_loop, max_radius_km=opts.max_radius,
-                  min_radius_km=opts.min_radius, merge_gap_s=opts.merge_gap, max_step_s=opts.max_step)
+                  min_radius_km=opts.min_radius, merge_gap_s=opts.merge_gap, max_step_s=opts.max_step,
+                  max_climb_ft=opts.max_climb)
 
     t0 = time.time()
     parts = []

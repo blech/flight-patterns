@@ -46,6 +46,12 @@ PALETTES = {
 }
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
+# Holds and after-hold tracks start at mid-brightness: log shading puts a pixel crossed once at the first colour,
+# and a single gold track to a runway must stay visible next to a busy stack.
+HIGHLIGHT = {
+    "amber": ["#995000", "#cc6a00", "#ffb340", "#fff2cc"],
+    "gold": ["#8c7d34", "#b3a04a", "#e6d58a", "#fffbe6"],
+}
 HOLD_PALETTE = "amber"  # aircraft while holding, with --holds
 AFTER_PALETTE = "gold"  # from leaving a hold to landing, when the holds table has land_t
 BASE_DIM = 0.6          # other traffic is dimmed to this, with --holds
@@ -187,7 +193,7 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
         change = np.r_[False, (leg[1:] != leg[:-1]) | (held[1:] != held[:-1]) | (after[1:] != after[:-1])]
         runs = np.cumsum(change)
         base = (shade(~held & ~after, PALETTES[palette]) * BASE_DIM).astype(np.uint8)
-        rgb = np.maximum(np.maximum(base, shade(after, PALETTES[AFTER_PALETTE])), shade(held, PALETTES[HOLD_PALETTE]))
+        rgb = np.maximum(np.maximum(base, shade(after, HIGHLIGHT[AFTER_PALETTE])), shade(held, HIGHLIGHT[HOLD_PALETTE]))
     if basemap:
         base = draw_basemap(basemap, view["bbox"], transformer, (x0, y0, x1, y1), width, height, aero=aero,
                             cache_dir=cache_dir)

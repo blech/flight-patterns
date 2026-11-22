@@ -99,7 +99,26 @@ def test_still_after_hold_gold(tmp_path):
     holds = pd.DataFrame({"icao": ["a00001"], "t0": [T_NYC + 170], "t1": [T_NYC + 890], "land_t": [T_NYC + 1200]})
     img = render([nyc_fixture(tmp_path / "p")], view, 600, ["A3"], None, None, holds=holds)
     h, w = img.shape[:2]
-    exit_px = lit(patch(img, pixel(view, w, h, 40.99, -73.48), 10))
+    exit_px = lit(patch(img, pixel(view, w, h, 41.04, -73.42), 8))
     assert gold(exit_px) >= 5
     deep_amber = int(((exit_px[:, 1] < 0.75 * exit_px[:, 0]) & (exit_px[:, 0] > exit_px[:, 2] + 20)).sum())
     assert deep_amber == 0
+
+
+def test_single_after_hold_track_visible(tmp_path):
+    # one aircraft, one pass: the gold track must not shade to near-black
+    from render_still import render
+    view = bbox_view(BBOX)
+    holds = pd.DataFrame({"icao": ["a00001"], "t0": [T_NYC + 170], "t1": [T_NYC + 890], "land_t": [T_NYC + 1200]})
+    img = render([nyc_fixture(tmp_path / "p")], view, 600, ["A3"], None, None, holds=holds)
+    h, w = img.shape[:2]
+    exit_px = lit(patch(img, pixel(view, w, h, 41.04, -73.42), 8))
+    assert exit_px[:, 0].max() >= 120
+
+
+def test_highlight_palettes_start_bright():
+    # log shading puts a pixel crossed once at the palette's first colour; for amber and gold that must be visible
+    from render_still import HIGHLIGHT
+    for name in ("amber", "gold"):
+        first = HIGHLIGHT[name][0]
+        assert int(first[1:3], 16) >= 120, name

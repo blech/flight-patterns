@@ -42,7 +42,7 @@ from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 
 from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, parse_layers
-from flightgeo import VIEWS, exposure_scale, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
+from flightgeo import VIEWS, after_hold_mask, extent_for, parse_aspect, exposure_scale, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin's trail style: dim green-grey tails rising to white heads.
 PALETTES = {
@@ -50,8 +50,10 @@ PALETTES = {
     "white": ["#000000", "#2a2a2a", "#808080", "#ffffff"],
     "blue": ["#000000", "#0b0b3a", "#22228a", "#4a4ad0", "#8f8fef", "#ffffff"],
     "amber": ["#000000", "#1a0d00", "#663300", "#cc6a00", "#ffb340", "#fff2cc"],
+    "gold": ["#000000", "#1a1608", "#4d4419", "#998a3a", "#e6d58a", "#fffbe6"],
 }
 HOLD_PALETTE = "amber"  # aircraft while holding, with --holds
+AFTER_PALETTE = "gold"  # from leaving a hold to landing, when the holds table has land_t
 BASE_DIM = 0.6          # other traffic is dimmed to this, with --holds
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
@@ -116,7 +118,7 @@ def load_font(size: int):
 def frame_size(view: dict, width: int) -> tuple[int, int]:
     """Even pixel dimensions for the view at about this width (x264 needs even sizes)."""
     transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
-    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
+    x0, y0, x1, y1 = extent_for(view, transformer)
     width = width - width % 2
     height = int(round(width * (y1 - y0) / (x1 - x0)))
     return width, height - height % 2
@@ -153,20 +155,22 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
     ac = pd.factorize(df["icao"])[0].astype(np.int32)
     # points flown while holding, drawn in amber
     held = hold_mask(df["icao"].to_numpy(), t, holds) if holds is not None else None
+    after = after_hold_mask(df["icao"].to_numpy(), t, holds) if holds is not None else None
 
     # Global time order so each frame's window is a contiguous slice.
     order = np.argsort(t, kind="stable")
     t, x, y, leg, ac = t[order], np.asarray(x)[order], np.asarray(y)[order], leg[order], ac[order]
     if held is not None:
-        held = held[order]
+        held, after = held[order], after[order]
     del df, order
     log(f"prepared ({time.time() - t0:.1f}s)")
 
-    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
+    x0, y0, x1, y1 = extent_for(view, transformer)
     width, height = frame_size(view, width)
     canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
     lut = make_lut(PALETTES[palette])
     hold_lut = make_lut(PALETTES[HOLD_PALETTE])
+    after_lut = make_lut(PALETTES[AFTER_PALETTE])
 
     font = load_font(max(12, width // 80))
     margin = width // 40
@@ -208,8 +212,13 @@ def frames(paths: list[Path], view: dict, width: int, tz: ZoneInfo, categories, 
             else:
                 hw = np.zeros(n, dtype=bool)
                 hw[pos] = held[sel]
-                rgb = np.maximum((tone(np.where(hw, 0.0, ws), lut) * BASE_DIM).astype(np.uint8),
-                                 tone(np.where(hw, ws, 0.0), hold_lut))
+                aw = np.zeros(n, dtype=bool)
+                aw[pos] = after[sel]
+                rgb = (tone(np.where(hw | aw, 0.0, ws), lut) * BASE_DIM).astype(np.uint8)
+                if aw.any():
+                    rgb = np.maximum(rgb, tone(np.where(aw, ws, 0.0), after_lut))
+                if hw.any():
+                    rgb = np.maximum(rgb, tone(np.where(hw, ws, 0.0), hold_lut))
             if basemap:
                 rgb = np.maximum(empty, rgb)
         else:
@@ -239,6 +248,7 @@ def main() -> None:
     g.add_argument("--view", choices=sorted(VIEWS), help="preset area (default us)")
     g.add_argument("--bbox", help="frame this box instead, W,S,E,N in degrees (local equal-area projection); write --bbox=W,... "
                    "when W is negative")
+    ap.add_argument("--aspect", help="frame a --bbox at this shape, e.g. 16:9 or 4:3 (default: the box's own)")
     ap.add_argument("--basemap", help="layers to draw underneath, comma list of land,states,runways")
     ap.add_argument("--aero", type=Path, default=AERO_PATH, help="runways source (airportcity aero.geojsonseq)")
     ap.add_argument("--t100-db", type=Path, help="t100.db, for --bbox time zones (default ../t100/t100.db)")
@@ -270,6 +280,10 @@ def main() -> None:
 
     try:
         view, tz = view_and_tz(opts.view, opts.bbox, opts.tz, opts.t100_db)
+        if opts.aspect:
+            if not opts.bbox:
+                raise ValueError("--aspect only applies with --bbox")
+            view = dict(view, aspect=parse_aspect(opts.aspect))
         layers = parse_layers(opts.basemap)
     except ValueError as e:
         ap.error(str(e))
@@ -292,7 +306,7 @@ def main() -> None:
                        trail_min=opts.trail, fade=opts.fade, exposure=exposure, palette=opts.palette,
                        line_width=opts.line_width, labels=not opts.no_labels, highlights=highlights,
                        log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
-                       holds=pd.read_parquet(opts.holds, columns=["icao", "t0", "t1"]) if opts.holds else None),
+                       holds=pd.read_parquet(opts.holds) if opts.holds else None),
                 width, height, opts.out, opts.fps, opts.crf)
 
 

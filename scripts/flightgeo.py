@@ -57,12 +57,33 @@ def parse_bbox(s: str) -> tuple[float, float, float, float]:
     return v
 
 
-def bbox_view(bbox: tuple[float, float, float, float]) -> dict:
-    """A view framing bbox, in a Lambert azimuthal equal-area projection centred on it."""
+def bbox_view(bbox: tuple[float, float, float, float], aspect: float | None = None) -> dict:
+    """A view framing bbox, in a Lambert azimuthal equal-area projection centred on it; with aspect (width / height,
+    e.g. 16/9), the frame is widened or heightened around the box to exactly that shape."""
     w, s, e, n = bbox
     lat0, lon0 = (s + n) / 2, (w + e) / 2
     return {"bbox": tuple(bbox), "proj": f"+proj=laea +lat_0={lat0:g} +lon_0={lon0:g} +datum=WGS84 +units=m",
-            "tz": None}
+            "tz": None, "aspect": aspect}
+
+
+def extent_for(view: dict, transformer) -> tuple[float, float, float, float]:
+    """The projected extent a render covers: the view's box, widened to its aspect if it has one."""
+    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
+    aspect = view.get("aspect")
+    if aspect:
+        cx, cy, w, h = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+        w, h = max(w, h * aspect), max(h, w / aspect)
+        h = w / aspect
+        x0, x1, y0, y1 = cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
+    return x0, y0, x1, y1
+
+
+def parse_aspect(s: str | None) -> float | None:
+    """'16:9' -> 1.777…"""
+    if not s:
+        return None
+    a, _, b = s.partition(":")
+    return float(a) / float(b)
 
 
 def transformer_for(view: dict) -> Transformer:
@@ -103,10 +124,25 @@ def exposure_scale(view: dict, width: int, is_bbox: bool) -> float:
 
 def hold_mask(icao, t, holds) -> np.ndarray:
     """True for points whose aircraft is inside one of its holds (holds: DataFrame with icao, t0, t1)."""
+    if holds is None or len(holds) == 0:
+        return np.zeros(len(t), dtype=bool)
+    return span_mask(icao, t, holds["icao"], holds["t0"], holds["t1"])
+
+
+def after_hold_mask(icao, t, holds) -> np.ndarray:
+    """True for points between leaving a hold and landing (holds with land_t), excluding points while holding."""
+    if holds is None or len(holds) == 0 or "land_t" not in holds:
+        return np.zeros(len(t), dtype=bool)
+    h = holds[holds["land_t"].notna()]
+    return span_mask(icao, t, h["icao"], h["t1"], h["land_t"]) & ~hold_mask(icao, t, holds)
+
+
+def span_mask(icao, t, span_icao, span_t0, span_t1) -> np.ndarray:
+    """True for points of an aircraft inside one of its [t0, t1] spans."""
     icao = np.asarray(icao, dtype=object)
     t = np.asarray(t, dtype=float)
     mask = np.zeros(len(t), dtype=bool)
-    if holds is None or len(holds) == 0 or len(t) == 0:
+    if len(span_icao) == 0 or len(t) == 0:
         return mask
     codes, uniq = pd.factorize(icao)
     order = np.lexsort((t, codes))
@@ -115,7 +151,7 @@ def hold_mask(icao, t, holds) -> np.ndarray:
     hi = np.searchsorted(sc, np.arange(len(uniq)), side="right")
     index = {k: i for i, k in enumerate(uniq)}
     hit = np.zeros(len(t), dtype=bool)
-    for ic, t0, t1 in zip(holds["icao"], holds["t0"], holds["t1"]):
+    for ic, t0, t1 in zip(span_icao, span_t0, span_t1):
         k = index.get(ic)
         if k is None:
             continue

@@ -24,7 +24,8 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from airports import T100_DB, T_AVIA_DB, Airport, km_between, major_airports, nearest, tz_near
+from airports import (T100_DB, T_AVIA_DB, Airport, airport_info, km_between, landing_code, major_airports,
+                      nearest, tz_near)
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
 KM_PER_DEG = 111.32
@@ -66,10 +67,35 @@ def local_day(ts: float, tz: ZoneInfo, day_start: str = "03:00") -> str:
     return (datetime.fromtimestamp(ts, tz) - timedelta(hours=h, minutes=m)).date().isoformat()
 
 
+def _landings(holds: pd.DataFrame, airports: list[Airport], t100_db: Path) -> None:
+    """Add land_code (airport the hold's leg ended at, or None) and land_area to holds, in place."""
+    codes = []
+    if "land_lat" in holds:
+        cut = holds["land_cut"] if "land_cut" in holds else pd.Series(False, index=holds.index)
+        for la, lo, al, c in zip(holds["land_lat"], holds["land_lon"], holds["land_alt"], cut):
+            codes.append(None if c or la != la else landing_code(la, lo, al, airports, t100_db))
+    else:
+        codes = [None] * len(holds)
+    area_of = {a.code: a.area for a in airports}
+    holds["land_code"] = codes
+    holds["land_area"] = [area_of.get(c, c) if c else None for c in codes]
+
+
+def _area_label(code: str, airports: list[Airport], t100_db: Path) -> tuple[str, str, str]:
+    """(area, area name, tz) for the airport a place's aircraft land at."""
+    for a in airports:
+        if a.code == code:
+            return a.area, a.area_name, a.tz
+    info = airport_info(code, t100_db)
+    return code, (info[1] or info[0]) if info else code, info[4] if info else "UTC"
+
+
 def places(holds: pd.DataFrame, airports: list[Airport], cluster_km: float = 10.0,
            t100_db: Path = T100_DB) -> pd.DataFrame:
-    """Cluster holds into places (adds holds['place_id'] in place); one row per place."""
+    """Cluster holds into places (adds holds['place_id'], 'land_code', 'land_area' in place); one row per place.
+    A place belongs to the area most of its aircraft land in; with no known landings, the nearest major airport's."""
     holds["place_id"] = -1
+    _landings(holds, airports, t100_db)
     rows = []
     next_id = 0
     for region, g in holds.groupby("region", sort=True):
@@ -80,12 +106,18 @@ def places(holds: pd.DataFrame, airports: list[Airport], cluster_km: float = 10.
         for k in range(labels.max() + 1):
             m = g[labels == k]
             lat, lon = float(m["lat"].mean()), float(m["lon"].mean())
-            ap, _ = nearest(reg_airports, lat, lon)
-            if ap is None:
-                label = f"{lat:.2f},{lon:.2f}"
-                airport, area, area_name, tz = label, label, label, tz_near(lat, lon, t100_db)
+            known = m[m["land_area"].notna()]
+            if len(known):
+                area = known["land_area"].value_counts().idxmax()
+                airport = known[known["land_area"] == area]["land_code"].value_counts().idxmax()
+                _, area_name, tz = _area_label(airport, reg_airports, t100_db)
             else:
-                airport, area, area_name, tz = ap.code, ap.area, ap.area_name, ap.tz
+                ap, _ = nearest(reg_airports, lat, lon)
+                if ap is None:
+                    label = f"{lat:.2f},{lon:.2f}"
+                    airport, area, area_name, tz = label, label, label, tz_near(lat, lon, t100_db)
+                else:
+                    airport, area, area_name, tz = ap.code, ap.area, ap.area_name, ap.tz
             rows.append(dict(place_id=next_id + k, region=region, lat=lat, lon=lon, airport=airport, area=area,
                              area_name=area_name, tz=tz, holds=len(m), aircraft=m["icao"].nunique(),
                              alt_min=float(m["alt_min"].min()), alt_max=float(m["alt_max"].max())))
@@ -146,12 +178,18 @@ def daily_peaks(holds: pd.DataFrame, places_df: pd.DataFrame, days: list[str], d
     return pk
 
 
-def _bbox(lats, lons, pad=0.25, min_km=40.0):
+def _bbox(lats, lons, pad=0.15, min_km=40.0, aspect=16 / 9):
+    """A box around the points, padded, at least min_km tall, widened or heightened to aspect (width / height)."""
     s, n, w, e = min(lats), max(lats), min(lons), max(lons)
     clat = (s + n) / 2
     kx = KM_PER_DEG * math.cos(math.radians(clat))
-    hw = max((e - w) * kx * (1 + 2 * pad), min_km) / 2 / kx
-    hh = max((n - s) * KM_PER_DEG * (1 + 2 * pad), min_km) / 2 / KM_PER_DEG
+    wkm = (e - w) * kx * (1 + 2 * pad)
+    hkm = max((n - s) * KM_PER_DEG * (1 + 2 * pad), min_km)
+    if aspect:
+        wkm, hkm = max(wkm, hkm * aspect), max(hkm, wkm / aspect)
+    else:
+        wkm = max(wkm, min_km)
+    hw, hh = wkm / 2 / kx, hkm / 2 / KM_PER_DEG
     cx, cy = (w + e) / 2, clat
     return cx - hw, cy - hh, cx + hw, cy + hh
 
@@ -179,8 +217,10 @@ def area_peaks(holds: pd.DataFrame, places_df: pd.DataFrame, days: list[str], da
 
 
 def events(places_df: pd.DataFrame, holds: pd.DataFrame, airports: list[Airport], days: list[str],
-           window_s: float = 7200, top: int = 20) -> pd.DataFrame:
-    """Each area's best day, scored as the area's peak stack minus its usual (median daily peak); top per region."""
+           window_s: float = 7200, top: int = 20, cap_s: float = 10800, aspect: float | None = 16 / 9) -> pd.DataFrame:
+    """Each area's best day, scored as the area's peak stack minus its usual (median daily peak); top per region.
+    The window starts window_s/2 before the peak and runs until every aircraft holding in its first window_s has
+    landed (at most cap_s after the peak); the box covers the holds, the area's airport and those landings."""
     ap = area_peaks(holds, places_df, days)
     ap["score"] = ap["peak"] - ap["usual_peak"]
     above = ap[ap["peak"] > ap["usual_peak"]]
@@ -194,23 +234,40 @@ def events(places_df: pd.DataFrame, holds: pd.DataFrame, airports: list[Airport]
             busiest[a.area] = a
     rows = []
     for r in best.itertuples():
-        t_start, t_end = r.peak_t - window_s / 2, r.peak_t + window_s / 2
-        w = holds[(area_of == r.area) & (holds["t1"] >= t_start) & (holds["t0"] <= t_end)]
+        t_start, t_hold_end = r.peak_t - window_s / 2, r.peak_t + window_s / 2
+        w = holds[(area_of == r.area) & (holds["t1"] >= t_start) & (holds["t0"] <= t_hold_end)]
         main_place = int(w["place_id"].value_counts().idxmax())
         p = pl.loc[main_place]
+        # follow every aircraft that held to its landing, within the cap
+        last = w.sort_values("t1").drop_duplicates("icao", keep="last")
+        t_end = t_hold_end
+        if "land_t" in last:
+            if last.get("land_cut", pd.Series(False, index=last.index)).any():
+                t_end = r.peak_t + cap_s
+            else:
+                t_end = min(max(t_end, float(last["land_t"].max())), r.peak_t + cap_s)
         lats, lons = list(w["lat"]), list(w["lon"])
-        if r.area in busiest:
-            lats.append(busiest[r.area].lat)
-            lons.append(busiest[r.area].lon)
-        bw, bs, be, bn = _bbox(lats, lons)
+        main_code = busiest[r.area].code if r.area in busiest else p["airport"]
+        info = (busiest[r.area].lat, busiest[r.area].lon) if r.area in busiest else \
+            (airport_info(main_code)[2:4] if airport_info(main_code) else None)
+        if info:
+            lats.append(info[0])
+            lons.append(info[1])
+        landed = last[last["land_code"].notna()] if "land_code" in last else last.iloc[0:0]
+        lats += list(landed["land_lat"]) if len(landed) else []
+        lons += list(landed["land_lon"]) if len(landed) else []
+        bw, bs, be, bn = _bbox(lats, lons, aspect=aspect)
+        here = landed[landed["land_area"] == r.area]["land_code"].value_counts()
+        away = landed[landed["land_area"] != r.area]["land_code"].value_counts()
         other = above[(above["area"] == r.area) & (above["day"] != r.day)]["day"].nunique()
         rows.append(dict(region=p["region"], area=r.area, area_name=p["area_name"], place_id=main_place, day=r.day,
                          peak_t=r.peak_t, peak=int(r.peak), usual_peak=float(r.usual_peak), score=float(r.score),
                          other_days_above=int(other), t_start=t_start, t_end=t_end,
                          bbox_w=bw, bbox_s=bs, bbox_e=be, bbox_n=bn,
                          alt_min=float(w["alt_min"].min()), alt_max=float(w["alt_max"].max()),
-                         airport=busiest[r.area].code if r.area in busiest else p["airport"], tz=p["tz"],
-                         lat=float(w["lat"].mean()), lon=float(w["lon"].mean())))
+                         airport=main_code, tz=p["tz"], lat=float(w["lat"].mean()), lon=float(w["lon"].mean()),
+                         landings=" · ".join(f"{c} {n}" for c, n in here.items()),
+                         diverted=" · ".join(f"{c} {n}" for c, n in away.items())))
     ev = pd.DataFrame(rows)
     if ev.empty:
         return ev

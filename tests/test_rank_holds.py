@@ -91,11 +91,60 @@ def test_place_without_airport():
     assert len(ev) == 1
 
 
-def test_window_two_hours_centred():
+def test_window_without_landings_is_two_hours():
     _, _, _, ev = run(stack("2026-11-12", "18:00", 4))
     e = ev.iloc[0]
-    assert e.t_end - e.t_start == 7200
-    assert abs((e.t_start + e.t_end) / 2 - e.peak_t) < 1e-6
+    assert e.t_start == e.peak_t - 3600 and e.t_end == e.peak_t + 3600
+
+
+def landed(rows, airport, minutes_after=30, cut=False):
+    for r in rows:
+        r.update(land_t=r["t1"] + minutes_after * 60, land_lat=airport.lat, land_lon=airport.lon, land_alt=400.0,
+                 land_cut=cut)
+    return rows
+
+
+def test_window_runs_to_last_landing():
+    rows = landed(stack("2026-11-12", "18:00", 3), JFK, 30)
+    rows += landed(stack("2026-11-12", "18:00", 1, prefix="late"), BOS, 100)  # a diversion, landing much later
+    _, _, _, ev = run(rows)
+    e = ev.iloc[0]
+    assert e.t_start == e.peak_t - 3600
+    assert e.t_end == max(r["land_t"] for r in rows)
+
+
+def test_window_capped_when_landing_cut():
+    rows = landed(stack("2026-11-12", "18:00", 3), JFK, 30, cut=True)
+    _, _, _, ev = run(rows)
+    assert ev.iloc[0].t_end == ev.iloc[0].peak_t + 3 * 3600
+
+
+def test_landings_and_diversions_listed():
+    rows = landed(stack("2026-11-12", "18:00", 3), JFK) + landed(stack("2026-11-12", "18:00", 1, prefix="d"), EWR)
+    rows += landed(stack("2026-11-12", "18:00", 2, prefix="b"), BOS)
+    _, _, _, ev = run(rows)
+    e = ev.iloc[0]
+    assert e.landings == "JFK 3 · EWR 1" and e.diverted == "BOS 2"
+
+
+def test_place_attributed_to_landing_airport():
+    # holds closest to Boston, but every aircraft lands at JFK: the place belongs to New York
+    rows = landed(stack("2026-11-12", "18:00", 3, 42.3, -71.3), JFK, 60)
+    _, pl, _, ev = run(rows)
+    assert pl.iloc[0].area_name == "New York, NY" and pl.iloc[0].airport == "JFK"
+    assert ev.iloc[0].area_name == "New York, NY"
+
+
+def test_bbox_sixteen_nine_covers_landings():
+    from rank_holds import KM_PER_DEG
+    import math
+    rows = landed(stack("2026-11-12", "18:00", 3, 40.9, -73.6), JFK) + landed(
+        stack("2026-11-12", "18:00", 1, 40.9, -73.6, "x"), BOS)
+    _, _, _, ev = run(rows)
+    e = ev.iloc[0]
+    assert e.bbox_w < BOS.lon < e.bbox_e and e.bbox_s < BOS.lat < e.bbox_n
+    kx = KM_PER_DEG * math.cos(math.radians((e.bbox_s + e.bbox_n) / 2))
+    assert abs((e.bbox_e - e.bbox_w) * kx / ((e.bbox_n - e.bbox_s) * KM_PER_DEG) - 16 / 9) < 0.01
 
 
 def test_bbox_covers_holds_and_airport():

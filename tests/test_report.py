@@ -19,7 +19,7 @@ def make_analysis(tmp_path):
                 bbox_w=-74.1, bbox_s=40.5, bbox_e=-73.1, bbox_n=41.3, alt_min=12000.0, alt_max=13000.0,
                 tz="America/New_York", lat=40.9, lon=-73.6, place_id=0)
     ev = pd.DataFrame([dict(base, area="31703", area_name="New York, NY", airport="JFK", peak=6, usual_peak=1.0,
-                            score=5.0, other_days_above=2),
+                            score=5.0, other_days_above=2, landings="JFK 3 · EWR 1", diverted="BOS 1"),
                        dict(base, area="30721", area_name="Boston, MA", airport="BOS", peak=3, usual_peak=0.0,
                             score=3.0, other_days_above=0, place_id=1)])
     ev.to_csv(an / "events.csv", index=False)
@@ -46,10 +46,13 @@ def test_report_html(tmp_path):
     html = (out / "index.html").read_text()
     assert "New York, NY" in html and "Boston, MA" in html
     assert "peak 6 aircraft (usual 1)" in html
+    assert "Landed: JFK 3 · EWR 1 · diverted: BOS 1" in html
     assert '<img src="events/us-1.png"' in html
     assert '<video controls src="events/us-1.mp4"' in html and "events/us-2.mp4" not in html
     assert (out / "events" / "us-1.png").exists() and (out / "events" / "us-1.mp4").stat().st_size > 0
     assert (out / "places" / "us.png").exists()
+    from PIL import Image
+    assert Image.open(out / "events" / "us-1.png").size == (1600, 900)
     m = (out / "events" / "us-1.png").stat().st_mtime_ns
     main(args)
     assert (out / "events" / "us-1.png").stat().st_mtime_ns == m

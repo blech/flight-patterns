@@ -164,3 +164,39 @@ def tz_near(lat: float, lon: float, t100_db: Path = T100_DB) -> str:
         if d < best_km:
             best, best_km = tz, d
     return best
+
+
+@lru_cache(maxsize=4)
+def _all_airports(t100_db: Path) -> tuple[list[str], list[float], list[float]]:
+    of = _openflights(t100_db)
+    codes = list(of)
+    return codes, [of[c][2] for c in codes], [of[c][3] for c in codes]
+
+
+def landing_code(lat: float, lon: float, alt: float, airports: list[Airport], t100_db: Path = T100_DB,
+                 max_km: float = 10.0, max_alt: float = 2000.0) -> str | None:
+    """The airport a leg ended at: the nearest within max_km, if the aircraft was low (or reported no altitude).
+    Major airports are tried first, then every openflights airport."""
+    if alt == alt and alt > max_alt:
+        return None
+    ap, km = nearest(airports, lat, lon, max_km)
+    if ap is not None:
+        return ap.code
+    if not Path(t100_db).exists():
+        return None
+    codes, lats, lons = _all_airports(Path(t100_db))
+    best, best_km = None, max_km
+    for c, a, o in zip(codes, lats, lons):
+        if abs(a - lat) > 0.2:
+            continue
+        d = km_between(lat, lon, a, o)
+        if d <= best_km:
+            best, best_km = c, d
+    return best
+
+
+def airport_info(code: str, t100_db: Path = T100_DB) -> tuple | None:
+    """(name, city, lat, lon, tz) of any openflights airport, or None."""
+    if not Path(t100_db).exists():
+        return None
+    return _openflights(Path(t100_db)).get(code)

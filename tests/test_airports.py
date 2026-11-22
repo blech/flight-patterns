@@ -66,3 +66,13 @@ def test_new_airports_fall_back_to_t_avia(europe):
     # IST (opened 2018) and BER (2020) are not in openflights
     assert europe["IST"].tz == "Europe/Istanbul" and europe["BER"].tz == "Europe/Berlin"
     assert abs(europe["BER"].lat - 52.37) < 0.1
+
+
+def test_landing_code(us):
+    from airports import landing_code
+    aps = list(us.values())
+    assert landing_code(40.645, -73.775, 400, aps, DB) == "JFK"
+    assert landing_code(40.645, -73.775, 9000, aps, DB) is None       # still high: not a landing
+    assert landing_code(41.2, -72.0, 500, aps, DB) is None             # nowhere near an airport
+    assert landing_code(40.274, -76.763, 500, aps, DB) == "MDT"         # Harrisburg: not a top-100 airport
+    assert landing_code(40.645, -73.775, float("nan"), aps, DB) == "JFK"  # no altitude reported: trust position

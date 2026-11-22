@@ -120,3 +120,27 @@ def test_descending_stack_still_holds():
         r["alt"] = 12000 - 1000 * max(0, (r["t"] - 640) // 240)
     h = holds_of(rows)
     assert len(h) == 1 and h[0]["turns"] == 3
+
+
+def test_cli_records_landing(tmp_path):
+    from find_loops import main
+    rows = racetrack(0, LAT, LON, 12000, 3, leg_id=7, icao="abc123")
+    rows[-1].update(lat=40.64, lon=-73.78, alt=400)  # the leg's last point: on short final at JFK
+    write_parquet(tmp_path / "2026-11-12-us", rows)
+    out = tmp_path / "holds.parquet"
+    main([str(tmp_path / "2026-11-12-us"), "-o", str(out)])
+    r = pd.read_parquet(out).iloc[0]
+    assert r.land_t == rows[-1]["t"] and r.land_lat == pytest.approx(40.64) and r.land_alt == 400
+    assert not r.land_cut
+
+
+def test_cli_landing_cut_at_utc_midnight(tmp_path):
+    from find_loops import main
+    rows = racetrack(0, LAT, LON, 12000, 3, leg_id=7, icao="abc123")
+    shift = 1794528000 - 30 - rows[-1]["t"]  # the leg's last point is 30 s before 00:00 UTC
+    for r in rows:
+        r["t"] += shift
+    write_parquet(tmp_path / "2026-11-12-us", rows)
+    out = tmp_path / "holds.parquet"
+    main([str(tmp_path / "2026-11-12-us"), "-o", str(out)])
+    assert pd.read_parquet(out).iloc[0].land_cut

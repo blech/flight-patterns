@@ -66,3 +66,40 @@ def test_bbox_exposure_sqrt():
     ratio = metres_per_pixel(VIEWS["us"], 960) / metres_per_pixel(v, 960)
     assert math.isclose(exposure_scale(v, 960, True), math.sqrt(ratio))
     assert exposure_scale(VIEWS["us"], 1920, False) == 2.0
+
+
+def test_extent_for_exact_aspect(tmp_path):
+    from flightgeo import extent_for
+    from render_movie import frame_size
+    from render_still import render
+    v = bbox_view((-74.1, 40.5, -73.1, 41.3), aspect=16 / 9)
+    x0, y0, x1, y1 = extent_for(v, transformer_for(v))
+    assert math.isclose((x1 - x0) / (y1 - y0), 16 / 9)
+    assert frame_size(v, 960) == (960, 540)
+    assert render([nyc_fixture(tmp_path / "p")], v, 1600, ["A3"], None, None).shape == (900, 1600, 3)
+    v43 = bbox_view((-74.1, 40.5, -73.1, 41.3), aspect=4 / 3)
+    assert frame_size(v43, 960) == (960, 720)
+
+
+def test_span_mask():
+    from flightgeo import span_mask
+    icao = np.array(["a", "a", "b"])
+    t = np.array([5.0, 15.0, 15.0])
+    assert span_mask(icao, t, ["a"], [10.0], [20.0]).tolist() == [False, True, False]
+
+
+def gold(px):
+    return int(((px[:, 1] > 0.8 * px[:, 0]) & (px[:, 0] > px[:, 2] + 20)).sum())
+
+
+def test_still_after_hold_gold(tmp_path):
+    from render_still import render
+    view = bbox_view(BBOX)
+    # a00001's circuits end about 890 s after T_NYC; then it flies north-east for 4 minutes (~28 km)
+    holds = pd.DataFrame({"icao": ["a00001"], "t0": [T_NYC + 170], "t1": [T_NYC + 890], "land_t": [T_NYC + 1200]})
+    img = render([nyc_fixture(tmp_path / "p")], view, 600, ["A3"], None, None, holds=holds)
+    h, w = img.shape[:2]
+    exit_px = lit(patch(img, pixel(view, w, h, 40.99, -73.48), 10))
+    assert gold(exit_px) >= 5
+    deep_amber = int(((exit_px[:, 1] < 0.75 * exit_px[:, 0]) & (exit_px[:, 0] > exit_px[:, 2] + 20)).sum())
+    assert deep_amber == 0

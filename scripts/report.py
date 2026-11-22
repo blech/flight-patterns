@@ -62,16 +62,18 @@ def fmt_alt(lo: float, hi: float) -> str:
     return f"{lo:,.0f}–{hi:,.0f} ft" if lo == lo and hi == hi else "altitude unknown"
 
 
+ASPECT = 16 / 9  # event stills and movies share this frame shape (1600x900, 960x540)
 TRAIL_MIN = 5  # about one holding circuit: overflights become short dashes, holds stay loops
 
 
 def holds_near(holds: pd.DataFrame, ev) -> pd.DataFrame:
     """Holds overlapping the event's window (with a trail's slack): the ones to draw in amber."""
-    return holds[(holds["t1"] >= ev.t_start - TRAIL_MIN * 60) & (holds["t0"] <= ev.t_end)][["icao", "t0", "t1"]]
+    cols = [c for c in ("icao", "t0", "t1", "land_t") if c in holds]
+    return holds[(holds["t1"] >= ev.t_start - TRAIL_MIN * 60) & (holds["t0"] <= ev.t_end)][cols]
 
 
 def render_event_still(ev, paths, out: Path, width: int, cache: Path, aero: Path, log, holds=None) -> None:
-    view = bbox_view((ev.bbox_w, ev.bbox_s, ev.bbox_e, ev.bbox_n))
+    view = bbox_view((ev.bbox_w, ev.bbox_s, ev.bbox_e, ev.bbox_n), aspect=ASPECT)
     rgb = render_still.render(paths, view, width, AIRLINERS, ev.t_start, ev.t_end, basemap=layers_for(ev.region),
                               aero=aero, cache_dir=cache, log=log, holds=holds)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +81,7 @@ def render_event_still(ev, paths, out: Path, width: int, cache: Path, aero: Path
 
 
 def render_event_movie(ev, paths, out: Path, width: int, cache: Path, aero: Path, log, holds=None) -> None:
-    view = bbox_view((ev.bbox_w, ev.bbox_s, ev.bbox_e, ev.bbox_n))
+    view = bbox_view((ev.bbox_w, ev.bbox_s, ev.bbox_e, ev.bbox_n), aspect=ASPECT)
     w, h = render_movie.frame_size(view, width)
     exposure = 0.6 * exposure_scale(view, w, True)
     frames = render_movie.frames(paths, view, width, ZoneInfo(ev.tz), AIRLINERS, ev.t_start, ev.t_end, step=30,
@@ -111,16 +113,25 @@ tr:nth-child(even) { background: #0b0b0b; } th { color: #999; font-weight: 500; 
 """
 
 
+def _text(v) -> str:
+    return "" if v is None or v != v else str(v)
+
+
 def event_html(n: int, ev, img: str, video: str | None) -> str:
     tz = ZoneInfo(ev.tz)
     peak = datetime.fromtimestamp(ev.peak_t, tz)
     a, b = datetime.fromtimestamp(ev.t_start, tz), datetime.fromtimestamp(ev.t_end, tz)
+    parts_l = [f"Landed: {_text(getattr(ev, 'landings', ''))}"] if _text(getattr(ev, "landings", "")) else []
+    if _text(getattr(ev, "diverted", "")):
+        parts_l.append(f"diverted: {_text(ev.diverted)}")
+    landed_text = html.escape(" · ".join(parts_l))
     other = {0: "no other day above usual", 1: "1 other day above usual"}.get(
         int(ev.other_days_above), f"{int(ev.other_days_above)} other days above usual")
     parts = [f'<div class="event"><h3>{n}. {html.escape(str(ev.area_name))}</h3>',
              f'<p class="meta">{peak:%a %-d %b %Y}, peak {peak:%H:%M %Z} — peak {int(ev.peak)} aircraft '
              f'(usual {fmt_num(ev.usual_peak)}) · {other} · {fmt_alt(ev.alt_min, ev.alt_max)} · '
              f'shown {a:%H:%M}–{b:%H:%M}</p>',
+             *([f'<p class="meta">{landed_text}</p>'] if landed_text else []),
              f'<img src="{img}" alt="Holding patterns near {html.escape(str(ev.area_name))}">']
     if video:
         parts.append(f'<video controls src="{video}" preload="none" poster="{img}"></video>')
@@ -201,8 +212,10 @@ def main(argv=None) -> None:
 
     days = sorted({str(d) for d in events.get("day", [])})
     intro = ("<p>Stacks of aircraft flying holding loops at the same time. Each airport area appears once, on the day "
-             "its stack most exceeded its usual (the median of its daily peaks); each picture shows the hour either "
-             "side of the peak, with aircraft drawn in amber while they hold. Airliners only. Data: adsb.lol (ODbL).</p>")
+             "its stack most exceeded its usual (the median of its daily peaks). Each picture starts an hour before the "
+             "peak and runs until the aircraft that held have landed: amber while holding, gold from the hold to the "
+             "runway. A holding fix belongs to the airport most of its aircraft land at; landings elsewhere are "
+             "listed as diversions. Airliners only. Data: adsb.lol (ODbL).</p>")
     page = (f"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Holding patterns</title>"
             f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><style>{CSS}</style></head>"
             f"<body><h1>Holding patterns{(', ' + days[0] + ' to ' + days[-1]) if days else ''}</h1>{intro}"

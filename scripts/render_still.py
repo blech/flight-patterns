@@ -35,17 +35,19 @@ from PIL import Image
 from pyproj import Transformer
 
 from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, parse_layers
-from flightgeo import VIEWS, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
+from flightgeo import VIEWS, after_hold_mask, extent_for, parse_aspect, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin-ish: faint blue lines, saturating to lavender and white at hubs/corridors.
 PALETTES = {
     "koblin": ["#000000", "#0b0b3a", "#22228a", "#4a4ad0", "#8f8fef", "#d6d6ff", "#ffffff"],
     "white": ["#000000", "#303030", "#808080", "#d0d0d0", "#ffffff"],
     "amber": ["#000000", "#1a0d00", "#663300", "#cc6a00", "#ffb340", "#fff2cc"],
+    "gold": ["#000000", "#1a1608", "#4d4419", "#998a3a", "#e6d58a", "#fffbe6"],
 }
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
 HOLD_PALETTE = "amber"  # aircraft while holding, with --holds
+AFTER_PALETTE = "gold"  # from leaving a hold to landing, when the holds table has land_t
 BASE_DIM = 0.6          # other traffic is dimmed to this, with --holds
 
 
@@ -146,7 +148,8 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
            holds: pd.DataFrame | None = None) -> np.ndarray:
     """Draw every leg in the window as a density image; returns an HxWx3 uint8 array.
     basemap: layers drawn underneath; spans (icao, t0, t1): draw only those parts of those aircraft's tracks;
-    holds (icao, t0, t1): draw aircraft in amber while they hold, everything else dimmed."""
+    holds (icao, t0, t1[, land_t]): draw aircraft in amber while they hold (and gold from then until land_t),
+    everything else dimmed."""
     t0 = time.time()
     is_bbox = view not in VIEWS.values()
     df = load(paths, categories, start, end, load_area(view, is_bbox), spans, with_icao=holds is not None)
@@ -159,10 +162,11 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
     x, y = np.asarray(x), np.asarray(y)
     leg = df["leg_id"].to_numpy()
     held = hold_mask(df["icao"].to_numpy(), df["t"].to_numpy(), holds) if holds is not None else None
+    after = after_hold_mask(df["icao"].to_numpy(), df["t"].to_numpy(), holds) if holds is not None else None
     del df
     log(f"projected to {view['proj']}  ({time.time() - t0:.1f}s)")
 
-    x0, y0, x1, y1 = view_extent(view["bbox"], transformer)
+    x0, y0, x1, y1 = extent_for(view, transformer)
     height = int(round(width * (y1 - y0) / (x1 - x0)))
     canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
 
@@ -179,11 +183,11 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
     if held is None:
         rgb = shade(None, PALETTES[palette])
     else:
-        # a new line wherever the leg changes or the aircraft enters or leaves a hold
-        change = np.r_[False, (leg[1:] != leg[:-1]) | (held[1:] != held[:-1])]
+        # a new line wherever the leg changes or the aircraft enters or leaves a hold or lands
+        change = np.r_[False, (leg[1:] != leg[:-1]) | (held[1:] != held[:-1]) | (after[1:] != after[:-1])]
         runs = np.cumsum(change)
-        base = (shade(~held, PALETTES[palette]) * BASE_DIM).astype(np.uint8)
-        rgb = np.maximum(base, shade(held, PALETTES[HOLD_PALETTE]))
+        base = (shade(~held & ~after, PALETTES[palette]) * BASE_DIM).astype(np.uint8)
+        rgb = np.maximum(np.maximum(base, shade(after, PALETTES[AFTER_PALETTE])), shade(held, PALETTES[HOLD_PALETTE]))
     if basemap:
         base = draw_basemap(basemap, view["bbox"], transformer, (x0, y0, x1, y1), width, height, aero=aero,
                             cache_dir=cache_dir)
@@ -200,6 +204,7 @@ def main() -> None:
     g.add_argument("--bbox", help="frame this box instead, W,S,E,N in degrees (local equal-area projection); write --bbox=W,... "
                    "when W is negative")
     ap.add_argument("--tz", help="time zone for --day (default: the view's, or for --bbox the nearest airport's)")
+    ap.add_argument("--aspect", help="frame a --bbox at this shape, e.g. 16:9 or 4:3 (default: the box's own)")
     ap.add_argument("--basemap", help="layers to draw underneath, comma list of land,states,runways")
     ap.add_argument("--aero", type=Path, default=AERO_PATH, help="runways source (airportcity aero.geojsonseq)")
     ap.add_argument("--t100-db", type=Path, help="t100.db, for --bbox time zones (default ../t100/t100.db)")
@@ -223,6 +228,10 @@ def main() -> None:
     categories = None if opts.categories == "all" else [c.strip() for c in opts.categories.split(",") if c.strip()]
     try:
         view, tz = view_and_tz(opts.view, opts.bbox, opts.tz, opts.t100_db)
+        if opts.aspect:
+            if not opts.bbox:
+                raise ValueError("--aspect only applies with --bbox")
+            view = dict(view, aspect=parse_aspect(opts.aspect))
         layers = parse_layers(opts.basemap)
     except ValueError as e:
         ap.error(str(e))
@@ -238,7 +247,7 @@ def main() -> None:
     try:
         rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
                      opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
-                     holds=pd.read_parquet(opts.holds, columns=["icao", "t0", "t1"]) if opts.holds else None)
+                     holds=pd.read_parquet(opts.holds) if opts.holds else None)
     except ValueError as e:
         sys.exit(str(e))
     opts.out.parent.mkdir(parents=True, exist_ok=True)

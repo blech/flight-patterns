@@ -25,6 +25,7 @@ import pandas as pd
 import pyarrow.dataset as pads
 
 KM_PER_DEG = 111.32
+LAND_CUT_S = 120  # a leg ending this close to 00:00 UTC was cut by the day file, not ended by a landing
 COLUMNS = ["leg_id", "icao", "t", "lon", "lat", "track", "alt", "callsign", "category", "type"]
 
 
@@ -180,7 +181,11 @@ def holds_in_dir(path: str, index: int, params: dict) -> pd.DataFrame:
         for hold in find_holds(t[a:b], lon[a:b], lat[a:b], track[a:b], alt[a:b], **params):
             hold.update(leg_id=int(leg[a]) + (index << 44), icao=df.at[a, "icao"], callsign=df.at[a, "callsign"],
                         category=df.at[a, "category"], type=df.at[a, "type"], region=region_of(p),
-                        source=p.name)
+                        source=p.name,
+                        # where the leg ends: a landing, or the end of the UTC day's file (land_cut)
+                        land_t=float(t[b - 1]), land_lat=float(lat[b - 1]), land_lon=float(lon[b - 1]),
+                        land_alt=float(alt[b - 1]),
+                        land_cut=bool(t[b - 1] >= (t[b - 1] // 86400 + 1) * 86400 - LAND_CUT_S))
             rows.append(hold)
     return pd.DataFrame(rows)
 

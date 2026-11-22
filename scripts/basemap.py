@@ -1,0 +1,191 @@
+"""Basemap layers drawn under the trails: land and coast, US state lines, runways (needs numpy, pillow, orjson).
+
+Land: Natural Earth via world-atlas TopoJSON; states: us-atlas TopoJSON; both in ../t100/static/globe/vendor/.
+Runways: ../airportcity/build/aero.geojsonseq (OSM aeroway features), filtered by box and cached in analysis/runways/.
+"""
+from __future__ import annotations
+
+import json
+import math
+import sys
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import orjson
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parent.parent
+VENDOR = ROOT.parent / "t100" / "static" / "globe" / "vendor"
+LAND_50M, LAND_110M, STATES = VENDOR / "land-50m.json", VENDOR / "land-110m.json", VENDOR / "states-10m.json"
+AERO_PATH = ROOT.parent / "airportcity" / "build" / "aero.geojsonseq"
+RUNWAY_CACHE = ROOT / "analysis" / "runways"
+
+LAND_FILL, COAST, STATE_LINE, RUNWAY = (8, 10, 9), (28, 36, 32), (26, 31, 29), (106, 106, 106)
+LAYERS = ("land", "states", "runways")
+
+
+def _decode_arcs(topo: dict) -> list[list[tuple[float, float]]]:
+    tr = topo.get("transform")
+    arcs = []
+    for arc in topo["arcs"]:
+        if tr:
+            (sx, sy), (tx, ty) = tr["scale"], tr["translate"]
+            pts, x, y = [], 0, 0
+            for dx, dy in arc:
+                x += dx
+                y += dy
+                pts.append((x * sx + tx, y * sy + ty))
+        else:
+            pts = [(float(a), float(b)) for a, b in arc]
+        arcs.append(pts)
+    return arcs
+
+
+def _ring(arcs, idxs):
+    out = []
+    for k, i in enumerate(idxs):
+        pts = arcs[i] if i >= 0 else arcs[~i][::-1]
+        out.extend(pts if k == 0 else pts[1:])
+    return out
+
+
+@lru_cache(maxsize=8)
+def _topo(path: Path) -> tuple[dict, list]:
+    topo = json.loads(Path(path).read_text())
+    return topo, _decode_arcs(topo)
+
+
+def topo_features(path: Path, obj: str) -> list[list[list[tuple[float, float]]]]:
+    """Polygons as lists of rings (outer first), lines as one-element lists, all in lon/lat."""
+    topo, arcs = _topo(Path(path))
+    out = []
+    for g in topo["objects"][obj]["geometries"]:
+        t, a = g["type"], g.get("arcs")
+        if t == "Polygon":
+            out.append([_ring(arcs, r) for r in a])
+        elif t == "MultiPolygon":
+            out.extend([_ring(arcs, r) for r in poly] for poly in a)
+        elif t == "LineString":
+            out.append([_ring(arcs, a)])
+        elif t == "MultiLineString":
+            out.extend([_ring(arcs, ln)] for ln in a)
+    return out
+
+
+def state_lines(path: Path = STATES) -> list[list[tuple[float, float]]]:
+    """Borders between two states (arcs used by more than one state), without coasts or national borders."""
+    topo, arcs = _topo(Path(path))
+    uses: dict[int, int] = {}
+
+    def walk(a):
+        if isinstance(a, int):
+            k = a if a >= 0 else ~a
+            uses[k] = uses.get(k, 0) + 1
+        else:
+            for b in a:
+                walk(b)
+
+    for g in topo["objects"]["states"]["geometries"]:
+        walk(g.get("arcs", []))
+    return [arcs[k] for k, n in uses.items() if n > 1]
+
+
+def _cache_name(bbox) -> str:
+    return "runways_" + "_".join(f"{v:.3f}" for v in bbox) + ".json"
+
+
+def runways(bbox, src: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE) -> list[list[tuple[float, float]]]:
+    """Runway centrelines (or outlines) with any vertex inside bbox."""
+    cache = Path(cache_dir) / _cache_name(bbox)
+    if cache.exists():
+        return [[tuple(p) for p in ln] for ln in json.loads(cache.read_text())]
+    src = Path(src)
+    if not src.exists():
+        print(f"warning: runway source {src} not found; drawing no runways", file=sys.stderr)
+        return []
+    w, s, e, n = bbox
+    out = []
+    with src.open("rb") as f:
+        for line in f:
+            if b'"runway"' not in line:
+                continue
+            feat = orjson.loads(line.lstrip(b"\x1e"))
+            if (feat.get("properties") or {}).get("aeroway") != "runway":
+                continue
+            geom = feat.get("geometry") or {}
+            t, c = geom.get("type"), geom.get("coordinates")
+            parts = {"LineString": [c], "MultiLineString": c, "Polygon": c[:1] if c else [],
+                     "MultiPolygon": [p[0] for p in c] if c else []}.get(t, [])
+            for ln in parts:
+                if any(w <= x <= e and s <= y <= n for x, y in ln):
+                    out.append([(float(x), float(y)) for x, y in ln])
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(out))
+    return out
+
+
+def _bbox_hits(ring, bbox, margin):
+    w, s, e, n = bbox
+    xs = [p[0] for p in ring]
+    ys = [p[1] for p in ring]
+    return max(xs) >= w - margin and min(xs) <= e + margin and max(ys) >= s - margin and min(ys) <= n + margin
+
+
+def draw(layers, bbox, transformer, extent, width: int, height: int, *, aero: Path = AERO_PATH,
+         cache_dir: Path = RUNWAY_CACHE, land_path: Path | None = None, states_path: Path = STATES) -> np.ndarray:
+    """The basemap as an HxWx3 uint8 image in the render's projection."""
+    x0, y0, x1, y1 = extent
+    img = Image.new("RGB", (width, height))
+    d = ImageDraw.Draw(img)
+    margin = max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * 0.5
+
+    def px(pts):
+        xs, ys = transformer.transform([p[0] for p in pts], [p[1] for p in pts])
+        xs = (np.asarray(xs) - x0) / (x1 - x0) * width
+        ys = (y1 - np.asarray(ys)) / (y1 - y0) * height
+        ok = np.isfinite(xs) & np.isfinite(ys)
+        return list(zip(xs[ok].tolist(), ys[ok].tolist()))
+
+    if "land" in layers:
+        path = land_path or (LAND_50M if bbox[2] - bbox[0] < 20 else LAND_110M)
+        if path.exists():
+            for poly in topo_features(path, "land"):
+                if not _bbox_hits(poly[0], bbox, margin):
+                    continue
+                outer = px(poly[0])
+                if len(outer) >= 3:
+                    d.polygon(outer, fill=LAND_FILL, outline=COAST)
+                for hole in poly[1:]:
+                    h = px(hole)
+                    if len(h) >= 3:
+                        d.polygon(h, fill=(0, 0, 0), outline=COAST)
+        else:
+            print(f"warning: land file {path} not found", file=sys.stderr)
+    if "states" in layers:
+        if Path(states_path).exists():
+            for ln in state_lines(states_path):
+                if _bbox_hits(ln, bbox, margin):
+                    p = px(ln)
+                    if len(p) >= 2:
+                        d.line(p, fill=STATE_LINE, width=1)
+        else:
+            print(f"warning: states file {states_path} not found", file=sys.stderr)
+    if "runways" in layers:
+        m_per_px = (x1 - x0) / width
+        lw = 2 if 100 / m_per_px >= 2 else 1
+        for ln in runways(bbox, aero, cache_dir):
+            p = px(ln)
+            if len(p) >= 2:
+                d.line(p, fill=RUNWAY, width=lw)
+    return np.asarray(img)
+
+
+def parse_layers(s: str | None) -> list[str]:
+    if not s:
+        return []
+    layers = [v.strip() for v in s.split(",") if v.strip()]
+    bad = [v for v in layers if v not in LAYERS]
+    if bad:
+        raise ValueError(f"unknown basemap layer(s) {', '.join(bad)}; choose from {', '.join(LAYERS)}")
+    return layers

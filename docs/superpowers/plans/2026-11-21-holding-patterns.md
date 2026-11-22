@@ -369,3 +369,24 @@ turns = floor(|cum[end] - cum[start]| / 360); direction = "R" if cum increases e
   Record any threshold changes made.
 - [ ] **Step 7: Update CLAUDE.md** (new scripts, pipeline, test command, data sources, `analysis/`), commit
   "Add holding-pattern report" (no data or renders committed).
+
+### Task 11: Highlight holds; shorter tails; zoomed exposure (spec addendum)
+
+**Files:** Modify `scripts/render_still.py`, `scripts/render_movie.py`, `scripts/flightgeo.py`, `scripts/report.py`;
+Test: `tests/test_highlight.py`
+
+**Interfaces:**
+- `render_still.render(..., holds: pd.DataFrame | None = None)`; `render_movie.frames(..., holds=None)`; columns
+  `icao, t0, t1`. Points of an aircraft inside one of its holds are drawn with the `"amber"` palette; all other points
+  with the chosen palette scaled by `BASE_DIM = 0.6`; combined with `np.maximum`. `holds=None` → identical output
+  (goldens).
+- `hold_mask(icao: np.ndarray, t: np.ndarray, holds) -> np.ndarray[bool]` in `flightgeo.py` (pure numpy/pandas).
+- CLI `--holds PATH` (Parquet with `icao, t0, t1`) on both renderers.
+- `flightgeo.exposure_scale(view, width, True)` = `sqrt(metres_per_pixel(us, 960) / metres_per_pixel(view, width))`.
+- `report.py`: event stills and movies pass the area's holds; movies `trail_min=5`.
+
+- [ ] Tests: `test_hold_mask` (points inside/outside spans, other aircraft never masked); `test_still_holds_amber`
+  (racetrack aircraft held → its pixels have R > B; straight leg pixels B ≥ R); `test_movie_holds_amber` (same for a
+  frame); `test_no_holds_unchanged` (goldens still pass); `test_bbox_exposure_sqrt` (±0.5° box at 960 px: scale equals
+  the square root of the ground-resolution ratio).
+- [ ] Run, fail; implement; run, pass; look at the NYC peak frame and still; commit.

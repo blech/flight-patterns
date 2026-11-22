@@ -232,3 +232,18 @@ a candidate shows at once whether it is a real stack or just vectoring.
 2. `--stream-new --region us --region europe` (fills 16–20 Nov as of today).
 3. `find_loops.py` over all Parquet directories.
 4. `report.py`.
+
+## Addendum (2026-11-21): making holds stand out
+
+After the US prototype, Paul found holds hard to tell apart from level traffic above and climbing or descending
+traffic around them. Agreed approach (option 1 + 3 of three; altitude colouring set aside for now because stacks
+and the arrivals around them share altitudes):
+
+- **Holding aircraft in a warm colour.** While an aircraft is inside one of its holds (`icao`, `t0`–`t1` from the
+  holds table), its track is drawn in an amber palette; all other traffic keeps the cool palette, dimmed. Both
+  renderers take the holds as an option (`--holds analysis/holds_placed.parquet` on the command line; a DataFrame
+  from `report.py`). Without it, output is unchanged.
+- **Shorter tails in report movies**: 5 minutes, about one holding circuit, so overflights become short dashes.
+- **Fix over-exposed zoomed movies**: the `--bbox` exposure rule (linear in ground resolution) multiplied brightness
+  ~20× for the NYC box and saturated everything white. Scale by the square root of that ratio instead, checked by
+  eye on the NYC peak.

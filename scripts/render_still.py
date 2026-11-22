@@ -48,7 +48,8 @@ AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
 
 
 def load_points(path: Path, categories: list[str] | None, start: float | None, end: float | None,
-                area: tuple[float, float, float, float] | None = None, columns=("leg_id", "t", "lon", "lat")) -> pd.DataFrame:
+                area: tuple[float, float, float, float] | None = None, columns=("leg_id", "t", "lon", "lat"),
+                icaos: list[str] | None = None) -> pd.DataFrame:
     dataset = pads.dataset(str(path), format="parquet")
     filt = None
 
@@ -62,6 +63,8 @@ def load_points(path: Path, categories: list[str] | None, start: float | None, e
         add(pc.field("t") >= start)
     if end is not None:
         add(pc.field("t") < end)
+    if icaos is not None:
+        add(pc.field("icao").isin(icaos))
     if area is not None:
         w, so, e, n = area
         add((pc.field("lon") >= w) & (pc.field("lon") <= e) & (pc.field("lat") >= so) & (pc.field("lat") <= n))
@@ -126,7 +129,8 @@ def load(paths: list[Path], categories, start, end, area=None, spans: pd.DataFra
     frames = []
     cols = ("leg_id", "icao", "t", "lon", "lat") if spans is not None else ("leg_id", "t", "lon", "lat")
     for i, p in enumerate(paths):
-        f = load_points(p, categories, start, end, area, cols)
+        f = load_points(p, categories, start, end, area, cols,
+                        None if spans is None else sorted(spans["icao"].unique()))
         f["leg_id"] += i << 44  # leg_id is only unique within one converter output
         frames.append(f)
     df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]

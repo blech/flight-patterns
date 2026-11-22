@@ -412,3 +412,24 @@ Test: `tests/test_highlight.py`
   attributed to ORD area though nearest major is GRR; window runs to last landing and caps; bbox 16:9 and covers
   landings; `extent_for` gives exact 16:9 frames (960 → 540); after-hold pixels gold, holding pixels amber.
 - [ ] Implement, pass, rerun detection + ranking + report on US data, look at us-2 and us-3; commit.
+
+### Task 13: Themes, altitude colour, top-100 runways, labels, 250 km boxes (spec addendum 3)
+
+**Interfaces:**
+- `scripts/style.py` (new, numpy only): `THEMES = {"light": {...}, "dark": {...}}` (bg, ink, muted, line as RGB);
+  `alt_colours(alt_ft: np.ndarray, scale: "fr24" | "orange_blue") -> np.ndarray[N,3] uint8`; `FONT` = repo
+  `fonts/B612Mono-Regular.ttf` (copied with its OFL licence).
+- `render_still.render(..., theme=None, airports=None, labels=None)` and `render_movie.frames(...)` same: with a
+  theme, composite `bg → basemap lines → grey traffic (alpha from density) → holders by altitude (alpha from density)
+  → labels → legend`; without, unchanged (goldens).
+- `basemap.draw(..., theme=None, airports=None)`: themed colours, no land fill, runways only near `airports`.
+- `basemap.draw_labels(img, labels, transformer, extent, theme, size)`: right of each point, tries four offsets,
+  skips if all collide; halo via PIL stroke.
+- `rank_holds._bbox(..., min_width_km=250)`.
+- `report.py`: stills light, movies dark; airports = top 100 of the region; labels = those + holders' landing airports.
+
+- [ ] Tests first: scales (FR24 1,000 ft yellowish, 12,000 ft green-cyan, 38,000 ft purple; orange_blue low orange,
+  high blue); light still has white background, grey neutral traffic darker than bg, holder pixels match the scale;
+  dark movie background `#09090b`; runways away from listed airports not drawn; labels drawn and non-overlapping;
+  min box width 250 km; goldens unchanged.
+- [ ] Implement, pass, rebuild the report, look at a still and a movie frame; commit.

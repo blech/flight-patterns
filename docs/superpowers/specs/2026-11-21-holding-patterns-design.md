@@ -263,3 +263,20 @@ BWI, IAD, MDT, RIC, PIT, BOS; GRR 13 Nov was really O'Hare arrivals holding over
 5. One box: holds, the area's main airport and every holder's landing, padded, then exactly 16:9 (4:3 also allowed);
    stills match the movie frame (1600×900, 960×540).
 6. Amber while holding, pale gold from leaving the hold to landing, other traffic dimmed.
+
+## Addendum 3 (2026-11-22): t100 look, altitude colour, top-100 airports, labels
+
+Paul isn't wedded to the Koblin look; renders should match t100.husk.org and the airportcity print posters (black on
+white preferred; dark mode for animation). Agreed:
+
+- Themes from t100: light (`#ffffff` bg, `#09090b` ink, `#71717a` muted, `#d3d3d3` line) default for stills and
+  places maps; dark (`#09090b`, `#fafafa`, `#a1a1aa`, `#343436`) default for movies; `--theme light|dark`. Without
+  `--theme`, preset renders are unchanged. Light mode draws traffic as grey ink that darkens with density.
+- Land: no fill; coastline and US state lines as thin lines.
+- Holding aircraft coloured by altitude from hold to landing (replacing amber/gold); other traffic grey. Dark: FR24's
+  33-swatch scale (sampled from its published legend) re-spread for resolution at stack height (yellow near the
+  ground, green–aqua–cyan at 3,000–20,000 ft, blue above, purple at cruise). Light: orange→magenta→purple→deep blue.
+  A small altitude legend in B612 Mono.
+- Runways only for the top 100 airports per region by passengers. IATA codes in B612 Mono for those airports in frame
+  plus every airport a holder landed at; sized to the frame, no overlaps, haloed in the background colour.
+- Event boxes at least 250 km wide; large boxes stay large.

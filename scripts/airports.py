@@ -55,6 +55,16 @@ def _openflights(t100_db: Path) -> dict[str, tuple]:
     return {r[0]: r[1:] for r in rows}
 
 
+@lru_cache(maxsize=4)
+def _elevations(t100_db: Path) -> dict[str, float]:
+    """Field elevation in feet of each openflights airport (0 where unknown)."""
+    con = connect(t100_db)
+    rows = con.execute("SELECT iata_code, altitude FROM openflights_airports "
+                       "WHERE iata_code IS NOT NULL AND iata_code NOT IN ('', '\\N')").fetchall()
+    con.close()
+    return {c: float(a) if isinstance(a, (int, float)) else 0.0 for c, a in rows}
+
+
 def _busiest_us(t100_db: Path) -> list[tuple[str, int]]:
     con = connect(t100_db)
     rows = con.execute("SELECT airport, COALESCE(passengers_out, 0) + COALESCE(passengers_in, 0) AS p "
@@ -186,7 +196,7 @@ def landing_codes(lats, lons, alts, airports: list[Airport], t100_db: Path = T10
         if la != la or lo != lo:
             out.append(None)
             continue
-        k = (round(la, 3), round(lo, 3), al != al or al <= max_alt)
+        k = (round(la, 3), round(lo, 3), None if al != al else float(al))
         if k not in cache:
             cache[k] = landing_code(la, lo, al, airports, t100_db, max_km, max_alt)
         out.append(cache[k])
@@ -195,14 +205,18 @@ def landing_codes(lats, lons, alts, airports: list[Airport], t100_db: Path = T10
 
 def landing_code(lat: float, lon: float, alt: float, airports: list[Airport], t100_db: Path = T100_DB,
                  max_km: float = 10.0, max_alt: float = 2000.0) -> str | None:
-    """The airport a leg ended at: the nearest within max_km, if the aircraft was low (or reported no altitude).
+    """The airport a leg ended at: the nearest within max_km that the aircraft was no more than max_alt feet above
+    (field elevation from openflights, so Denver and Aspen count), or any if it reported no altitude.
     Major airports are tried first, then every openflights airport."""
-    if alt == alt and alt > max_alt:
-        return None
-    ap, km = nearest(airports, lat, lon, max_km)
+    elev = _elevations(Path(t100_db)) if Path(t100_db).exists() else {}
+
+    def low(code: str) -> bool:
+        return not (alt == alt and alt > elev.get(code, 0.0) + max_alt)
+
+    ap, km = nearest([a for a in airports if low(a.code)], lat, lon, max_km)
     if ap is not None:
         return ap.code
-    if not Path(t100_db).exists():
+    if not elev or (alt == alt and alt > max(elev.values()) + max_alt):
         return None
     grid = _airport_grid(Path(t100_db))
     reach = int(max_km / (111.0 * LANDING_CELL * max(math.cos(math.radians(lat)), 0.1))) + 1
@@ -211,6 +225,8 @@ def landing_code(lat: float, lon: float, alt: float, airports: list[Airport], t1
     for dy in range(-reach, reach + 1):
         for dx in range(-reach, reach + 1):
             for c, a, o in grid.get((cy + dy, cx + dx), ()):
+                if not low(c):
+                    continue
                 d = km_between(lat, lon, a, o)
                 if d <= best_km:
                     best, best_km = c, d

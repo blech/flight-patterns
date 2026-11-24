@@ -78,6 +78,16 @@ def test_landing_code(us):
     assert landing_code(40.645, -73.775, float("nan"), aps, DB) == "JFK"  # no altitude reported: trust position
 
 
+def test_landing_code_high_airports(us):
+    """The altitude limit is above each airport's own elevation, not sea level."""
+    from airports import landing_code, landing_codes
+    aps = list(us.values())
+    assert landing_code(39.856, -104.674, 6500, aps, DB) == "DEN"       # Denver, 5,431 ft
+    assert landing_code(39.856, -104.674, 8000, aps, DB) is None        # 2,569 ft above the field: still flying
+    assert landing_code(39.223, -106.869, 8500, aps, DB) == "ASE"       # Aspen, 7,820 ft, not a top-100 airport
+    assert landing_codes([39.856, 39.856], [-104.674, -104.674], [6500, 8000], aps, DB) == ["DEN", None]
+
+
 def test_airports_for_view():
     from airports import airports_for_view
     from flightgeo import VIEWS, bbox_view

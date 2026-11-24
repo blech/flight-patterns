@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Patterns</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="map"></canvas>
+
+<div id="panel">
+  <div class="row">
+    <select id="dataset" title="Day"></select>
+    <button id="play" title="Play / pause (space)">▶</button>
+    <select id="speed" title="Playback speed">
+      <option value="300">5 min/s</option>
+      <option value="900">15 min/s</option>
+      <option value="1800" selected>30 min/s</option>
+      <option value="3600">1 h/s</option>
+    </select>
+    <select id="colour" title="Trail colour">
+      <option value="single">Single colour</option>
+      <option value="altitude">Altitude</option>
+    </select>
+    <input id="time" type="range" min="0" max="86400" step="1" value="0" title="Time (← → step 5 min)">
+  </div>
+  <form id="filters" class="row" autocomplete="off">
+    <label>Route <input name="route" placeholder="JFK-SFO" list="airports" size="9"></label>
+    <label>From <input name="from" placeholder="BOS" list="airports" size="6"></label>
+    <label>Into <input name="into" placeholder="ATL" list="airports" size="6"></label>
+    <label>Airline <input name="airline" placeholder="JBU" list="airlines" size="6"></label>
+    <button type="button" id="clear" title="Clear filters">✕</button>
+    <span id="selected"></span>
+  </form>
+  <datalist id="airports"></datalist>
+  <datalist id="airlines"></datalist>
+</div>
+
+<div id="legend" class="overlay" hidden>
+  <div id="legend-bar"></div>
+  <div id="legend-ticks"></div>
+  <div id="legend-title">altitude, ft (Flightradar24 colours)</div>
+</div>
+<div id="planes" class="overlay"></div>
+<div id="clock" class="overlay"></div>
+<div id="status" class="overlay"></div>
+<div id="credit" class="overlay">Data: <a href="https://adsb.lol">adsb.lol</a> (ODbL) · after Aaron Koblin’s Flight Patterns</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,113 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from fixtures import straight, write_parquet
+
+from flights import Matcher, airline_of, build_flights, classify, leg_ends, select_flights
+
+JFK, BOS, ORD = (40.64, -73.78), (42.36, -71.01), (41.98, -87.90)
+DAY0 = 1794528000.0  # 2026-11-13 00:00 UTC
+
+
+def matcher():
+    codes, lats, lons = zip(("JFK", *JFK), ("BOS", *BOS), ("ORD", *ORD))
+    return Matcher((list(codes), list(lats), list(lons)), ([], [], []))
+
+
+def climb(t0, frm, to, minutes, leg_id, icao="a00001", callsign="DAL1", low_start=True, low_end=True, **kw):
+    """A straight leg from frm to to; low (1,000 ft) at an end that is an airport, else 30,000 ft."""
+    rows = straight(t0, *frm, *to, minutes, step_s=20, leg_id=leg_id, icao=icao, callsign=callsign, **kw)
+    for r in rows:
+        r["alt"] = 30000
+    if low_start:
+        rows[0]["alt"] = 1000
+    if low_end:
+        rows[-1]["alt"] = 1000
+    return rows
+
+
+def run(tmp_path, folders, naive=False):
+    legs = pd.concat([leg_ends(str(write_parquet(tmp_path / name, rows))) for name, rows in folders.items()],
+                     ignore_index=True)
+    legs = classify(legs, matcher())
+    return build_flights(legs, naive=naive)
+
+
+def test_one_leg_airport_to_airport(tmp_path):
+    f, _ = run(tmp_path, {"2026-11-13-us": climb(DAY0 + 3600, JFK, BOS, 50, 1)})
+    assert f[["origin", "dest", "airline"]].values.tolist() == [["JFK", "BOS", "DAL"]]
+
+
+def test_gap_in_flight_joins(tmp_path):
+    mid = ((JFK[0] + ORD[0]) / 2, (JFK[1] + ORD[1]) / 2)
+    rows = climb(DAY0 + 3600, JFK, mid, 60, 1, low_end=False) + climb(DAY0 + 3600 + 75 * 60, mid, ORD, 60, 2,
+                                                                     low_start=False)
+    naive, _ = run(tmp_path / "n", {"2026-11-13-us": rows}, naive=True)
+    assert len(naive) == 2 and naive["dest"].isna().sum() == 1
+    f, legs = run(tmp_path / "j", {"2026-11-13-us": rows})
+    assert f[["origin", "dest", "legs"]].values.tolist() == [["JFK", "ORD", 2]]
+    assert legs["flight_id"].nunique() == 1
+
+
+def test_midnight_cut_joins_across_folders(tmp_path):
+    mid = ((JFK[0] + ORD[0]) / 2, (JFK[1] + ORD[1]) / 2)
+    a = climb(DAY0 - 3600, JFK, mid, 60, 1, low_end=False)
+    a[-1]["t"] = DAY0 - 5
+    b = climb(DAY0 + 5, mid, ORD, 60, 1, low_start=False)
+    f, legs = run(tmp_path, {"2026-11-12-us": a, "2026-11-13-us": b})
+    assert f[["origin", "dest", "start_kind", "end_kind"]].values.tolist() == [["JFK", "ORD", "airport", "airport"]]
+    assert set(legs["source"]) == {"2026-11-12-us", "2026-11-13-us"}
+
+
+def test_never_joins_across_a_landing(tmp_path):
+    rows = climb(DAY0 + 3600, JFK, BOS, 50, 1) + climb(DAY0 + 3600 + 55 * 60, BOS, JFK, 50, 2)
+    f, _ = run(tmp_path, {"2026-11-13-us": rows})
+    assert f[["origin", "dest"]].values.tolist() == [["JFK", "BOS"], ["BOS", "JFK"]]
+
+
+def test_callsign_change_or_slow_reappearance_splits(tmp_path):
+    mid = ((JFK[0] + ORD[0]) / 2, (JFK[1] + ORD[1]) / 2)
+    rows = climb(DAY0 + 3600, JFK, mid, 60, 1, low_end=False) + climb(DAY0 + 3600 + 65 * 60, mid, ORD, 60, 2,
+                                                                     callsign="DAL2", low_start=False)
+    assert len(run(tmp_path / "c", {"2026-11-13-us": rows})[0]) == 2
+    # reappears at the same spot 90 minutes later: an unseen landing, not one flight
+    rows = climb(DAY0 + 3600, JFK, mid, 60, 1, low_end=False) + climb(DAY0 + 3600 + 150 * 60, mid, ORD, 60, 2,
+                                                                     low_start=False)
+    assert len(run(tmp_path / "s", {"2026-11-13-us": rows})[0]) == 2
+
+
+def test_edge_and_air_kinds(tmp_path):
+    # enters the US box from the east (55°W) at cruise, ends in the air over Ohio
+    rows = climb(DAY0 + 3600, (45.0, -55.2), (40.0, -83.0), 120, 1, low_start=False, low_end=False)
+    f, _ = run(tmp_path, {"2026-11-13-us": rows})
+    assert f[["start_kind", "end_kind"]].values.tolist() == [["edge", "air"]]
+    assert f["origin"].isna().all() and f["dest"].isna().all()
+
+
+def test_airline_of():
+    assert airline_of("UAL1234") == "UAL" and airline_of("N123AB") is None and airline_of(None) is None
+
+
+def test_matcher_prefers_major_then_any():
+    m = Matcher((["JFK"], [JFK[0]], [JFK[1]]), (["XXX", "YYY"], [JFK[0] + 0.01, 50.0], [JFK[1], 10.0]))
+    got = m.match(np.array([JFK[0] + 0.02, 50.0, 0.0]), np.array([JFK[1], 10.0, 0.0]))
+    assert list(got) == ["JFK", "YYY", None]
+
+
+def test_matcher_uses_field_elevation():
+    # Denver sits at 5,434 ft: a leg end at 6,000 ft over the field is at the airport, one at 9,000 ft is not
+    m = Matcher((["DEN"], [39.86], [-104.67], [5434.0]), ([], [], []))
+    got = m.match(np.array([39.86, 39.86, 39.86]), np.array([-104.67] * 3), np.array([6000.0, 9000.0, np.nan]))
+    assert list(got) == ["DEN", None, "DEN"]
+
+
+def test_select_flights():
+    f = pd.DataFrame(dict(origin=["JFK", "SFO", "JFK", "LGA", None], dest=["SFO", "JFK", "ATL", "ATL", "ATL"],
+                          airline=["JBU", "UAL", "DAL", "JBU", None]))
+    assert select_flights(f, route="JFK-SFO").index.tolist() == [0, 1]
+    assert select_flights(f, into="atl").index.tolist() == [2, 3, 4]
+    assert select_flights(f, airline="JBU").index.tolist() == [0, 3]
+    assert select_flights(f, origin="JFK,LGA", into="ATL").index.tolist() == [2, 3]
+    with pytest.raises(ValueError):
+        select_flights(f, route="JFK")

@@ -33,6 +33,14 @@ analysis/places.csv, events.csv, …        (airliners only by default)
    │  uv run scripts/report.py
    ▼
 renders/report/index.html
+
+Flights (routes):
+parquet/*-us …   (consecutive days, so legs cut at midnight join)
+   │  uv run scripts/flights.py parquet/2026-11-*-us -o analysis/flights.parquet
+   ▼
+analysis/flights.parquet, flights_legs.parquet
+   │  uv run scripts/render_still.py parquet/2026-11-1[23]-us -o renders/x.png --day 2026-11-12 \
+   │      --flights analysis/flights.parquet --route JFK-SFO     (or --from / --into ATL / --airline JBU)
 ```
 
 `data/`, `parquet/`, `renders/`, `analysis/` and `inspiration/` (reference video/screenshot of Koblin's original) are gitignored. For a quick movie test, use a short `--start/--end` window and `--width 960`. Each script's docstring has more usage examples; `--help` lists all options. Design and plan for the holding-pattern work: `docs/superpowers/specs/2026-11-21-holding-patterns-design.md`, `docs/superpowers/plans/2026-11-21-holding-patterns.md`.
@@ -56,6 +64,12 @@ renders/report/index.html
 - `report.py`: renders event stills (1600×900) and movies for the top `--movies` (960×540, 5-minute tails), a map per region of hold spans only, and `renders/report/index.html`; existing renders are reused unless `--force`.
 - **Themes (`--theme light|dark`, `style.py`).** The t100.husk.org look: theme background, grey traffic as alpha from line density (`style.density_alpha` / `style.over` compositing instead of datashader shading), aircraft that hold coloured by altitude from hold to landing (`style.alt_colours`: `fr24` re-spread for stack heights on dark, `orange_blue` on light), coastline and state lines with no land fill, runways only near the region's top airports (`--top-airports`, default 100, via `airports.airports_for_view`), IATA labels in B612 Mono (`fonts/`, OFL) placed without overlaps with a background-coloured halo (`basemap.draw_labels`), and an altitude legend. The report renders stills light and movies dark; its file names include `report.LOOK`, so bump it when the look changes. Without `--theme` the classic Koblin-style output (below) is unchanged and pinned by the goldens.
 - **Highlighting (classic look).** `--holds TABLE` on either renderer (or `holds=` in code) draws an aircraft in amber while inside one of its holds and in gold from the hold to `land_t`, other traffic dimmed (`BASE_DIM`). The still's highlight palettes (`HIGHLIGHT`) start at mid-brightness because log shading puts a once-crossed pixel at the first colour. `--aspect 16:9` (with `--bbox`) widens the frame to an exact shape (`flightgeo.extent_for`).
+
+## Flights
+
+- `flights.py` classifies each end of each leg: `airport` (within 10 km and no more than 2,000 ft above the field, majors first, then any openflights airport), `cut` (00:00 UTC), `edge` (within 50 km of the region box), `low`, or `air` (coverage gap). It joins consecutive legs of one aircraft into a flight unless an `airport` end is between them, the callsign changes, the gap is over 2 h, or the implied speed is over 1,100 km/h (or under 150 km/h for gaps over 30 min: an unseen landing). `--naive` skips joining. It prints a summary for airliners, including the share of US routes with 2025 T-100 service (Canadian and Mexican domestic routes fail that check because T-100 doesn't cover them). For 10 US days: both ends known for 72% of airliner flights (41% naive, before the elevation fix).
+- `flights_legs.parquet` maps (`source` folder name, converter `leg_id`) to `flight_id`, so it joins to points without the per-folder `i << 44` offsets. `airline` is the callsign's ICAO prefix: the operating carrier (SkyWest is SKW whoever it flies for). `type` and `reg` come from readsb's aircraft database.
+- `render_still.py --flights TABLE` with `--route A-B` (both directions), `--from`, `--into`, `--airline` (each a comma list; `flights.select_flights`) highlights the chosen flights in amber through the `--holds` path.
 
 ## Renderer specifics
 

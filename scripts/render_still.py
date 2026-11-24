@@ -13,6 +13,9 @@ Usage:
     # zoomed on New York over land, state lines and runways (clock/day time zone from the nearest airport)
     uv run scripts/render_still.py parquet/2026-11-12-us -o renders/nyc.png --bbox=-75.2,39.8,-72.4,41.6 \
         --start 2026-11-12T15:00 --end 2026-11-12T19:00 --basemap land,states,runways
+    # highlight flights from flights.py: a route (both ways), arrivals, or an airline (callsign prefix)
+    uv run scripts/render_still.py parquet/2026-11-1[23]-us -o renders/jfk-sfo.png --day 2026-11-12 \
+        --flights analysis/flights.parquet --route JFK-SFO
 
 Every leg is drawn as a polyline; datashader counts how many lines cross each
 pixel and the counts are tone-mapped onto a black -> blue -> white ramp.
@@ -36,6 +39,7 @@ from pyproj import Transformer
 
 from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, draw_labels, draw_legend, parse_layers
 from airports import airports_for_view
+from flights import select_flights
 from style import THEMES, alt_colours, density_alpha, over as style_over
 from flightgeo import VIEWS, after_hold_mask, extent_for, parse_aspect, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
 
@@ -273,6 +277,13 @@ def main() -> None:
     ap.add_argument("--t100-db", type=Path, help="t100.db, for --bbox time zones (default ../t100/t100.db)")
     ap.add_argument("--holds", type=Path, help="holds table (icao, t0, t1), e.g. analysis/holds_placed.parquet: "
                     "draw aircraft in amber while they hold")
+    ap.add_argument("--flights", type=Path, help="flights table from flights.py: draw the flights chosen by "
+                    "--route/--from/--into/--airline in amber, like --holds")
+    ap.add_argument("--route", help="with --flights: both directions between two airports, e.g. JFK-SFO "
+                    "(each side may be a comma list: JFK,LGA,EWR-SFO)")
+    ap.add_argument("--from", dest="origin", help="with --flights: flights from these airports (comma list)")
+    ap.add_argument("--into", help="with --flights: flights into these airports (comma list)")
+    ap.add_argument("--airline", help="with --flights: ICAO airline prefix of the callsign, e.g. JBU (comma list)")
     ap.add_argument("--width", type=int, default=3000, help="image width in pixels (default 3000)")
     ap.add_argument("--categories", default=",".join(AIRLINER_CATEGORIES),
                     help="comma-separated ADS-B categories, or 'all' (default A3,A4,A5)")
@@ -308,10 +319,30 @@ def main() -> None:
     else:
         start, end = parse_time(opts.start), parse_time(opts.end)
     tops = airports_for_view(view, opts.top_airports) if opts.theme and opts.top_airports else None
+    holds = pd.read_parquet(opts.holds) if opts.holds else None
+    picks = (opts.route, opts.origin, opts.into, opts.airline)
+    if opts.flights:
+        if holds is not None:
+            ap.error("--flights and --holds both highlight; pass one")
+        if not any(picks):
+            ap.error("--flights needs --route, --from, --into or --airline")
+        fl = pd.read_parquet(opts.flights, columns=["icao", "origin", "dest", "airline", "t0", "t1"])
+        try:
+            fl = select_flights(fl, *picks)
+        except ValueError as e:
+            ap.error(str(e))
+        if start is not None:
+            fl = fl[fl["t1"] >= start]
+        if end is not None:
+            fl = fl[fl["t0"] <= end]
+        print(f"highlighting {len(fl):,} flights", file=sys.stderr)
+        holds = fl[["icao", "t0", "t1"]]
+    elif any(picks):
+        ap.error("--route, --from, --into and --airline need --flights")
     try:
         rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
                      opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
-                     holds=pd.read_parquet(opts.holds) if opts.holds else None, theme=opts.theme,
+                     holds=holds, theme=opts.theme,
                      airports=tops, labels=tops)
     except ValueError as e:
         sys.exit(str(e))

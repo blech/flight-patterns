@@ -8,6 +8,7 @@
 </head>
 <body>
 <canvas id="map"></canvas>
+<canvas id="labels"></canvas>
 
 <div id="panel">
   <div class="row">
@@ -23,6 +24,7 @@
       <option value="single">Single colour</option>
       <option value="altitude">Altitude</option>
     </select>
+    <label title="Coastline, state lines; runways and airport codes when zoomed in"><input type="checkbox" id="basemap" checked> Map</label>
     <input id="time" type="range" min="0" max="86400" step="1" value="0" title="Time (← → step 5 min)">
   </div>
   <form id="filters" class="row" autocomplete="off">
@@ -30,11 +32,13 @@
     <label>From <input name="from" placeholder="BOS" list="airports" size="6"></label>
     <label>Into <input name="into" placeholder="ATL" list="airports" size="6"></label>
     <label>Airline <input name="airline" placeholder="JBU" list="airlines" size="6"></label>
+    <label>Type <input name="type" placeholder="B738" list="types" size="6"></label>
     <button type="button" id="clear" title="Clear filters">✕</button>
     <span id="selected"></span>
   </form>
   <datalist id="airports"></datalist>
   <datalist id="airlines"></datalist>
+  <datalist id="types"></datalist>
 </div>
 
 <div id="legend" class="overlay" hidden>
@@ -45,7 +49,7 @@
 <div id="planes" class="overlay"></div>
 <div id="clock" class="overlay"></div>
 <div id="status" class="overlay"></div>
-<div id="credit" class="overlay">Data: <a href="https://adsb.lol">adsb.lol</a> (ODbL) · after Aaron Koblin’s Flight Patterns</div>
+<div id="credit" class="overlay">Data: <a href="https://adsb.lol">adsb.lol</a> (ODbL) · map: Natural Earth, OpenStreetMap · after Aaron Koblin’s Flight Patterns</div>
 
 <script type="module" src="app.js"></script>
 </body>

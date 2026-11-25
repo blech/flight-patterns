@@ -5,6 +5,9 @@
 // and looks up the palettes. Selection is a per-flight lookup texture, so filtering never touches the vertices.
 // Altitude colour: B accumulates weight x altitude (thousands of feet, to stay inside half-float range), and the
 // tone pass divides by the matching weight to colour each pixel by the weighted mean altitude of its trails.
+// Basemap (data/basemap-<view>.json.gz): coastline and state lines drawn over the tone-mapped trails with MAX
+// blending (basemap.py's np.maximum compositing), runways and IATA labels (B612 Mono, a 2D canvas on top) fading
+// in as you zoom.
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -15,6 +18,10 @@ const MAX_ZOOM = 64;
 const SEL_W = 4096;     // width of the selection texture
 const NO_FLIGHT = 0xffffffff;
 const ALT_MAX_KFT = 45;  // top of the altitude lookup texture
+const MAP_COLOURS = { coast: [0.16, 0.2, 0.18], states: [0.11, 0.13, 0.12], runways: [0.45, 0.45, 0.45] };
+const RUNWAY_ZOOM = 6;  // runways fade in from half this zoom to it
+const LABEL_ZOOM = 3;   // likewise the airport codes
+const LABEL_PX = 12;    // CSS pixels
 
 // Flightradar24's trail colours ("Why does the aircraft's trail change colour?", support.fr24.com): the colour
 // from each altitude up, in feet; white below 300 ft. Interpolated between bands here, since a pixel shows the
@@ -38,11 +45,14 @@ const PALETTES = {
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("map");
+const labelCanvas = $("labels");
+const lctx = labelCanvas.getContext("2d");
 const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false });
 
 const state = {
   meta: null, flights: null, chunks: [], T: 0, playing: false, speed: 1800,
   center: [0, 0], zoom: 1, fit: 1, filterActive: false, selCount: 0, loading: 0, colour: "single",
+  basemap: null, showMap: true,
 };
 
 function fail(msg) {
@@ -161,6 +171,20 @@ void main() {
   }
 }`);
 
+const lines = program(`#version 300 es
+layout(location = 0) in vec2 a_p;   // metres
+uniform vec2 u_center;
+uniform vec2 u_scale;
+void main() {
+  gl_Position = vec4((a_p - u_center) * u_scale, 0.0, 1.0);
+}`, `#version 300 es
+precision mediump float;
+uniform vec3 u_colour;
+out vec4 o;
+void main() {
+  o = vec4(u_colour, 1.0);
+}`);
+
 function lutTexture(colors) {
   const rgb = colors.map((c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)));
   const data = new Uint8Array(256 * 4);
@@ -251,21 +275,23 @@ function indexSet(dict, list) {
   return new Set(list.map((c) => pos.get(c)).filter((i) => i !== undefined));
 }
 
+const FILTERS = ["route", "from", "into", "airline", "type"];
+
 // Same rules as flights.select_flights: route is either direction; every field given must match.
 function applyFilters() {
   const form = new FormData($("filters"));
   const f = Object.fromEntries([...form.entries()].map(([k, v]) => [k, v.trim()]));
   const params = new URLSearchParams(location.search);
-  for (const k of ["route", "from", "into", "airline"]) f[k] ? params.set(k, f[k].toUpperCase()) : params.delete(k);
+  for (const k of FILTERS) f[k] ? params.set(k, f[k].toUpperCase()) : params.delete(k);
   history.replaceState(null, "", "?" + params.toString());
 
   const fl = state.flights;
-  state.filterActive = !!(fl && (f.route || f.from || f.into || f.airline));
+  state.filterActive = !!(fl && FILTERS.some((k) => f[k]));
   if (!state.filterActive) {
     $("selected").textContent = "";
     return;
   }
-  const { origin, dest, airline } = fl.columns;
+  const { origin, dest, airline, type } = fl.columns;
   const ap = fl.dicts.airports;
   let ra = null, rb = null;
   if (f.route) {
@@ -281,6 +307,7 @@ function applyFilters() {
   const fromSet = f.from ? indexSet(ap, codes(f.from)) : null;
   const intoSet = f.into ? indexSet(ap, codes(f.into)) : null;
   const alSet = f.airline ? indexSet(fl.dicts.airlines, codes(f.airline)) : null;
+  const typeSet = f.type ? indexSet(fl.dicts.types, codes(f.type)) : null;
   const mask = new Uint8Array(fl.n);
   let count = 0;
   for (let i = 0; i < fl.n; i++) {
@@ -289,12 +316,144 @@ function applyFilters() {
     if (fromSet && !fromSet.has(o)) continue;
     if (intoSet && !intoSet.has(d)) continue;
     if (alSet && !alSet.has(airline[i])) continue;
+    if (typeSet && !typeSet.has(type[i])) continue;
     mask[i] = 1;
     count++;
   }
   uploadSelection(mask);
   $("selected").textContent = `${count.toLocaleString()} flight${count === 1 ? "" : "s"}`;
 }
+
+// ---------------------------------------------------------------- basemap
+
+function lineLayer({ starts, xy }) {
+  const N = xy.length / 2, L = starts.length;
+  if (!N) return null;
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(xy), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const index = new Uint32Array(N + L);
+  let k = 0;
+  for (let l = 0; l < L; l++) {
+    const b = l + 1 < L ? starts[l + 1] : N;
+    for (let v = starts[l]; v < b; v++) index[k++] = v;
+    index[k++] = 0xffffffff;
+  }
+  const ibo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return { vao, count: k, buffers: [vbo, ibo] };
+}
+
+async function loadBasemap(view) {
+  if (state.basemap && state.basemap.view === view) return;
+  if (state.basemap) {
+    for (const l of Object.values(state.basemap.layers)) {
+      if (!l) continue;
+      gl.deleteVertexArray(l.vao);
+      l.buffers.forEach((b) => gl.deleteBuffer(b));
+    }
+  }
+  state.basemap = null;
+  let bm;
+  try {
+    bm = JSON.parse(new TextDecoder().decode(await fetchGz(`data/basemap-${view}.json.gz`)));
+  } catch (e) {
+    console.warn("no basemap:", e.message || e);
+    return;
+  }
+  const layers = {};
+  for (const [name, l] of Object.entries(bm.layers)) layers[name] = lineLayer(l);
+  // busiest first, so the greedy label placement keeps them
+  const airports = bm.airports.slice().sort((a, b) => a[3] - b[3]);
+  state.basemap = { view, layers, airports };
+  labelKey = "";
+}
+
+// fade from 0 at half of z0 to 1 at z0
+function fadeIn(z0) {
+  return Math.min(1, Math.max(0, Math.log2(state.zoom / z0) + 1));
+}
+
+function drawBasemap(W, H, s) {
+  const bm = state.basemap;
+  if (!bm || !state.showMap) return;
+  gl.enable(gl.BLEND);
+  gl.blendEquation(gl.MAX);
+  gl.useProgram(lines.p);
+  gl.uniform2f(lines.u.u_center, state.center[0], state.center[1]);
+  gl.uniform2f(lines.u.u_scale, (2 * s) / W, (2 * s) / H);
+  const rw = fadeIn(RUNWAY_ZOOM);
+  for (const [name, f] of [["coast", 1], ["states", 1], ["runways", rw]]) {
+    const l = bm.layers[name];
+    if (!l || f <= 0) continue;
+    const c = MAP_COLOURS[name];
+    gl.uniform3f(lines.u.u_colour, c[0] * f, c[1] * f, c[2] * f);
+    gl.bindVertexArray(l.vao);
+    gl.drawElements(gl.LINE_STRIP, l.count, gl.UNSIGNED_INT, 0);
+  }
+  gl.bindVertexArray(null);
+  gl.blendEquation(gl.FUNC_ADD);
+  gl.disable(gl.BLEND);
+}
+
+let labelKey = "";
+
+// IATA codes beside their airports, busiest first; each tries right, left, above and below (basemap.draw_labels)
+// and is skipped if all four collide. Redrawn only when the view changes.
+function drawLabels() {
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.width, H = canvas.height;
+  const f = fadeIn(LABEL_ZOOM);
+  const bm = state.basemap;
+  const key = [W, H, state.center[0], state.center[1], state.zoom, state.showMap, !!bm].join();
+  if (key === labelKey) return;
+  labelKey = key;
+  if (labelCanvas.width !== W || labelCanvas.height !== H) {
+    labelCanvas.width = W;
+    labelCanvas.height = H;
+  }
+  lctx.clearRect(0, 0, W, H);
+  if (!bm || !state.showMap || f <= 0) return;
+  const s = pxPerMetre();
+  // once runways show, labels sit clear of a typical airfield (2.5 km from the airport's reference point)
+  const size = Math.round(LABEL_PX * dpr), halo = Math.max(2, size / 6);
+  const gap = Math.max(size / 2, Math.min(2500 * s * fadeIn(RUNWAY_ZOOM), 2.5 * size));
+  lctx.font = `${size}px "B612 Mono", monospace`;
+  lctx.textBaseline = "top";
+  lctx.lineJoin = "round";
+  lctx.lineWidth = halo * 2;
+  lctx.strokeStyle = "#000";
+  lctx.fillStyle = "#a1a1aa";
+  lctx.globalAlpha = f;
+  const dots = fadeIn(RUNWAY_ZOOM) < 1;
+  const placed = [];
+  for (const [code, x, y] of bm.airports) {
+    const u = W / 2 + (x - state.center[0]) * s, v = H / 2 - (y - state.center[1]) * s;
+    if (u < 0 || u >= W || v < 0 || v >= H) continue;
+    const tw = lctx.measureText(code).width, th = size * 0.8;
+    for (const [ox, oy] of [[gap, -th / 2], [-gap - tw, -th / 2], [-tw / 2, -gap - th], [-tw / 2, gap]]) {
+      const box = [u + ox - halo, v + oy - halo, u + ox + tw + halo, v + oy + th + halo];
+      if (placed.some((q) => !(box[2] <= q[0] || q[2] <= box[0] || box[3] <= q[1] || q[3] <= box[1]))) continue;
+      lctx.strokeText(code, u + ox, v + oy - size * 0.1);
+      lctx.fillText(code, u + ox, v + oy - size * 0.1);
+      placed.push(box);
+      if (dots) {
+        lctx.globalAlpha = f * (1 - fadeIn(RUNWAY_ZOOM));
+        lctx.fillRect(u - dpr, v - dpr, 2 * dpr, 2 * dpr);
+        lctx.globalAlpha = f;
+      }
+      break;
+    }
+  }
+}
+
+document.fonts.load(`${LABEL_PX}px "B612 Mono"`).then(() => (labelKey = ""));
 
 // ---------------------------------------------------------------- data
 
@@ -372,6 +531,7 @@ async function loadDataset(name) {
   const meta = await fetchJSON(base + "meta.json");
   if (token !== loadToken) return;
   state.meta = meta;
+  loadBasemap(meta.view || "us");
   state.flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
   if (token !== loadToken) return;
   fillDatalists();
@@ -405,6 +565,7 @@ function fillDatalists() {
   const fl = state.flights;
   $("airports").innerHTML = "";
   $("airlines").innerHTML = "";
+  $("types").innerHTML = "";
   if (!fl) return;
   // most-used codes first
   const top = (cols, dict) => {
@@ -415,6 +576,7 @@ function fillDatalists() {
   const opts = (list) => list.map(([c, n]) => `<option value="${c}">${n.toLocaleString()} flights</option>`).join("");
   $("airports").innerHTML = opts(top([fl.columns.origin, fl.columns.dest], fl.dicts.airports));
   $("airlines").innerHTML = opts(top([fl.columns.airline], fl.dicts.airlines));
+  $("types").innerHTML = opts(top([fl.columns.type], fl.dicts.types));
 }
 
 // ---------------------------------------------------------------- view
@@ -494,6 +656,15 @@ function setColour(mode) {
   history.replaceState(null, "", "?" + params.toString());
 }
 $("colour").addEventListener("change", (e) => setColour(e.target.value));
+
+function setMap(on) {
+  state.showMap = on;
+  $("basemap").checked = on;
+  const params = new URLSearchParams(location.search);
+  on ? params.delete("map") : params.set("map", "0");
+  history.replaceState(null, "", "?" + params.toString());
+}
+$("basemap").addEventListener("change", (e) => setMap(e.target.checked));
 
 // the legend: FR24's bands as a gradient, labelled in thousands of feet
 (function legend() {
@@ -612,6 +783,7 @@ function draw() {
   gl.bindTexture(gl.TEXTURE_2D, altLut);
   gl.uniform1i(tone.u.u_alt, 3);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  drawBasemap(W, H, s);
 }
 
 let last = performance.now();
@@ -627,6 +799,7 @@ function frame(now) {
     }
     state.T = Math.min(Math.max(state.T, 0), span);
     draw();
+    drawLabels();
     overlays();
   }
   requestAnimationFrame(frame);
@@ -636,10 +809,11 @@ function frame(now) {
 
 (async () => {
   const params = new URLSearchParams(location.search);
-  for (const k of ["route", "from", "into", "airline"]) {
+  for (const k of FILTERS) {
     if (params.get(k)) $("filters").elements[k].value = params.get(k);
   }
   setColour(params.get("colour"));
+  setMap(params.get("map") !== "0");
   let names = [];
   try {
     names = (await fetchJSON("data/index.json")).datasets;

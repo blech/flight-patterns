@@ -241,9 +241,10 @@ def _codes(spec: str) -> set[str]:
 
 
 def select_flights(flights: pd.DataFrame, route: str | None = None, origin: str | None = None,
-                   into: str | None = None, airline: str | None = None) -> pd.DataFrame:
-    """Flights matching every filter given. route "JFK-SFO" means either direction; each side, and origin, into
-    and airline, may be a comma list ("JFK,LGA,EWR-SFO"). airline is the ICAO prefix of the callsign (JBU)."""
+                   into: str | None = None, airline: str | None = None, type: str | None = None) -> pd.DataFrame:
+    """Flights matching every filter given. route "JFK-SFO" means either direction; each side, and origin, into,
+    airline and type, may be a comma list ("JFK,LGA,EWR-SFO"). airline is the ICAO prefix of the callsign (JBU);
+    type is the ICAO aircraft type designator from readsb's database (B738, A388)."""
     keep = np.ones(len(flights), dtype=bool)
     o, d = flights["origin"], flights["dest"]
     if route:
@@ -257,6 +258,8 @@ def select_flights(flights: pd.DataFrame, route: str | None = None, origin: str 
         keep &= d.isin(_codes(into)).to_numpy()
     if airline:
         keep &= flights["airline"].isin(_codes(airline)).to_numpy()
+    if type:
+        keep &= flights["type"].isin(_codes(type)).to_numpy()
     return flights[keep]
 
 

@@ -65,9 +65,10 @@ def _elevations(t100_db: Path) -> dict[str, float]:
     return {c: float(a) if isinstance(a, (int, float)) else 0.0 for c, a in rows}
 
 
-def _busiest_us(t100_db: Path) -> list[tuple[str, int]]:
+def _busiest_us(t100_db: Path, by: str = "passengers") -> list[tuple[str, int]]:
+    col = {"passengers": "passengers", "freight": "freight"}[by]
     con = connect(t100_db)
-    rows = con.execute("SELECT airport, COALESCE(passengers_out, 0) + COALESCE(passengers_in, 0) AS p "
+    rows = con.execute(f"SELECT airport, COALESCE({col}_out, 0) + COALESCE({col}_in, 0) AS p "
                        "FROM airport_dir_year WHERE year = ? ORDER BY p DESC", (US_YEAR,)).fetchall()
     con.close()
     return rows
@@ -102,10 +103,12 @@ def _us_markets(t100_db: Path) -> dict[str, tuple[str, str]]:
 
 
 def major_airports(region: str, t100_db: Path = T100_DB, t_avia_db: Path = T_AVIA_DB, n: int = 100,
-                   europe_area_km: float = 60.0) -> list[Airport]:
+                   europe_area_km: float = 60.0, by: str = "passengers") -> list[Airport]:
+    """The n busiest airports in a region, busiest first. by="freight" ranks US airports by freight instead
+    (Europe has passengers only); Airport.passengers then holds the freight figure."""
     of = _openflights(t100_db)
     w, s, e, nn = REGION_BBOX[region]
-    ranked = _busiest_us(t100_db) if region == "us" else _busiest_europe(t_avia_db)
+    ranked = _busiest_us(t100_db, by) if region == "us" else _busiest_europe(t_avia_db)
     extra = _t_avia_coords(t_avia_db) if region == "europe" else {}
     out: list[Airport] = []
     missing = []

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["numpy", "pandas", "pyarrow>=17", "pyproj"]
+# dependencies = ["numpy", "pandas", "pyarrow>=17", "pyproj", "pillow", "orjson"]
 # ///
 """Export one day of traces for the browser player in web/: projected, thinned, in hourly binary chunks.
 
@@ -9,7 +9,12 @@ Usage:
         --flights analysis/flights.parquet -o web/data/2026-11-12-us
     cd web && python3 -m http.server 8800 --bind 0.0.0.0     # then open http://localhost:8800/?data=2026-11-12-us
 
-The folder above the output (web/data) gets an index.json listing every export, for the player's menu.
+The folder above the output (web/data) gets an index.json listing every export, for the player's menu, and a
+basemap-<view>.json.gz shared by every export of that view (written once; --basemap-only rewrites it alone):
+coastline (Natural Earth 50m), US state lines, runways near the top --airports airports by passengers or by
+freight (US; passengers only in Europe) and their IATA labels, in projected metres:
+    {"proj", "layers": {"coast"|"states"|"runways": {"starts": [...], "xy": [x0, y0, x1, y1, ...]}},
+     "airports": [[code, x, y, rank], ...]}     rank 0 is the busiest, by the better of its two rankings
 
 Points are projected into the view's equal-area projection and each leg is thinned with Douglas-Peucker
 (--tolerance metres), so straight cruise collapses to a few vertices while turns and holds keep theirs.
@@ -43,6 +48,8 @@ import pyarrow.compute as pc
 import pyarrow.dataset as pads
 from pyproj import Transformer
 
+import airports as ap_db
+import basemap
 from flightgeo import VIEWS, extent_for, local_day_window, parse_time, view_and_tz
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
@@ -158,6 +165,66 @@ def chunks(tq, xq, yq, alt, leg, flight, start, chunk_s) -> list[dict]:
     return out
 
 
+def _lines(lines, transformer, box, tol: float) -> dict:
+    """Polylines (lon/lat) projected, cut where they leave box, thinned: {"starts", "xy"} in whole metres."""
+    if not lines:
+        return {"starts": [], "xy": []}
+    lon = np.concatenate([np.asarray(ln, np.float64)[:, 0] for ln in lines])
+    lat = np.concatenate([np.asarray(ln, np.float64)[:, 1] for ln in lines])
+    leg = np.repeat(np.arange(len(lines)), [len(ln) for ln in lines])
+    x, y = (np.asarray(v) for v in transformer.transform(lon, lat))
+    inside, leg = split_outside(x, y, leg, box)
+    inside &= np.isfinite(x) & np.isfinite(y)
+    x, y, leg = x[inside], y[inside], leg[inside]
+    keep = simplify(x, y, leg, tol) if tol > 0 else np.ones(len(x), bool)
+    x, y, leg = x[keep], y[keep], leg[keep]
+    starts = np.flatnonzero(np.r_[True, leg[1:] != leg[:-1]])
+    single = np.diff(np.r_[starts, len(leg)]) < 2   # a lone vertex draws nothing
+    drop = np.isin(np.arange(len(leg)), starts[single])
+    x, y, leg = x[~drop], y[~drop], leg[~drop]
+    starts = np.flatnonzero(np.r_[True, leg[1:] != leg[:-1]]) if len(leg) else np.array([], int)
+    xy = np.round(np.column_stack([x, y])).astype(np.int64).ravel()
+    return {"starts": starts.tolist(), "xy": xy.tolist()}
+
+
+def basemap_airports(view: dict, n: int) -> list[tuple[str, float, float, int]]:
+    """(code, lat, lon, rank): the top n by passengers and, in the US, the top n by freight; rank is the better
+    of the two positions, so MEM and SDF rank with ATL and ORD."""
+    region = "us" if (view["bbox"][0] + view["bbox"][2]) / 2 < -30 else "europe"
+    best: dict[str, tuple] = {}
+    for by in ("passengers", "freight") if region == "us" else ("passengers",):
+        for i, a in enumerate(ap_db.major_airports(region, n=n, by=by)):
+            if a.code not in best or i < best[a.code][3]:
+                best[a.code] = (a.code, a.lat, a.lon, i)
+    return sorted(best.values(), key=lambda r: (r[3], r[0]))
+
+
+def export_basemap(path: Path, view: dict, transformer, box, n_airports: int, runway_km: float = 6.0) -> None:
+    w, s, e, n = view["bbox"]
+    lonlat = (w - 0.5 * (e - w), s - 0.5 * (n - s), e + 0.5 * (e - w), n + 0.5 * (n - s))
+    coast = []
+    if basemap.LAND_50M.exists():
+        for poly in basemap.topo_features(basemap.LAND_50M, "land"):
+            for ring in poly:
+                if basemap._bbox_hits(ring, lonlat, 0):
+                    coast.append(list(ring) + [ring[0]])
+    else:
+        print(f"warning: {basemap.LAND_50M} not found; no coastline", file=sys.stderr)
+    states = basemap.state_lines() if basemap.STATES.exists() else []
+    airports = basemap_airports(view, n_airports)
+    near = [(c, la, lo) for c, la, lo, _ in airports]
+    rw = [ln for ln in basemap.runways(lonlat) if basemap._near_any(ln, near, runway_km)]
+    ax, ay = transformer.transform([a[2] for a in airports], [a[1] for a in airports])
+    out = dict(proj=view["proj"], layers=dict(coast=_lines(coast, transformer, box, 100.0),
+                                               states=_lines(states, transformer, box, 100.0),
+                                               runways=_lines(rw, transformer, box, 0.0)),
+               airports=[[c, round(float(x)), round(float(y)), r] for (c, _, _, r), x, y in zip(airports, ax, ay)])
+    path.write_bytes(gzip.compress(json.dumps(out, separators=(",", ":")).encode(), 9))
+    L = out["layers"]
+    print(f"basemap: {sum(len(v['xy']) // 2 for v in L.values()):,} vertices, {len(airports)} airports, "
+          f"{len(L['runways']['starts'])} runway lines -> {path}", file=sys.stderr)
+
+
 def update_index(root: Path) -> None:
     """root/index.json lists every export in root (folders with a meta.json), for the player's menu."""
     names = sorted(p.parent.name for p in root.glob("*/meta.json"))
@@ -179,9 +246,25 @@ def main(argv=None) -> None:
     ap.add_argument("--tolerance", type=float, default=250.0,
                     help="Douglas-Peucker tolerance, metres (default 250: about 1/10 px of the whole-US view)")
     ap.add_argument("--chunk", type=int, default=3600, help="seconds per chunk file (default 3600)")
+    ap.add_argument("--airports", type=int, default=50,
+                    help="runways and labels for the top N airports by passengers or freight (default 50)")
+    ap.add_argument("--basemap-only", action="store_true",
+                    help="(re)write the output folder's parent basemap-<view>.json.gz and nothing else")
+    ap.add_argument("--no-basemap", action="store_true", help="don't write the basemap if it is missing")
     opts = ap.parse_args(argv)
 
     view, tz = view_and_tz(opts.view, None, None)
+    transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
+    extent = extent_for(view, transformer)
+    w, h = extent[2] - extent[0], extent[3] - extent[1]
+    quant = (extent[0] - QUANT_MARGIN * w, extent[1] - QUANT_MARGIN * h,
+             extent[2] + QUANT_MARGIN * w, extent[3] + QUANT_MARGIN * h)
+    bm_path = opts.out.parent / f"basemap-{opts.view}.json.gz"
+    if opts.basemap_only or (not opts.no_basemap and not bm_path.exists()):
+        bm_path.parent.mkdir(parents=True, exist_ok=True)
+        export_basemap(bm_path, view, transformer, quant, opts.airports)
+        if opts.basemap_only:
+            return
     if opts.day:
         start, end = local_day_window(opts.day, opts.day_start, tz)
     elif opts.start and opts.end:
@@ -200,13 +283,8 @@ def main(argv=None) -> None:
     log(f"loaded {len(df):,} points, {df['key'].nunique():,} legs")
     counts = counter(df["icao"].to_numpy(), df["t"].to_numpy(), start, end)
 
-    transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
     x, y = transformer.transform(df["lon"].to_numpy(np.float64), df["lat"].to_numpy(np.float64))
     x, y = np.asarray(x), np.asarray(y)
-    extent = extent_for(view, transformer)
-    w, h = extent[2] - extent[0], extent[3] - extent[1]
-    quant = (extent[0] - QUANT_MARGIN * w, extent[1] - QUANT_MARGIN * h,
-             extent[2] + QUANT_MARGIN * w, extent[3] + QUANT_MARGIN * h)
     inside, leg = split_outside(x, y, df["key"].to_numpy(), quant)
     keep = np.zeros(len(x), dtype=bool)
     keep[inside] = simplify(x[inside], y[inside], leg[inside], opts.tolerance)

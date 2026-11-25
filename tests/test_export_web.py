@@ -96,3 +96,28 @@ def test_export_end_to_end(tmp_path):
     fl = json.loads((out / "flights.json").read_text())
     assert fl["dicts"]["airports"] == ["JFK", "ORD"] and fl["columns"]["airline"] == [0]
     assert max(meta["counter"]["counts"]) == 1
+
+
+class _Identity:
+    def transform(self, x, y):
+        return np.asarray(x, float), np.asarray(y, float)
+
+
+def test_basemap_lines_cut_at_box_and_drop_lone_vertices():
+    from export_web import _lines
+    lines = [[(0, 0), (50, 0), (100, 0), (200, 0), (300, 0)],   # leaves the box after x=100
+             [(10, 10), (10, 500)]]                             # only one vertex inside: nothing to draw
+    out = _lines(lines, _Identity(), (-1, -1, 150, 150), tol=1.0)
+    assert out == {"starts": [0], "xy": [0, 0, 100, 0]}
+
+
+def test_basemap_airports_rank_by_passengers_or_freight():
+    import pytest
+    from airports import T100_DB
+    from export_web import basemap_airports
+    from flightgeo import VIEWS
+    if not T100_DB.exists():
+        pytest.skip("needs ../t100")
+    ranked = {c: r for c, _, _, r in basemap_airports(VIEWS["us"], 10)}
+    assert ranked["ATL"] == 0 and ranked["MEM"] == 0  # busiest by passengers and by freight
+    assert "SDF" in ranked and max(ranked.values()) < 10

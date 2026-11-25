@@ -104,10 +104,12 @@ def test_matcher_uses_field_elevation():
 
 def test_select_flights():
     f = pd.DataFrame(dict(origin=["JFK", "SFO", "JFK", "LGA", None], dest=["SFO", "JFK", "ATL", "ATL", "ATL"],
-                          airline=["JBU", "UAL", "DAL", "JBU", None]))
+                          airline=["JBU", "UAL", "DAL", "JBU", None], type=["A320", "B738", "B738", None, "A388"]))
     assert select_flights(f, route="JFK-SFO").index.tolist() == [0, 1]
     assert select_flights(f, into="atl").index.tolist() == [2, 3, 4]
     assert select_flights(f, airline="JBU").index.tolist() == [0, 3]
     assert select_flights(f, origin="JFK,LGA", into="ATL").index.tolist() == [2, 3]
+    assert select_flights(f, type="b738,A388").index.tolist() == [1, 2, 4]
+    assert select_flights(f, type="B738", into="ATL").index.tolist() == [2]
     with pytest.raises(ValueError):
         select_flights(f, route="JFK")

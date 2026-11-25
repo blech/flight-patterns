@@ -13,7 +13,7 @@ Usage:
     # zoomed on New York over land, state lines and runways (clock/day time zone from the nearest airport)
     uv run scripts/render_still.py parquet/2026-11-12-us -o renders/nyc.png --bbox=-75.2,39.8,-72.4,41.6 \
         --start 2026-11-12T15:00 --end 2026-11-12T19:00 --basemap land,states,runways
-    # highlight flights from flights.py: a route (both ways), arrivals, or an airline (callsign prefix)
+    # highlight flights from flights.py: a route (both ways), arrivals, an airline (callsign prefix) or a type
     uv run scripts/render_still.py parquet/2026-11-1[23]-us -o renders/jfk-sfo.png --day 2026-11-12 \
         --flights analysis/flights.parquet --route JFK-SFO
 
@@ -278,12 +278,13 @@ def main() -> None:
     ap.add_argument("--holds", type=Path, help="holds table (icao, t0, t1), e.g. analysis/holds_placed.parquet: "
                     "draw aircraft in amber while they hold")
     ap.add_argument("--flights", type=Path, help="flights table from flights.py: draw the flights chosen by "
-                    "--route/--from/--into/--airline in amber, like --holds")
+                    "--route/--from/--into/--airline/--type in amber, like --holds")
     ap.add_argument("--route", help="with --flights: both directions between two airports, e.g. JFK-SFO "
                     "(each side may be a comma list: JFK,LGA,EWR-SFO)")
     ap.add_argument("--from", dest="origin", help="with --flights: flights from these airports (comma list)")
     ap.add_argument("--into", help="with --flights: flights into these airports (comma list)")
     ap.add_argument("--airline", help="with --flights: ICAO airline prefix of the callsign, e.g. JBU (comma list)")
+    ap.add_argument("--type", help="with --flights: ICAO aircraft type, e.g. B738 or A388 (comma list)")
     ap.add_argument("--width", type=int, default=3000, help="image width in pixels (default 3000)")
     ap.add_argument("--categories", default=",".join(AIRLINER_CATEGORIES),
                     help="comma-separated ADS-B categories, or 'all' (default A3,A4,A5)")
@@ -320,13 +321,13 @@ def main() -> None:
         start, end = parse_time(opts.start), parse_time(opts.end)
     tops = airports_for_view(view, opts.top_airports) if opts.theme and opts.top_airports else None
     holds = pd.read_parquet(opts.holds) if opts.holds else None
-    picks = (opts.route, opts.origin, opts.into, opts.airline)
+    picks = (opts.route, opts.origin, opts.into, opts.airline, opts.type)
     if opts.flights:
         if holds is not None:
             ap.error("--flights and --holds both highlight; pass one")
         if not any(picks):
-            ap.error("--flights needs --route, --from, --into or --airline")
-        fl = pd.read_parquet(opts.flights, columns=["icao", "origin", "dest", "airline", "t0", "t1"])
+            ap.error("--flights needs --route, --from, --into, --airline or --type")
+        fl = pd.read_parquet(opts.flights, columns=["icao", "origin", "dest", "airline", "type", "t0", "t1"])
         try:
             fl = select_flights(fl, *picks)
         except ValueError as e:
@@ -338,7 +339,7 @@ def main() -> None:
         print(f"highlighting {len(fl):,} flights", file=sys.stderr)
         holds = fl[["icao", "t0", "t1"]]
     elif any(picks):
-        ap.error("--route, --from, --into and --airline need --flights")
+        ap.error("--route, --from, --into, --airline and --type need --flights")
     try:
         rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
                      opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,

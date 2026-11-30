@@ -61,7 +61,7 @@ html, body {
 #panel input[name] { text-transform: uppercase; }
 #panel input[name]::placeholder { text-transform: none; color: #555; }
 #panel button { cursor: pointer; min-width: 2em; }
-#panel label:has(#basemap) { display: flex; align-items: center; gap: 3px; cursor: pointer; }
+#panel label:has(input[type=checkbox]) { display: flex; align-items: center; gap: 3px; cursor: pointer; }
 #time { width: min(50vw, 520px); }
 #selected { color: #ffb340; min-width: 8em; }
 

@@ -8,6 +8,9 @@
 // Basemap (data/basemap-<view>.json.gz): coastline and state lines drawn over the tone-mapped trails with MAX
 // blending (basemap.py's np.maximum compositing), runways and IATA labels (B612 Mono, a 2D canvas on top) fading
 // in as you zoom.
+// Days: each loaded export is a "day" (meta, flights, chunks, its own selection texture). Continuous mode plays on
+// into the next export of the same region, preloading it before the end and keeping the previous day loaded for one
+// trail length, so trails run across the join; it stops at the last day available.
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -22,6 +25,7 @@ const MAP_COLOURS = { coast: [0.16, 0.2, 0.18], states: [0.11, 0.13, 0.12], runw
 const RUNWAY_ZOOM = 6;  // runways fade in from half this zoom to it
 const LABEL_ZOOM = 3;   // likewise the airport codes
 const LABEL_PX = 12;    // CSS pixels
+const PRELOAD_S = 3 * 3600;  // continuous mode: start loading the next day this long (in data time) before the end
 
 // Flightradar24's trail colours ("Why does the aircraft's trail change colour?", support.fr24.com): the colour
 // from each altitude up, in feet; white below 300 ft. Interpolated between bands here, since a pixel shows the
@@ -50,8 +54,9 @@ const lctx = labelCanvas.getContext("2d");
 const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false });
 
 const state = {
-  meta: null, flights: null, chunks: [], T: 0, playing: false, speed: 1800,
-  center: [0, 0], zoom: 1, fit: 1, filterActive: false, selCount: 0, loading: 0, colour: "single",
+  // meta and flights are the current day's; days holds every loaded day (previous, current, next) in time order
+  meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
+  center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", continuous: false,
   basemap: null, showMap: true,
 };
 
@@ -252,9 +257,7 @@ function resize() {
 
 // ---------------------------------------------------------------- selection
 
-const selTex = gl.createTexture();
-
-function uploadSelection(mask) {
+function uploadSelection(selTex, mask) {
   const rows = Math.max(1, Math.ceil(mask.length / SEL_W));
   const data = new Uint8Array(rows * SEL_W);
   data.set(mask);
@@ -264,7 +267,6 @@ function uploadSelection(mask) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 }
-uploadSelection(new Uint8Array(1));
 
 function codes(s) {
   return s.toUpperCase().split(",").map((c) => c.trim()).filter(Boolean);
@@ -285,22 +287,33 @@ function applyFilters() {
   for (const k of FILTERS) f[k] ? params.set(k, f[k].toUpperCase()) : params.delete(k);
   history.replaceState(null, "", "?" + params.toString());
 
-  const fl = state.flights;
-  state.filterActive = !!(fl && FILTERS.some((k) => f[k]));
-  if (!state.filterActive) {
-    $("selected").textContent = "";
-    return;
-  }
+  filterSpec = FILTERS.some((k) => f[k]) ? f : null;
+  if (filterSpec && f.route && f.route.split("-").length !== 2) filterSpec = null;
+  for (const d of state.days) selectFlights(d);
+  showSelection();
+}
+
+let filterSpec = null;
+
+function showSelection() {
+  const d = state.day;
+  state.filterActive = !!(filterSpec && d && d.flights);
+  const f = new FormData($("filters"));
+  if (f.get("route") && f.get("route").split("-").length !== 2) $("selected").textContent = "route: A-B";
+  else if (!state.filterActive) $("selected").textContent = "";
+  else $("selected").textContent = `${d.selCount.toLocaleString()} flight${d.selCount === 1 ? "" : "s"}`;
+}
+
+// a day's selection texture from filterSpec (dictionaries differ between days, so each day has its own)
+function selectFlights(d) {
+  const fl = d.flights, f = filterSpec;
+  d.selCount = 0;
+  if (!f || !fl) return;
   const { origin, dest, airline, type } = fl.columns;
   const ap = fl.dicts.airports;
   let ra = null, rb = null;
   if (f.route) {
     const ends = f.route.split("-");
-    if (ends.length !== 2) {
-      $("selected").textContent = "route: A-B";
-      state.filterActive = false;
-      return;
-    }
     ra = indexSet(ap, codes(ends[0]));
     rb = indexSet(ap, codes(ends[1]));
   }
@@ -320,8 +333,8 @@ function applyFilters() {
     mask[i] = 1;
     count++;
   }
-  uploadSelection(mask);
-  $("selected").textContent = `${count.toLocaleString()} flight${count === 1 ? "" : "s"}`;
+  uploadSelection(d.selTex, mask);
+  d.selCount = count;
 }
 
 // ---------------------------------------------------------------- basemap
@@ -470,7 +483,7 @@ async function fetchGz(url) {
   return new Response(stream).arrayBuffer();
 }
 
-function uploadChunk(info, buf) {
+function uploadChunk(meta, info, buf) {
   const L = info.legs, N = info.vertices;
   const legStart = new Uint32Array(buf, 0, L);
   const legFlight = new Int32Array(buf, 4 * L, L);
@@ -509,56 +522,126 @@ function uploadChunk(info, buf) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  return { t0: info.t0 - state.meta.start, vao, count: k, buffers: [vbo, fbuf, ibo] };
+  return { t0: info.t0 - meta.start, vao, count: k, buffers: [vbo, fbuf, ibo] };
 }
 
-function dropChunks() {
-  for (const c of state.chunks) {
+function dropDay(d) {
+  d.dropped = true;
+  if (d.pending) return;  // a preload placeholder: its loadDay drops the real day when it resolves
+  for (const c of d.chunks) {
     if (!c) continue;
     gl.deleteVertexArray(c.vao);
     c.buffers.forEach((b) => gl.deleteBuffer(b));
   }
-  state.chunks = [];
+  d.chunks = [];
+  gl.deleteTexture(d.selTex);
+}
+
+// Load one export: meta and flights first (resolves once they are in), then its chunks in the background, nearest
+// to time T (seconds after the day's start) first. quiet: no progress in the status line (preloading).
+async function loadDay(name, T, quiet) {
+  const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), selCount: 0, dropped: false };
+  uploadSelection(d.selTex, new Uint8Array(1));
+  const base = `data/${name}/`;
+  const meta = await fetchJSON(base + "meta.json");
+  const flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
+  if (d.dropped) return d;
+  Object.assign(d, { meta, flights, chunks: new Array(meta.chunks.length).fill(null) });
+  selectFlights(d);
+  const order = meta.chunks.map((c, i) => i)
+    .sort((a, b) => Math.abs(meta.chunks[a].t0 - meta.start - T) - Math.abs(meta.chunks[b].t0 - meta.start - T));
+  let done = 0;
+  const queue = order.slice();
+  const worker = async () => {
+    while (queue.length && !d.dropped) {
+      const i = queue.shift();
+      const buf = await fetchGz(base + meta.chunks[i].file);
+      if (d.dropped) return;
+      d.chunks[i] = uploadChunk(meta, meta.chunks[i], buf);
+      done++;
+      if (!quiet && d === state.day) $("status").textContent = done < order.length ? `Loading ${done}/${order.length}` : "";
+    }
+  };
+  d.loaded = Promise.all([worker(), worker(), worker()]).catch((e) => console.warn(name, e));
+  return d;
+}
+
+// make d the current day, keeping the overlays and URL in step
+function setCurrent(d) {
+  state.day = d;
+  state.meta = d.meta;
+  state.flights = d.flights;
+  $("time").max = Math.floor(d.meta.end - d.meta.start);
+  if ($("dataset").value !== d.name) $("dataset").value = d.name;
+  const params = new URLSearchParams(location.search);
+  params.set("data", d.name);
+  history.replaceState(null, "", "?" + params.toString());
+  fillDatalists();
+  showSelection();
+  loadBasemap(d.meta.view || "us");
 }
 
 let loadToken = 0;
 
 async function loadDataset(name) {
   const token = ++loadToken;
-  dropChunks();
+  state.days.forEach(dropDay);
+  state.days = [];
   $("status").textContent = `Loading ${name}…`;
-  const base = `data/${name}/`;
-  const meta = await fetchJSON(base + "meta.json");
-  if (token !== loadToken) return;
-  state.meta = meta;
-  loadBasemap(meta.view || "us");
-  state.flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
-  if (token !== loadToken) return;
-  fillDatalists();
-  applyFilters();
-  $("time").max = Math.floor(meta.end - meta.start);
-  state.T = Math.min(state.T, meta.end - meta.start);
-  state.chunks = new Array(meta.chunks.length).fill(null);
+  const d = await loadDay(name, state.T);
+  if (token !== loadToken) return dropDay(d);
+  state.days = [d];
+  state.T = Math.min(state.T, d.meta.end - d.meta.start);
+  setCurrent(d);
+  applyFilters();  // the form may hold filters from the URL
   fitView(true);
+  await d.loaded;
+}
 
-  // nearest chunks to the current time first
-  const order = meta.chunks.map((c, i) => i)
-    .sort((a, b) => Math.abs(meta.chunks[a].t0 - meta.start - state.T) - Math.abs(meta.chunks[b].t0 - meta.start - state.T));
-  let done = 0;
-  state.loading = order.length;
-  const queue = order.slice();
-  const worker = async () => {
-    while (queue.length) {
-      const i = queue.shift();
-      const buf = await fetchGz(base + meta.chunks[i].file);
-      if (token !== loadToken) return;
-      state.chunks[i] = uploadChunk(meta.chunks[i], buf);
-      done++;
-      state.loading = order.length - done;
-      $("status").textContent = state.loading ? `Loading ${done}/${order.length}` : "";
+// the export after name: same region, next date, if listed
+function nextName(name) {
+  const date = new Date(name.slice(0, 10) + "T00:00:00Z");
+  date.setUTCDate(date.getUTCDate() + 1);
+  const next = date.toISOString().slice(0, 10) + name.slice(10);
+  return state.names.includes(next) ? next : null;
+}
+
+// Continuous mode, every frame: preload the next day near the end, move onto it at the end (T carries over, so
+// trails run on), drop the previous day once its trails have faded. Returns false if there is no next day.
+function advanceDays() {
+  const d = state.day, span = d.meta.end - d.meta.start;
+  const name = nextName(d.name);
+  let next = state.days[state.days.indexOf(d) + 1];
+  if (name && !next && state.T > span - PRELOAD_S) {
+    next = { name, pending: true };
+    state.days.push(next);
+    const token = loadToken;
+    loadDay(name, 0, true).then((n) => {
+      const i = state.days.indexOf(next);
+      if (token !== loadToken || i < 0) return dropDay(n);
+      state.days[i] = n;
+    }).catch((e) => {
+      console.warn(name, e);
+      state.days = state.days.filter((x) => x !== next);
+    });
+  }
+  if (state.T >= span) {
+    if (!next) return false;
+    if (next.pending) {  // not in yet: wait at the end
+      state.T = span;
+      $("status").textContent = `Loading ${name}…`;
+      return true;
     }
-  };
-  await Promise.all([worker(), worker(), worker()]);
+    state.T -= next.meta.start - d.meta.start;
+    setCurrent(next);
+    $("status").textContent = "";
+  }
+  const i = state.days.indexOf(state.day);
+  if (i > 0 && state.T > TRAIL_S) {
+    state.days.slice(0, i).forEach(dropDay);
+    state.days = state.days.slice(i);
+  }
+  return true;
 }
 
 function fillDatalists() {
@@ -645,7 +728,14 @@ function setPlaying(p) {
   $("play").textContent = p ? "❚❚" : "▶";
 }
 
-$("play").addEventListener("click", () => setPlaying(!state.playing));
+$("play").addEventListener("click", () => togglePlay());
+
+// play from the start again if continuous mode stopped at the end of the data
+function togglePlay() {
+  if (!state.playing && state.continuous && state.meta && !nextName(state.day.name) &&
+      state.T >= state.meta.end - state.meta.start) state.T = 0;
+  setPlaying(!state.playing);
+}
 
 function setColour(mode) {
   state.colour = mode === "altitude" ? "altitude" : "single";
@@ -666,6 +756,15 @@ function setMap(on) {
 }
 $("basemap").addEventListener("change", (e) => setMap(e.target.checked));
 
+function setContinuous(on) {
+  state.continuous = on;
+  $("continuous").checked = on;
+  const params = new URLSearchParams(location.search);
+  on ? params.set("continuous", "1") : params.delete("continuous");
+  history.replaceState(null, "", "?" + params.toString());
+}
+$("continuous").addEventListener("change", (e) => setContinuous(e.target.checked));
+
 // the legend: FR24's bands as a gradient, labelled in thousands of feet
 (function legend() {
   const top = 43000;
@@ -676,12 +775,7 @@ $("basemap").addEventListener("change", (e) => setMap(e.target.checked));
 })();
 $("speed").addEventListener("change", (e) => (state.speed = +e.target.value));
 $("time").addEventListener("input", (e) => (state.T = +e.target.value));
-$("dataset").addEventListener("change", (e) => {
-  const params = new URLSearchParams(location.search);
-  params.set("data", e.target.value);
-  history.replaceState(null, "", "?" + params.toString());
-  loadDataset(e.target.value);
-});
+$("dataset").addEventListener("change", (e) => loadDataset(e.target.value));
 
 let filterTimer = 0;
 $("filters").addEventListener("input", () => {
@@ -701,7 +795,7 @@ window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
   if (e.code === "Space") {
     e.preventDefault();
-    setPlaying(!state.playing);
+    togglePlay();
   } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
     e.preventDefault();
     state.T += e.code === "ArrowRight" ? 300 : -300;
@@ -737,24 +831,30 @@ function draw() {
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE);
   gl.useProgram(trails.p);
-  const [qx0, qy0, qx1, qy1] = m.quant;
   const s = pxPerMetre();
-  gl.uniform4f(trails.u.u_quant, qx0, qy0, qx1 - qx0, qy1 - qy0);
   gl.uniform2f(trails.u.u_center, state.center[0], state.center[1]);
   gl.uniform2f(trails.u.u_scale, (2 * s) / W, (2 * s) / H);
-  gl.uniform1f(trails.u.u_T, state.T);
   gl.uniform1f(trails.u.u_trail, TRAIL_S);
   gl.uniform1f(trails.u.u_fade, FADE);
   gl.uniform1i(trails.u.u_filter, state.filterActive ? 1 : 0);  // used by both stages
   gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, selTex);
   gl.uniform1i(trails.u.u_sel, 0);
-  const lo = state.T - TRAIL_S, hi = state.T + m.max_seg_s;
-  for (const c of state.chunks) {
-    if (!c || c.t0 > hi || c.t0 + m.chunk_s < lo) continue;
-    gl.uniform1f(trails.u.u_t0, c.t0);
-    gl.bindVertexArray(c.vao);
-    gl.drawElements(gl.LINE_STRIP, c.count, gl.UNSIGNED_INT, 0);
+  // every loaded day, each at the current time in its own clock (the previous day's last trails, the next's first)
+  for (const d of state.days) {
+    if (!d.meta) continue;
+    const T = state.T - (d.meta.start - m.start);
+    const lo = T - TRAIL_S, hi = T + d.meta.max_seg_s;
+    if (hi < 0 || lo > d.meta.end - d.meta.start) continue;
+    const [dx0, dy0, dx1, dy1] = d.meta.quant;
+    gl.uniform4f(trails.u.u_quant, dx0, dy0, dx1 - dx0, dy1 - dy0);
+    gl.uniform1f(trails.u.u_T, T);
+    gl.bindTexture(gl.TEXTURE_2D, d.selTex);
+    for (const c of d.chunks) {
+      if (!c || c.t0 > hi || c.t0 + d.meta.chunk_s < lo) continue;
+      gl.uniform1f(trails.u.u_t0, c.t0);
+      gl.bindVertexArray(c.vao);
+      gl.drawElements(gl.LINE_STRIP, c.count, gl.UNSIGNED_INT, 0);
+    }
   }
   gl.bindVertexArray(null);
   gl.disable(gl.BLEND);
@@ -795,9 +895,14 @@ function frame(now) {
     const span = state.meta.end - state.meta.start;
     if (state.playing) {
       state.T += dt * state.speed;
-      if (state.T > span) state.T = 0;
+      if (state.continuous) {
+        if (!advanceDays()) {  // the last day available: stop at its end
+          state.T = span;
+          setPlaying(false);
+        }
+      } else if (state.T > span) state.T = 0;
     }
-    state.T = Math.min(Math.max(state.T, 0), span);
+    state.T = Math.min(Math.max(state.T, 0), state.meta.end - state.meta.start);
     draw();
     drawLabels();
     overlays();
@@ -814,6 +919,7 @@ function frame(now) {
   }
   setColour(params.get("colour"));
   setMap(params.get("map") !== "0");
+  setContinuous(params.get("continuous") === "1");
   let names = [];
   try {
     names = (await fetchJSON("data/index.json")).datasets;
@@ -822,6 +928,7 @@ function frame(now) {
   }
   const name = params.get("data") || names[names.length - 1];
   if (name && !names.includes(name)) names.push(name);
+  state.names = names;
   $("dataset").innerHTML = names.map((n) => `<option${n === name ? " selected" : ""}>${n}</option>`).join("");
   resize();
   requestAnimationFrame(frame);

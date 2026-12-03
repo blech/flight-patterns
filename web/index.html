@@ -4,44 +4,69 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flight Patterns</title>
+<meta name="description" content="A day of air traffic over the US or Europe, replayed in the browser from open ADS-B data, after Aaron Koblin’s Flight Patterns.">
+<meta property="og:title" content="Flight Patterns">
+<meta property="og:description" content="A day of air traffic over the US or Europe, replayed in the browser from open ADS-B data.">
+<meta property="og:type" content="website">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <canvas id="map"></canvas>
 <canvas id="labels"></canvas>
 
-<div id="panel">
-  <div class="row">
-    <select id="dataset" title="Day"></select>
-    <button id="play" title="Play / pause (space)">▶</button>
+<header id="ui">
+  <div class="bar top">
+    <div class="title">
+      <h1>Flight Patterns</h1>
+      <div id="subtitle"></div>
+    </div>
+    <nav class="tools">
+      <button type="button" id="toggle-filters" aria-expanded="false" aria-controls="filters">Filters</button>
+      <button type="button" id="toggle-display" aria-expanded="false" aria-controls="display">Display</button>
+      <a class="button" href="about.html">About</a>
+      <button type="button" id="hide" title="Hide the controls (H)">Hide</button>
+    </nav>
+  </div>
+
+  <div class="bar playback">
+    <button type="button" id="play" title="Play / pause (space)">▶</button>
+    <select id="region" title="Region"></select>
+    <select id="date" title="Day (local time, from 03:00)"></select>
+    <input id="time" type="range" min="0" max="86400" step="1" value="0" title="Time (← → step 5 min)">
     <select id="speed" title="Playback speed">
       <option value="300">5 min/s</option>
       <option value="900">15 min/s</option>
       <option value="1800" selected>30 min/s</option>
       <option value="3600">1 h/s</option>
     </select>
-    <select id="colour" title="Trail colour">
-      <option value="single">Single colour</option>
-      <option value="altitude">Altitude</option>
-    </select>
-    <label title="Play on into the following days of the same region, stopping at the last"><input type="checkbox" id="continuous"> Continuous</label>
-    <label title="Coastline, state lines; runways and airport codes when zoomed in"><input type="checkbox" id="basemap" checked> Map</label>
-    <input id="time" type="range" min="0" max="86400" step="1" value="0" title="Time (← → step 5 min)">
   </div>
-  <form id="filters" class="row" autocomplete="off">
+
+  <form id="filters" class="bar panel" autocomplete="off" hidden>
     <label>Route <input name="route" placeholder="JFK-SFO" list="airports" size="9"></label>
     <label>From <input name="from" placeholder="BOS" list="airports" size="6"></label>
     <label>Into <input name="into" placeholder="ATL" list="airports" size="6"></label>
     <label>Airline <input name="airline" placeholder="JBU" list="airlines" size="6"></label>
     <label>Type <input name="type" placeholder="B738" list="types" size="6"></label>
-    <button type="button" id="clear" title="Clear filters">✕</button>
-    <span id="selected"></span>
+    <button type="button" id="clear">Clear</button>
+    <p class="hint">Airport (IATA), airline and aircraft type (ICAO) codes; commas for several, as in JFK,LGA,EWR-SFO.</p>
   </form>
+  <div id="display" class="bar panel" hidden>
+    <label>Colour
+      <select id="colour">
+        <option value="single">Single colour</option>
+        <option value="altitude">Altitude</option>
+      </select>
+    </label>
+    <label title="Coastline and state lines; runways and airport codes when zoomed in"><input type="checkbox" id="basemap" checked> Map</label>
+    <label title="Play on into the following days of the same region, stopping at the last"><input type="checkbox" id="continuous"> Continuous</label>
+  </div>
   <datalist id="airports"></datalist>
   <datalist id="airlines"></datalist>
   <datalist id="types"></datalist>
-</div>
+</header>
 
+<div id="selected" class="overlay"></div>
 <div id="legend" class="overlay" hidden>
   <div id="legend-bar"></div>
   <div id="legend-ticks"></div>
@@ -50,7 +75,8 @@
 <div id="planes" class="overlay"></div>
 <div id="clock" class="overlay"></div>
 <div id="status" class="overlay"></div>
-<div id="credit" class="overlay">Data: <a href="https://adsb.lol">adsb.lol</a> (ODbL) · map: Natural Earth, OpenStreetMap · after Aaron Koblin’s Flight Patterns</div>
+<div id="toast" class="overlay"></div>
+<div id="credit" class="overlay">Data <a href="https://adsb.lol">adsb.lol</a> (ODbL) · map Natural Earth, © OpenStreetMap contributors · after Aaron Koblin’s Flight Patterns</div>
 
 <script type="module" src="app.js"></script>
 </body>

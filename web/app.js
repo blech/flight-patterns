@@ -479,7 +479,12 @@ async function fetchJSON(url) {
 async function fetchGz(url) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${url}: ${r.status}`);
-  const stream = r.body.pipeThrough(new DecompressionStream("gzip"));
+  const buf = await r.arrayBuffer();
+  // a host that labels .gz files Content-Encoding: gzip has the browser unzip them already: only gunzip if the
+  // gzip signature is still there
+  const b = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
+  if (b[0] !== 0x1f || b[1] !== 0x8b) return buf;
+  const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
   return new Response(stream).arrayBuffer();
 }
 
@@ -572,7 +577,7 @@ function setCurrent(d) {
   state.meta = d.meta;
   state.flights = d.flights;
   $("time").max = Math.floor(d.meta.end - d.meta.start);
-  if ($("dataset").value !== d.name) $("dataset").value = d.name;
+  showDay(d.name);
   const params = new URLSearchParams(location.search);
   params.set("data", d.name);
   history.replaceState(null, "", "?" + params.toString());
@@ -580,6 +585,47 @@ function setCurrent(d) {
   showSelection();
   loadBasemap(d.meta.view || "us");
 }
+
+// ---------------------------------------------------------------- day menus: exports are named <date>-<region>
+
+const REGIONS = { us: "United States", europe: "Europe", world: "World" };
+const SHORT = { us: "US" };  // in the region menu
+const split = (name) => [name.slice(0, 10), name.slice(11)];
+
+function regionLabel(r) {
+  return REGIONS[r] || r;
+}
+
+function dateLabel(date, style = "long") {
+  return new Date(date + "T12:00:00Z").toLocaleDateString("en-GB", {
+    timeZone: "UTC", weekday: style === "long" ? "short" : undefined, day: "numeric", month: "short", year: "numeric",
+  });
+}
+
+function fillMenus() {
+  const order = Object.keys(REGIONS);
+  const rank = (r) => (order.includes(r) ? order.indexOf(r) : order.length);
+  const regions = [...new Set(state.names.map((n) => split(n)[1]))].sort((a, b) => rank(a) - rank(b));
+  $("region").innerHTML = regions.map((r) => `<option value="${r}">${SHORT[r] || regionLabel(r)}</option>`).join("");
+}
+
+// the date menu for name's region, the subtitle and the page title
+function showDay(name) {
+  const [date, region] = split(name);
+  if ($("region").value !== region) $("region").value = region;
+  const dates = state.names.filter((n) => split(n)[1] === region).map((n) => split(n)[0]).sort();
+  $("date").innerHTML = dates.map((d) => `<option value="${d}">${dateLabel(d, "short")}</option>`).join("");
+  $("date").value = date;
+  $("subtitle").textContent = `${regionLabel(region)} · ${dateLabel(date)}`;
+  document.title = `Flight Patterns · ${regionLabel(region)} · ${dateLabel(date, "short")}`;
+}
+
+$("region").addEventListener("change", (e) => {
+  const date = split(state.day.name)[0];
+  const names = state.names.filter((n) => split(n)[1] === e.target.value).sort();
+  loadDataset(names.includes(`${date}-${e.target.value}`) ? `${date}-${e.target.value}` : names[names.length - 1]);
+});
+$("date").addEventListener("change", (e) => loadDataset(`${e.target.value}-${$("region").value}`));
 
 let loadToken = 0;
 
@@ -700,25 +746,53 @@ canvas.addEventListener("wheel", (e) => {
   clampCenter();
 }, { passive: false });
 
-let drag = null;
+// one pointer pans; two (touch) pinch-zoom about their midpoint and pan with it
+const pointers = new Map();
+let moved = 0;
+
+function pinch() {
+  const [a, b] = [...pointers.values()];
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+}
+
 canvas.addEventListener("pointerdown", (e) => {
-  drag = { x: e.clientX, y: e.clientY };
+  pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
   canvas.setPointerCapture(e.pointerId);
   canvas.classList.add("dragging");
+  moved = 0;
 });
 canvas.addEventListener("pointermove", (e) => {
-  if (!drag || !state.meta) return;
-  const dpr = window.devicePixelRatio || 1;
-  const s = pxPerMetre();
-  state.center[0] -= ((e.clientX - drag.x) * dpr) / s;
-  state.center[1] += ((e.clientY - drag.y) * dpr) / s;
-  drag = { x: e.clientX, y: e.clientY };
+  const p = pointers.get(e.pointerId);
+  if (!p || !state.meta) return;
+  const before = pointers.size === 2 ? pinch() : null;
+  const dx = e.offsetX - p.x, dy = e.offsetY - p.y;
+  p.x = e.offsetX;
+  p.y = e.offsetY;
+  moved += Math.abs(dx) + Math.abs(dy);
+  if (before) {
+    const after = pinch();
+    const anchor = screenToWorld(before.x, before.y);
+    if (before.d > 0) state.zoom = Math.min(MAX_ZOOM, Math.max(1, state.zoom * after.d / before.d));
+    const now = screenToWorld(after.x, after.y);
+    state.center[0] += anchor[0] - now[0];
+    state.center[1] += anchor[1] - now[1];
+  } else if (pointers.size === 1) {
+    const dpr = window.devicePixelRatio || 1;
+    const s = pxPerMetre();
+    state.center[0] -= (dx * dpr) / s;
+    state.center[1] += (dy * dpr) / s;
+  }
   clampCenter();
 });
-canvas.addEventListener("pointerup", () => {
-  drag = null;
-  canvas.classList.remove("dragging");
-});
+function pointerEnd(e) {
+  pointers.delete(e.pointerId);
+  if (!pointers.size) {
+    canvas.classList.remove("dragging");
+    if (moved < 6 && ui.classList.contains("hidden")) setHidden(false);  // a tap brings hidden controls back
+  }
+}
+canvas.addEventListener("pointerup", pointerEnd);
+canvas.addEventListener("pointercancel", pointerEnd);
 canvas.addEventListener("dblclick", () => state.meta && fitView(true));
 
 // ---------------------------------------------------------------- controls
@@ -775,7 +849,44 @@ $("continuous").addEventListener("change", (e) => setContinuous(e.target.checked
 })();
 $("speed").addEventListener("change", (e) => (state.speed = +e.target.value));
 $("time").addEventListener("input", (e) => (state.T = +e.target.value));
-$("dataset").addEventListener("change", (e) => loadDataset(e.target.value));
+// ---------------------------------------------------------------- panels, hiding and idle fade
+
+const ui = $("ui");
+
+function togglePanel(button, panel, open = panel.hidden) {
+  panel.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+}
+$("toggle-filters").addEventListener("click", (e) => togglePanel(e.currentTarget, $("filters")));
+$("toggle-display").addEventListener("click", (e) => togglePanel(e.currentTarget, $("display")));
+
+let toastTimer = 0;
+function toast(msg) {
+  $("toast").textContent = msg;
+  $("toast").classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2500);
+}
+
+function setHidden(on) {
+  ui.classList.toggle("hidden", on);
+  if (on) toast(matchMedia("(hover: hover)").matches ? "Press H to show the controls" : "Tap to show the controls");
+}
+$("hide").addEventListener("click", () => setHidden(true));
+
+// while playing, the controls fade after a few seconds without the mouse or keyboard (not while typing in them)
+const IDLE_MS = 4000;
+let lastActive = performance.now();
+function active() {
+  lastActive = performance.now();
+  ui.classList.remove("idle");
+}
+for (const ev of ["pointermove", "pointerdown", "keydown", "wheel"]) window.addEventListener(ev, active, { passive: true });
+function checkIdle(now) {
+  const busy = !state.playing || ui.matches(":hover") || document.activeElement.matches("#filters input[name]");
+  if (busy) lastActive = now;
+  else if (now - lastActive > IDLE_MS) ui.classList.add("idle");
+}
 
 let filterTimer = 0;
 $("filters").addEventListener("input", () => {
@@ -792,8 +903,12 @@ $("clear").addEventListener("click", () => {
 });
 
 window.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
-  if (e.code === "Space") {
+  if ((e.target.tagName === "INPUT" && e.target.type !== "range") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === "KeyH") {
+    setHidden(!ui.classList.contains("hidden"));
+  } else if (e.code === "Escape") {
+    setHidden(false);
+  } else if (e.code === "Space") {
     e.preventDefault();
     togglePlay();
   } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
@@ -907,6 +1022,7 @@ function frame(now) {
     drawLabels();
     overlays();
   }
+  checkIdle(now);
   requestAnimationFrame(frame);
 }
 
@@ -929,7 +1045,9 @@ function frame(now) {
   const name = params.get("data") || names[names.length - 1];
   if (name && !names.includes(name)) names.push(name);
   state.names = names;
-  $("dataset").innerHTML = names.map((n) => `<option${n === name ? " selected" : ""}>${n}</option>`).join("");
+  fillMenus();
+  showDay(name);
+  if (FILTERS.some((k) => params.get(k))) togglePanel($("toggle-filters"), $("filters"), true);
   resize();
   requestAnimationFrame(frame);
   // start mid-morning, when the sky is filling up

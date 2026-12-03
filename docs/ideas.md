@@ -24,3 +24,5 @@ In browser animation. With route highlights? Showing holding pattern locations? 
 * Plane icons instead of trails? Or are trails key?
 * Colour options by carrier / aircraft type (Koblin's follow-up, revisited)
 * Position and zoom sharing in hash or querystring
+* Visibility of time scroller - looks black at the moment
+* Keyboard shortcuts popup in main page

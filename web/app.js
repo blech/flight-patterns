@@ -279,13 +279,18 @@ function indexSet(dict, list) {
 
 const FILTERS = ["route", "from", "into", "airline", "type"];
 
+// choices live in the query; the view (position and zoom) in the hash, which every query write keeps
+function writeQuery(params) {
+  history.replaceState(null, "", "?" + params.toString() + location.hash);
+}
+
 // Same rules as flights.select_flights: route is either direction; every field given must match.
 function applyFilters() {
   const form = new FormData($("filters"));
   const f = Object.fromEntries([...form.entries()].map(([k, v]) => [k, v.trim()]));
   const params = new URLSearchParams(location.search);
   for (const k of FILTERS) f[k] ? params.set(k, f[k].toUpperCase()) : params.delete(k);
-  history.replaceState(null, "", "?" + params.toString());
+  writeQuery(params);
 
   filterSpec = FILTERS.some((k) => f[k]) ? f : null;
   if (filterSpec && f.route && f.route.split("-").length !== 2) filterSpec = null;
@@ -580,7 +585,7 @@ function setCurrent(d) {
   showDay(d.name);
   const params = new URLSearchParams(location.search);
   params.set("data", d.name);
-  history.replaceState(null, "", "?" + params.toString());
+  writeQuery(params);
   fillDatalists();
   showSelection();
   loadBasemap(d.meta.view || "us");
@@ -631,6 +636,8 @@ let loadToken = 0;
 
 async function loadDataset(name) {
   const token = ++loadToken;
+  // another date of the same region keeps the view; a new region starts zoomed out (or at the link's view)
+  const sameRegion = state.day && split(state.day.name)[1] === split(name)[1];
   state.days.forEach(dropDay);
   state.days = [];
   $("status").textContent = `Loading ${name}…`;
@@ -640,7 +647,9 @@ async function loadDataset(name) {
   state.T = Math.min(state.T, d.meta.end - d.meta.start);
   setCurrent(d);
   applyFilters();  // the form may hold filters from the URL
-  fitView(true);
+  fitView(!sameRegion);
+  if (!sameRegion && hashPending) readHash();
+  hashPending = false;
   await d.loaded;
 }
 
@@ -716,6 +725,7 @@ function fitView(reset) {
   if (reset) {
     state.center = [(x0 + x1) / 2, (y0 + y1) / 2];
     state.zoom = 1;
+    noteView();
   }
 }
 
@@ -733,7 +743,32 @@ function clampCenter() {
   const [x0, y0, x1, y1] = state.meta.extent;
   state.center[0] = Math.min(Math.max(state.center[0], x0), x1);
   state.center[1] = Math.min(Math.max(state.center[1], y0), y1);
+  noteView();
 }
+
+// The view in the address hash as #zoom/x/y, x and y the centre in km in the region's projection (every day of a
+// region shares it), so a link opens on the same place. Zoomed right out it is left off.
+let hashPending = true;  // the first day loaded takes the view from the link
+let hashTimer = 0;
+function noteView() {
+  clearTimeout(hashTimer);
+  hashTimer = setTimeout(writeHash, 300);
+}
+function writeHash() {
+  if (!state.meta) return;
+  const [x0, y0, x1, y1] = state.meta.extent;
+  const home = state.zoom === 1 && state.center[0] === (x0 + x1) / 2 && state.center[1] === (y0 + y1) / 2;
+  const h = home ? "" : `#${state.zoom.toFixed(2)}/${(state.center[0] / 1000).toFixed(2)}/${(state.center[1] / 1000).toFixed(2)}`;
+  if (h !== location.hash) history.replaceState(null, "", location.pathname + location.search + h);
+}
+function readHash() {
+  const m = location.hash.match(/^#(\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)$/);
+  if (!m || !state.meta) return;
+  state.zoom = Math.min(MAX_ZOOM, Math.max(1, +m[1]));
+  state.center = [m[2] * 1000, m[3] * 1000];
+  clampCenter();
+}
+window.addEventListener("hashchange", readHash);
 
 canvas.addEventListener("wheel", (e) => {
   if (!state.meta) return;
@@ -817,7 +852,7 @@ function setColour(mode) {
   $("legend").hidden = state.colour !== "altitude";
   const params = new URLSearchParams(location.search);
   state.colour === "altitude" ? params.set("colour", "altitude") : params.delete("colour");
-  history.replaceState(null, "", "?" + params.toString());
+  writeQuery(params);
 }
 $("colour").addEventListener("change", (e) => setColour(e.target.value));
 
@@ -826,7 +861,7 @@ function setMap(on) {
   $("basemap").checked = on;
   const params = new URLSearchParams(location.search);
   on ? params.delete("map") : params.set("map", "0");
-  history.replaceState(null, "", "?" + params.toString());
+  writeQuery(params);
 }
 $("basemap").addEventListener("change", (e) => setMap(e.target.checked));
 
@@ -835,7 +870,7 @@ function setContinuous(on) {
   $("continuous").checked = on;
   const params = new URLSearchParams(location.search);
   on ? params.set("continuous", "1") : params.delete("continuous");
-  history.replaceState(null, "", "?" + params.toString());
+  writeQuery(params);
 }
 $("continuous").addEventListener("change", (e) => setContinuous(e.target.checked));
 
@@ -902,9 +937,25 @@ $("clear").addEventListener("click", () => {
   applyFilters();
 });
 
+// the shortcuts dialog: ? or the ? button; Escape, a click outside or Close shuts it
+const keys = $("keys");
+function toggleKeys() {
+  keys.open ? keys.close() : keys.showModal();
+}
+$("show-keys").addEventListener("click", toggleKeys);
+keys.addEventListener("click", (e) => e.target === keys && keys.close());
+
 window.addEventListener("keydown", (e) => {
   if ((e.target.tagName === "INPUT" && e.target.type !== "range") || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.code === "KeyH") {
+  if (e.key === "?") {
+    toggleKeys();
+  } else if (keys.open) {
+    return;  // the dialog handles Escape itself
+  } else if (e.code === "KeyF") {
+    togglePanel($("toggle-filters"), $("filters"));
+  } else if (e.code === "KeyD") {
+    togglePanel($("toggle-display"), $("display"));
+  } else if (e.code === "KeyH") {
     setHidden(!ui.classList.contains("hidden"));
   } else if (e.code === "Escape") {
     setHidden(false);
@@ -933,7 +984,9 @@ function overlays() {
     });
   }
   $("clock").textContent = clockFmt.format(new Date((m.start + state.T) * 1000));
-  if (document.activeElement !== $("time")) $("time").value = Math.floor(state.T);
+  const slider = $("time");
+  if (document.activeElement !== slider) slider.value = Math.floor(state.T);
+  slider.style.setProperty("--p", `${(100 * slider.value) / slider.max}%`);  // the played part of the track
 }
 
 function draw() {

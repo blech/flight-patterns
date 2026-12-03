@@ -22,9 +22,10 @@
       <div id="subtitle"></div>
     </div>
     <nav class="tools">
-      <button type="button" id="toggle-filters" aria-expanded="false" aria-controls="filters">Filters</button>
-      <button type="button" id="toggle-display" aria-expanded="false" aria-controls="display">Display</button>
+      <button type="button" id="toggle-filters" aria-expanded="false" aria-controls="filters" title="Filters (F)">Filters</button>
+      <button type="button" id="toggle-display" aria-expanded="false" aria-controls="display" title="Display (D)">Display</button>
       <a class="button" href="about.html">About</a>
+      <button type="button" id="show-keys" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
       <button type="button" id="hide" title="Hide the controls (H)">Hide</button>
     </nav>
   </div>
@@ -65,6 +66,23 @@
   <datalist id="airlines"></datalist>
   <datalist id="types"></datalist>
 </header>
+
+<dialog id="keys" aria-labelledby="keys-title">
+  <h2 id="keys-title">Shortcuts</h2>
+  <table>
+    <tr><th><kbd>Space</kbd></th><td>Play or pause</td></tr>
+    <tr><th><kbd>←</kbd> <kbd>→</kbd></th><td>Step five minutes</td></tr>
+    <tr><th><kbd>F</kbd></th><td>Filters</td></tr>
+    <tr><th><kbd>D</kbd></th><td>Display options</td></tr>
+    <tr><th><kbd>H</kbd></th><td>Hide or show the controls</td></tr>
+    <tr><th><kbd>?</kbd></th><td>This list</td></tr>
+    <tr><th>Scroll, pinch</th><td>Zoom</td></tr>
+    <tr><th>Drag</th><td>Pan</td></tr>
+    <tr><th>Double-click</th><td>Zoom back out</td></tr>
+  </table>
+  <p>The address keeps the day, filters, display options and the part of the map in view, so you can share what you see by copying it.</p>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
 
 <div id="selected" class="overlay"></div>
 <div id="legend" class="overlay" hidden>

@@ -905,8 +905,10 @@ function toast(msg) {
   toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2500);
 }
 
+// H hides the controls and the altitude key; the counter, clock and credit stay
 function setHidden(on) {
   ui.classList.toggle("hidden", on);
+  $("legend").classList.toggle("hidden", on);  // a class, since the hidden attribute follows the colour mode
   if (on) toast(matchMedia("(hover: hover)").matches ? "Press H to show the controls" : "Tap to show the controls");
 }
 $("hide").addEventListener("click", () => setHidden(true));

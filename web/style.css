@@ -142,6 +142,7 @@ html, body {
 
 #legend { bottom: 46px; left: 18px; width: 260px; font-size: 11px; }
 #legend[hidden] { display: none; }
+#legend.hidden { visibility: hidden; }
 #legend-bar { height: 8px; border-radius: 2px; }
 #legend-ticks { position: relative; height: 14px; }
 #legend-ticks span { position: absolute; top: 2px; transform: translateX(-50%); }

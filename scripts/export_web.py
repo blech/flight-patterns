@@ -7,7 +7,7 @@
 Usage:
     uv run scripts/export_web.py parquet/2026-11-12-us parquet/2026-11-13-us --day 2026-11-12 \\
         --flights analysis/flights.parquet -o web/data/2026-11-12-us
-    cd web && python3 -m http.server 8800 --bind 0.0.0.0     # then open http://localhost:8800/?data=2026-11-12-us
+    python3 web/serve.py        # then open http://localhost:8800/?data=2026-11-12-us
 
 The folder above the output (web/data) gets an index.json listing every export, for the player's menu, and a
 basemap-<view>.json.gz shared by every export of that view (written once; --basemap-only rewrites it alone):

@@ -34,6 +34,7 @@
         <li>Light aircraft, helicopters and most military traffic are left out. Days run from 3am (Eastern for the US, London for Europe) to 3am, since flights continue to arrive past midnight. The counter is the number of aircraft heard in the previous 90 seconds. Positions are simplified to reduce data size; this produces some angularity in zoomed-in paths.</li>
         <li>Under Display, there is an <b>Altitude</b> colour option, which uses Flightradar24's scheme to tint each aircraft trail, from yellow at ground level through green and blue to more purple at cruising altitude. The <b>Map</b> can also be removed, which no longer shows the coastal outline. <b>Continuous</b> goes from one day to the next, as long as data is available.</li>
     </ul>
+
     <h2>
         Routes, airlines and types
     </h2>
@@ -41,8 +42,12 @@
         Under "Filter", there are options to choose which flights are shown. Although ADS-B doesn't contain information on a flight's route, it's usually possible to use the start and end points of a trace. Doing so enables the route filter, as well as aircraft arriving at or leaving an airport. (Filters combine, routes show both directions, and they can be comma separated lists).
     </p>
     <p>
-        The data does contain operating airlines (via the callsign) and ICAO aircraft types (like B738 for a Boeing 737-800, A20N for a Airbus A320 Neo), and those are also available as filters Airline and Type respectively.
+        It's worth noting that ADS-B data is not comprehensive. Notably, coverage only exists where people are able to host receivers and share their data, so that eliminates oceans, unpopulated areas, and countries that restrict access to such equipment. Expect to see planes vanish as they fly over open ocean, desert, and so on.
     </p>
+    <p>
+        ADS-B data does expose operating airlines (via the callsign) and ICAO aircraft types (like B738 for a Boeing 737-800, A20N for an Airbus A320 Neo), and those are also available as the filters Airline and Type respectively.
+    </p>
+
     <h2>
         Controls
     </h2>
@@ -83,6 +88,7 @@
     <p>
         View settings, including the map's position and zoom, are kept in the URL; this also means they can be shared.
     </p>
+
     <h2>
         Data and credits
     </h2>

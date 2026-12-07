@@ -529,7 +529,12 @@ function uploadChunk(meta, info, buf) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  return { t0: info.t0 - meta.start, vao, count: k, buffers: [vbo, fbuf, ibo] };
+  // kept on the CPU too, for counting the aircraft in view (planesInView)
+  const cpu = {
+    legStart, x: new Uint16Array(buf, 8 * L, N), y: new Uint16Array(buf, 8 * L + 2 * N, N),
+    t: new Int16Array(buf, 8 * L + 4 * N, N),
+  };
+  return { t0: info.t0 - meta.start, vao, count: k, buffers: [vbo, fbuf, ibo], cpu };
 }
 
 function dropDay(d) {
@@ -969,12 +974,58 @@ window.addEventListener("keydown", (e) => {
 
 let clockFmt = null;
 
+// Aircraft on screen at the current time: legs with a segment spanning it (t_a < T <= t_b, so a segment copied
+// across a chunk boundary counts once) whose interpolated position is in view. Thinning keeps every leg's
+// segments contiguous, so this sees every aircraft in the air; one in a short coverage gap (under the converter's
+// --max-gap) still counts, unlike the overall counter, which counts aircraft heard in the last 90 s.
+function planesInView() {
+  const dpr = window.devicePixelRatio || 1;
+  const [wx0, wy1] = screenToWorld(0, 0);
+  const [wx1, wy0] = screenToWorld(canvas.width / dpr, canvas.height / dpr);
+  let n = 0;
+  for (const d of state.days) {
+    if (!d.meta) continue;
+    const T = state.T - (d.meta.start - state.meta.start);
+    const [qx0, qy0, qx1, qy1] = d.meta.quant;
+    const sx = (qx1 - qx0) / 65535, sy = (qy1 - qy0) / 65535;
+    for (const c of d.chunks) {
+      if (!c || c.t0 > T || c.t0 + d.meta.chunk_s + d.meta.max_seg_s < T) continue;
+      const { legStart, x, y, t } = c.cpu, N = t.length, tt = T - c.t0;
+      for (let l = 0; l < legStart.length; l++) {
+        const a = legStart[l], b = l + 1 < legStart.length ? legStart[l + 1] : N;
+        if (b - a < 2 || !(t[a] < tt && tt <= t[b - 1])) continue;
+        let lo = a + 1, hi = b - 1;  // first vertex with t >= tt
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (t[mid] < tt) lo = mid + 1;
+          else hi = mid;
+        }
+        const f = (tt - t[lo - 1]) / (t[lo] - t[lo - 1]);
+        const px = qx0 + (x[lo - 1] + f * (x[lo] - x[lo - 1])) * sx;
+        const py = qy0 + (y[lo - 1] + f * (y[lo] - y[lo - 1])) * sy;
+        if (px >= wx0 && px <= wx1 && py >= wy0 && py <= wy1) n++;
+      }
+    }
+  }
+  return n;
+}
+
+// zoomed in, the count on screen goes in front of the overall one: "102 / 2,351 planes"
+const VIEW_COUNT_MS = 250;
+let viewCount = { at: -Infinity, n: 0 };
+
 function overlays() {
   const m = state.meta;
   const c = m.counter;
   const k = Math.round(state.T / c.step);
   const planes = c.counts[Math.min(Math.max(k, 0), c.counts.length - 1)];
-  $("planes").textContent = `${planes.toLocaleString()} planes`;
+  let text = `${planes.toLocaleString()} planes`;
+  if (state.zoom > 1.05) {
+    const now = performance.now();
+    if (now - viewCount.at > VIEW_COUNT_MS) viewCount = { at: now, n: planesInView() };
+    text = `${viewCount.n.toLocaleString()} / ${text}`;
+  }
+  $("planes").textContent = text;
   if (!clockFmt || clockFmt.resolvedOptions().timeZone !== m.tz) {
     clockFmt = new Intl.DateTimeFormat("en-US", {
       timeZone: m.tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",

@@ -10,7 +10,7 @@ Partly implemented. Back to Europe or a third of the US - as in, should returnin
 
 ## Departure Patterns
 
-Arrows? Reverse ops at SFO? Traces over a local area? How far out to go- cruising altitude? 10,000? (And did I find this on another website? If so, where??)
+Arrows? Reverse ops at SFO? Traces over a local area? How far out to go- cruising altitude? 10,000? (And did I find this on another website? Looks like maybe it was [Aerowhere](https://aerowhere.com/flight-tracks?lat=40.7178&lng=-74.0952&zoom=10.00&date=2023-11-27)?)
 
 ## In-Browser Animation
 
@@ -18,11 +18,13 @@ In browser animation. With route highlights? Showing holding pattern locations? 
 
 ### UI Changes
 
-* Revisit all-airfields data as a base map
-* Count planes visible at zoom level
-* Black-on-white or other not-black colour scheme
-* Plane icons instead of trails? Or are trails key?
-* Colour options by carrier / aircraft type (Koblin's follow-up, revisited)
-* Position and zoom sharing in hash or querystring
-+ Visibility of time scroller - looks black at the moment
-+ Keyboard shortcuts popup in main page
+* [ ] Revisit all-airfields data as a base map
+* [ ] Count planes visible at zoom level
+* [ ] Black-on-white or other not-black colour scheme
+* [ ] Plane icons instead of trails? Or are trails key?
+* [ ] Colour options by carrier / aircraft type (Koblin's follow-up, revisited)
+* [ ] Position and zoom sharing in hash or querystring
+* [ ] Show lat-long intersections as crosses (every 5º? 10? 1?)
+* [ ] Globe??
+* [x] Visibility of time scroller - looks black at the moment
+* [x] Keyboard shortcuts popup in main page

@@ -1,0 +1,7 @@
+# Netlify response headers (ignored by web/serve.py).
+# Exports and basemaps change only when re-exported: cache them for a day.
+# The index grows as days are added, so browsers re-check it each visit.
+/data/*
+  Cache-Control: public, max-age=86400
+/data/index.json
+  Cache-Control: no-cache

@@ -7,3 +7,5 @@ analysis/
 __pycache__/
 .pytest_cache/
 web/data/
+build/
+.netlify/

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" class="about">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>About - Flight Patterns</title>
+    <meta name="description" content="How the Flight Patterns player is made: open ADS-B data from adsb.lol, inferred routes, and the controls.">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="about">
+<main>
+    <p>
+        <a href="./">← Back to the map</a>
+    </p>
+    <h1>
+        Flight Patterns
+    </h1>
+    <p class="lede">
+        I've liked <a href="https://www.aaronkoblin.com/project/flight-patterns/">Aaron Koblin</a>’s <i>Flight Patterns</i> since I first saw it. In the years since it was published, <abbr title="Automatic Dependent Surveillance–Broadcast">ADS-B</abbr> data, sent by most aircraft and collected by volunteers, has become mandatory, meaning the FAA data Koblin relied on can be replaced by open data.
+    </p>
+    <p>
+        This repo contains a variety of tools and visualisations based on such data. Initially, the goal was to replicate the original <i>Flight Patterns</i> video, for 13 November 2026, when an FAA ground stop in the afternoon caused a dramatic decrease in the number of planes over the US.
+    </p>
+    <p>
+        Having the data available, other visualisations became possible, including a live in-browser rendering that replicates the video's style, but with additional affordances, such as filtering and panning and zooming. That's the site you're on now.
+    </p>
+
+    <h2>
+        Visual Guide
+    </h2>
+    <ul>
+        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners and larger business jets) over the US (or Europe) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up.</li>
+        <li>Light aircraft, helicopters and most military traffic are left out. Days run from 3am (Eastern for the US, London for Europe) to 3am, since flights continue to arrive past midnight. The counter is the number of aircraft heard in the previous 90 seconds. Positions are simplified to reduce data size; this produces some angularity in zoomed-in paths.</li>
+        <li>Under Display, there is an <b>Altitude</b> colour option, which uses Flightradar24's scheme to tint each aircraft trail, from yellow at ground level through green and blue to more purple at cruising altitude. The <b>Map</b> can also be removed, which no longer shows the coastal outline. <b>Continuous</b> goes from one day to the next, as long as data is available.</li>
+    </ul>
+
+    <h2>
+        Routes, airlines and types
+    </h2>
+    <p>
+        Under "Filter", there are options to choose which flights are shown. Although ADS-B doesn't contain information on a flight's route, it's usually possible to use the start and end points of a trace. Doing so enables the route filter, as well as aircraft arriving at or leaving an airport. (Filters combine, routes show both directions, and they can be comma separated lists).
+    </p>
+    <p>
+        It's worth noting that ADS-B data is not comprehensive. Notably, coverage only exists where people are able to host receivers and share their data, so that eliminates oceans, unpopulated areas, and countries that restrict access to such equipment. Expect to see planes vanish as they fly over open ocean, desert, and so on.
+    </p>
+    <p>
+        ADS-B data does expose operating airlines (via the callsign) and ICAO aircraft types (like B738 for a Boeing 737-800, A20N for an Airbus A320 Neo), and those are also available as the filters Airline and Type respectively.
+    </p>
+
+    <h2>
+        Controls
+    </h2>
+    <table>
+        <tr>
+            <th>Space</th>
+            <td>Play or pause</td>
+        </tr>
+        <tr>
+            <th>← →</th>
+            <td>Step five minutes</td>
+        </tr>
+        <tr>
+            <th>Scroll, pinch</th>
+            <td>Zoom; drag to pan, double-click to reset</td>
+        </tr>
+        <tr>
+            <th>F, D</th>
+            <td>Open or close the Filters and Display panels</td>
+        </tr>
+        <tr>
+            <th>?</th>
+            <td>List the shortcuts</td>
+        </tr>
+        <tr>
+            <th>H</th>
+            <td>Hide or show the controls (on touch screens, tap the map to bring them back)</td>
+        </tr>
+        <tr>
+            <th>Continuous</th>
+            <td>Play on into the following days, stopping at the last one available</td>
+        </tr>
+        <tr>
+            <th>Map</th>
+            <td>Coastlines and state lines; runways and airport codes appear as you zoom in</td>
+        </tr>
+    </table>
+    <p>
+        View settings, including the map's position and zoom, are kept in the URL; this also means they can be shared.
+    </p>
+
+    <h2>
+        Data and credits
+    </h2>
+    <ul>
+        <li>Aircraft positions: <a href="https://adsb.lol">adsb.lol</a>’s daily <a href="https://github.com/adsblol/globe_history_2026">globe_history</a> releases, collected by volunteer receivers and published under the <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database Licence (ODbL)</a>. The trail data this site loads is derived from it and is likewise available under the ODbL.</li>
+        <li>Airports and routes: the US DOT’s T-100 traffic statistics (busiest airports by passengers and freight), Eurostat airport statistics, and OpenFlights airport locations - see <a href="https://t100.husk.org">t100.husk.org</a>.</li>
+        <li>Map: coastlines from <a href="https://www.naturalearthdata.com">Natural Earth</a>, US state lines from the US Census Bureau via us-atlas, runways © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (ODbL).</li>
+        <li>Airport codes are set in <a href="https://github.com/polarsys/b612">B612 Mono</a>, under the SIL Open Font Licence.</li>
+        <li>After <a href="https://www.aaronkoblin.com/project/flight-patterns/">Aaron Koblin</a>’s <i>Flight Patterns</i>.</li>
+    </ul>
+</main>
+</body>
+</html>

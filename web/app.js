@@ -303,16 +303,16 @@ let filterSpec = null;
 function showSelection() {
   const d = state.day;
   state.filterActive = !!(filterSpec && d && d.flights);
-  const f = new FormData($("filters"));
-  if (f.get("route") && f.get("route").split("-").length !== 2) $("selected").textContent = "route: A-B";
-  else if (!state.filterActive) $("selected").textContent = "";
-  else $("selected").textContent = `${d.selCount.toLocaleString()} flight${d.selCount === 1 ? "" : "s"}`;
+  // a route needs both ends: outline the box until it has them
+  const route = $("filters").elements.route;
+  const bad = route.value.trim() !== "" && route.value.split("-").length !== 2;
+  route.toggleAttribute("aria-invalid", bad);
+  route.title = bad ? "A route is two airports, as in JFK-SFO" : "";
 }
 
 // a day's selection texture from filterSpec (dictionaries differ between days, so each day has its own)
 function selectFlights(d) {
   const fl = d.flights, f = filterSpec;
-  d.selCount = 0;
   if (!f || !fl) return;
   const { origin, dest, airline, type } = fl.columns;
   const ap = fl.dicts.airports;
@@ -327,7 +327,6 @@ function selectFlights(d) {
   const alSet = f.airline ? indexSet(fl.dicts.airlines, codes(f.airline)) : null;
   const typeSet = f.type ? indexSet(fl.dicts.types, codes(f.type)) : null;
   const mask = new Uint8Array(fl.n);
-  let count = 0;
   for (let i = 0; i < fl.n; i++) {
     const o = origin[i], d = dest[i];
     if (ra && !((ra.has(o) && rb.has(d)) || (rb.has(o) && ra.has(d)))) continue;
@@ -336,10 +335,8 @@ function selectFlights(d) {
     if (alSet && !alSet.has(airline[i])) continue;
     if (typeSet && !typeSet.has(type[i])) continue;
     mask[i] = 1;
-    count++;
   }
   uploadSelection(d.selTex, mask);
-  d.selCount = count;
 }
 
 // ---------------------------------------------------------------- basemap
@@ -550,7 +547,7 @@ function dropDay(d) {
 // Load one export: meta and flights first (resolves once they are in), then its chunks in the background, nearest
 // to time T (seconds after the day's start) first. quiet: no progress in the status line (preloading).
 async function loadDay(name, T, quiet) {
-  const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), selCount: 0, dropped: false };
+  const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), dropped: false };
   uploadSelection(d.selTex, new Uint8Array(1));
   const base = `data/${name}/`;
   const meta = await fetchJSON(base + "meta.json");

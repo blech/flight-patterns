@@ -8,7 +8,7 @@ Initially, the project aimed to recreate the Flight Patterns animations for two 
 
 ## Continuation
 
-Once I had the pipeline, it was easy to extend it - to Europe, and to keep it updated as new days were released on the globe-history site. I also realised that it would be possible to find holding patterns and see those, and that modern browsers were capable of rendering a prepared version of the data live, rather than having to use videos. That's roughly where the code is now.
+Once I had the pipeline, it was easy to extend it - to Europe, and to keep it updated as new days were released on the globe-history site. I also realised that it would be possible to find holding patterns and see those, and that modern browsers were capable of rendering a prepared version of the data live, rather than having to use videos. That's roughly where the code is now, and you can see the <a href="https://flight-patterns.netlify.app/">browser version</a>.
 
 ## Data and credits
 

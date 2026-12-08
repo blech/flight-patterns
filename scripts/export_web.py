@@ -12,8 +12,12 @@ Usage:
 The folder above the output (web/data) gets an index.json listing every export, for the player's menu, and a
 basemap-<view>.json.gz shared by every export of that view (written once; --basemap-only rewrites it alone):
 coastline (Natural Earth 50m), US state lines, runways near the top --airports airports by passengers or by
-freight (US; passengers only in Europe) and their IATA labels, in projected metres:
-    {"proj", "layers": {"coast"|"states"|"runways": {"starts": [...], "xy": [x0, y0, x1, y1, ...]}},
+freight (US; passengers only in Europe) and their IATA labels, every runway in the region (OpenStreetMap, thinned
+at 20 m), and the whole-degree grid intersections, in projected metres:
+    {"proj", "layers": {"coast"|"states"|"runways"|"runways_all": {"starts": [...], "xy": [x0, y0, x1, y1, ...]}},
+     "grid": [x, y, step, east, north, ...],    step 10, 5 or 1: the coarsest whole-degree grid the point lies on;
+                                                east, north: the projected directions of the parallel and meridian
+                                                there, in tenths of a degree anticlockwise from +x
      "airports": [[code, x, y, rank], ...]}     rank 0 is the busiest, by the better of its two rankings
 
 Points are projected into the view's equal-area projection and each leg is thinned with Douglas-Peucker
@@ -199,6 +203,34 @@ def basemap_airports(view: dict, n: int) -> list[tuple[str, float, float, int]]:
     return sorted(best.values(), key=lambda r: (r[3], r[0]))
 
 
+GRID_STEPS = (10, 5, 1)   # degrees: the grid's intersections, each tagged with the coarsest step it lies on
+
+
+def grid_points(lonlat, transformer, box) -> list[int]:
+    """Whole-degree intersections inside box, projected: flat [x, y, step, east, north, ...]: metres, step 10, 5
+    or 1, and the directions east and north take there on the map (tenths of a degree anticlockwise from +x), so
+    the player can draw each cross along the parallel and meridian rather than square to the screen."""
+    w, s, e, n = lonlat
+    lon, lat = np.meshgrid(np.arange(np.ceil(w), np.floor(e) + 1),
+                           np.arange(np.ceil(max(s, -89)), np.floor(min(n, 89)) + 1))
+    lon, lat = lon.ravel(), lat.ravel()
+    step = np.ones(len(lon), np.int64)
+    for k in GRID_STEPS[::-1]:
+        step[(lon % k == 0) & (lat % k == 0)] = k
+    x, y = (np.asarray(v, float) for v in transformer.transform(lon, lat))
+
+    def heading(dlon, dlat):  # direction of a small step from each point, by central difference
+        x0, y0 = (np.asarray(v, float) for v in transformer.transform(lon - dlon, lat - dlat))
+        x1, y1 = (np.asarray(v, float) for v in transformer.transform(lon + dlon, lat + dlat))
+        return np.round(np.degrees(np.arctan2(y1 - y0, x1 - x0)) * 10) % 3600
+
+    east, north = heading(0.01, 0), heading(0, 0.01)
+    ok = np.isfinite(x) & np.isfinite(y) & (x >= box[0]) & (x <= box[2]) & (y >= box[1]) & (y <= box[3])
+    ok &= np.isfinite(east) & np.isfinite(north)
+    return np.column_stack([np.round(x[ok]), np.round(y[ok]), step[ok], east[ok], north[ok]]
+                           ).astype(np.int64).ravel().tolist()
+
+
 def export_basemap(path: Path, view: dict, transformer, box, n_airports: int, runway_km: float = 6.0) -> None:
     w, s, e, n = view["bbox"]
     lonlat = (w - 0.5 * (e - w), s - 0.5 * (n - s), e + 0.5 * (e - w), n + 0.5 * (n - s))
@@ -213,16 +245,20 @@ def export_basemap(path: Path, view: dict, transformer, box, n_airports: int, ru
     states = basemap.state_lines() if basemap.STATES.exists() else []
     airports = basemap_airports(view, n_airports)
     near = [(c, la, lo) for c, la, lo, _ in airports]
-    rw = [ln for ln in basemap.runways(lonlat) if basemap._near_any(ln, near, runway_km)]
+    every = basemap.runways(lonlat)
+    rw = [ln for ln in every if basemap._near_any(ln, near, runway_km)]
     ax, ay = transformer.transform([a[2] for a in airports], [a[1] for a in airports])
     out = dict(proj=view["proj"], layers=dict(coast=_lines(coast, transformer, box, 100.0),
                                                states=_lines(states, transformer, box, 100.0),
-                                               runways=_lines(rw, transformer, box, 0.0)),
+                                               runways=_lines(rw, transformer, box, 0.0),
+                                               runways_all=_lines(every, transformer, box, 20.0)),
+               grid=grid_points(lonlat, transformer, box),
                airports=[[c, round(float(x)), round(float(y)), r] for (c, _, _, r), x, y in zip(airports, ax, ay)])
     path.write_bytes(gzip.compress(json.dumps(out, separators=(",", ":")).encode(), 9))
     L = out["layers"]
     print(f"basemap: {sum(len(v['xy']) // 2 for v in L.values()):,} vertices, {len(airports)} airports, "
-          f"{len(L['runways']['starts'])} runway lines -> {path}", file=sys.stderr)
+          f"{len(L['runways']['starts'])} major and {len(L['runways_all']['starts'])} runway lines, "
+          f"{len(out['grid']) // 5} grid points, {path.stat().st_size / 1e6:.1f} MB -> {path}", file=sys.stderr)
 
 
 def update_index(root: Path) -> None:

@@ -21,7 +21,12 @@ const MAX_ZOOM = 64;
 const SEL_W = 4096;     // width of the selection texture
 const NO_FLIGHT = 0xffffffff;
 const ALT_MAX_KFT = 45;  // top of the altitude lookup texture
-const MAP_COLOURS = { coast: [0.16, 0.2, 0.18], states: [0.11, 0.13, 0.12], runways: [0.45, 0.45, 0.45] };
+const MAP_COLOURS = {
+  coast: [0.16, 0.2, 0.18], states: [0.11, 0.13, 0.12], runways: [0.45, 0.45, 0.45], runways_all: [0.32, 0.32, 0.32],
+};
+const RUNWAY_MODES = ["off", "major", "all"];  // the Runways menu: none, the busiest airports' (zoomed in), every one
+const GRID_PX = 70;     // the finest grid step whose crosses are at least this far apart (CSS px) is drawn
+const CROSS_PX = 4;     // half the size of a grid cross
 const RUNWAY_ZOOM = 6;  // runways fade in from half this zoom to it
 const LABEL_ZOOM = 3;   // likewise the airport codes
 const LABEL_PX = 12;    // CSS pixels
@@ -57,7 +62,7 @@ const state = {
   // meta and flights are the current day's; days holds every loaded day (previous, current, next) in time order
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
   center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", continuous: false,
-  basemap: null, showMap: true,
+  basemap: null, coast: true, runways: "major", grid: false,
 };
 
 function fail(msg) {
@@ -182,6 +187,7 @@ uniform vec2 u_center;
 uniform vec2 u_scale;
 void main() {
   gl_Position = vec4((a_p - u_center) * u_scale, 0.0, 1.0);
+  gl_PointSize = 1.0;  // all runways are also drawn as points, so a short one still marks a pixel zoomed out
 }`, `#version 300 es
 precision mediump float;
 uniform vec3 u_colour;
@@ -386,7 +392,7 @@ async function loadBasemap(view) {
   for (const [name, l] of Object.entries(bm.layers)) layers[name] = lineLayer(l);
   // busiest first, so the greedy label placement keeps them
   const airports = bm.airports.slice().sort((a, b) => a[3] - b[3]);
-  state.basemap = { view, layers, airports };
+  state.basemap = { view, layers, airports, grid: bm.grid || [] };
   labelKey = "";
 }
 
@@ -397,20 +403,25 @@ function fadeIn(z0) {
 
 function drawBasemap(W, H, s) {
   const bm = state.basemap;
-  if (!bm || !state.showMap) return;
+  if (!bm || (!state.coast && state.runways === "off")) return;
   gl.enable(gl.BLEND);
   gl.blendEquation(gl.MAX);
   gl.useProgram(lines.p);
   gl.uniform2f(lines.u.u_center, state.center[0], state.center[1]);
   gl.uniform2f(lines.u.u_scale, (2 * s) / W, (2 * s) / H);
-  const rw = fadeIn(RUNWAY_ZOOM);
-  for (const [name, f] of [["coast", 1], ["states", 1], ["runways", rw]]) {
+  const coast = state.coast ? 1 : 0;
+  // major runways fade in as you zoom; all runways show at every zoom (zoomed out, a speckle that marks the land),
+  // with the major ones brightening over them as you zoom in
+  const major = state.runways === "off" ? 0 : fadeIn(RUNWAY_ZOOM);
+  const all = state.runways === "all" ? 1 : 0;
+  for (const [name, f] of [["coast", coast], ["states", coast], ["runways_all", all], ["runways", major]]) {
     const l = bm.layers[name];
     if (!l || f <= 0) continue;
     const c = MAP_COLOURS[name];
     gl.uniform3f(lines.u.u_colour, c[0] * f, c[1] * f, c[2] * f);
     gl.bindVertexArray(l.vao);
     gl.drawElements(gl.LINE_STRIP, l.count, gl.UNSIGNED_INT, 0);
+    if (name === "runways_all") gl.drawElements(gl.POINTS, l.count, gl.UNSIGNED_INT, 0);
   }
   gl.bindVertexArray(null);
   gl.blendEquation(gl.FUNC_ADD);
@@ -426,7 +437,7 @@ function drawLabels() {
   const W = canvas.width, H = canvas.height;
   const f = fadeIn(LABEL_ZOOM);
   const bm = state.basemap;
-  const key = [W, H, state.center[0], state.center[1], state.zoom, state.showMap, !!bm].join();
+  const key = [W, H, state.center[0], state.center[1], state.zoom, state.runways, state.grid, !!bm].join();
   if (key === labelKey) return;
   labelKey = key;
   if (labelCanvas.width !== W || labelCanvas.height !== H) {
@@ -434,7 +445,8 @@ function drawLabels() {
     labelCanvas.height = H;
   }
   lctx.clearRect(0, 0, W, H);
-  if (!bm || !state.showMap || f <= 0) return;
+  if (bm && state.grid) drawGrid(W, H);
+  if (!bm || state.runways === "off" || f <= 0) return;
   const s = pxPerMetre();
   // once runways show, labels sit clear of a typical airfield (2.5 km from the airport's reference point)
   const size = Math.round(LABEL_PX * dpr), halo = Math.max(2, size / 6);
@@ -466,6 +478,35 @@ function drawLabels() {
       break;
     }
   }
+}
+
+// Whole-degree intersections as small crosses, a fixed size on screen: the finest of 1, 5 and 10 degrees whose
+// crosses are at least GRID_PX apart (a degree of latitude is about 111 km anywhere). Each arm runs along the
+// parallel or meridian through the point (the export gives their directions), not square to the screen, since
+// the equal-area projections turn the graticule away from the centre.
+function drawGrid(W, H) {
+  const dpr = window.devicePixelRatio || 1;
+  const s = pxPerMetre();
+  const step = [1, 5, 10].find((k) => k * 111e3 * s >= GRID_PX * dpr);
+  if (!step) return;
+  const g = state.basemap.grid, r = CROSS_PX * dpr, rad = Math.PI / 1800;
+  lctx.save();
+  lctx.globalAlpha = 1;
+  lctx.strokeStyle = "#323835";
+  lctx.lineWidth = Math.max(1, dpr);
+  lctx.beginPath();
+  for (let i = 0; i < g.length; i += 5) {
+    if (g[i + 2] < step) continue;
+    const u = W / 2 + (g[i] - state.center[0]) * s, v = H / 2 - (g[i + 1] - state.center[1]) * s;
+    if (u < -r || u > W + r || v < -r || v > H + r) continue;
+    for (const a of [g[i + 3] * rad, g[i + 4] * rad]) {
+      const du = r * Math.cos(a), dv = -r * Math.sin(a);   // screen y runs down
+      lctx.moveTo(u - du, v - dv);
+      lctx.lineTo(u + du, v + dv);
+    }
+  }
+  lctx.stroke();
+  lctx.restore();
 }
 
 document.fonts.load(`${LABEL_PX}px "B612 Mono"`).then(() => (labelKey = ""));
@@ -858,14 +899,25 @@ function setColour(mode) {
 }
 $("colour").addEventListener("change", (e) => setColour(e.target.value));
 
-function setMap(on) {
-  state.showMap = on;
-  $("basemap").checked = on;
+// basemap layers, in the URL as coast=0, runways=off|all and grid=1 (the defaults are left out); map=0, from
+// before the layers were separate, turns off the coastline and runways
+function setMapLayers({ coast = state.coast, runways = state.runways, grid = state.grid } = {}) {
+  state.coast = coast;
+  state.runways = RUNWAY_MODES.includes(runways) ? runways : "major";
+  state.grid = grid;
+  $("coast").checked = state.coast;
+  $("runways").value = state.runways;
+  $("grid").checked = state.grid;
   const params = new URLSearchParams(location.search);
-  on ? params.delete("map") : params.set("map", "0");
+  params.delete("map");
+  state.coast ? params.delete("coast") : params.set("coast", "0");
+  state.runways === "major" ? params.delete("runways") : params.set("runways", state.runways);
+  state.grid ? params.set("grid", "1") : params.delete("grid");
   writeQuery(params);
 }
-$("basemap").addEventListener("change", (e) => setMap(e.target.checked));
+$("coast").addEventListener("change", (e) => setMapLayers({ coast: e.target.checked }));
+$("runways").addEventListener("change", (e) => setMapLayers({ runways: e.target.value }));
+$("grid").addEventListener("change", (e) => setMapLayers({ grid: e.target.checked }));
 
 function setContinuous(on) {
   state.continuous = on;
@@ -1137,7 +1189,11 @@ function frame(now) {
     if (params.get(k)) $("filters").elements[k].value = params.get(k);
   }
   setColour(params.get("colour"));
-  setMap(params.get("map") !== "0");
+  const noMap = params.get("map") === "0";
+  setMapLayers({
+    coast: !noMap && params.get("coast") !== "0", runways: noMap ? "off" : params.get("runways") || "major",
+    grid: params.get("grid") === "1",
+  });
   setContinuous(params.get("continuous") === "1");
   let names = [];
   try {

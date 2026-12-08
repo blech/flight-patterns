@@ -121,3 +121,27 @@ def test_basemap_airports_rank_by_passengers_or_freight():
     ranked = {c: r for c, _, _, r in basemap_airports(VIEWS["us"], 10)}
     assert ranked["ATL"] == 0 and ranked["MEM"] == 0  # busiest by passengers and by freight
     assert "SDF" in ranked and max(ranked.values()) < 10
+
+
+def test_grid_points_tag_the_coarsest_step_and_cut_to_the_box():
+    from export_web import grid_points
+    g = np.array(grid_points((-10.5, 39.5, 1.5, 45.5), _Identity(), (-10, 40, 0, 45))).reshape(-1, 5)
+    assert (g[:, 3] == 0).all() and (g[:, 4] == 900).all()  # unprojected: east is +x, north is +y
+    pts = {(x, y): k for x, y, k, _, _ in g}
+    assert len(pts) == 11 * 6                     # -10..0 by 40..45, whole degrees, the box's edges included
+    assert pts[(-10, 40)] == 10 and pts[(0, 40)] == 10
+    assert pts[(-5, 45)] == 5 and pts[(-5, 40)] == 5
+    assert pts[(-3, 42)] == 1 and pts[(-10, 41)] == 1
+
+
+def test_grid_crosses_follow_the_meridians_of_a_conic_projection():
+    import pytest
+    pyproj = pytest.importorskip("pyproj")
+    from export_web import grid_points
+    t = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:5070", always_xy=True)
+    g = np.array(grid_points((-121, 39.5, -74, 40.5), t, (-1e8, -1e8, 1e8, 1e8))).reshape(-1, 5)
+    at = {lon: g[k, 3:] for k, lon in enumerate(range(-121, -73))}   # one row of latitude 40
+    assert len(g) == 48 and abs(at[-96][1] - 900) < 5     # the central meridian is straight up
+    assert at[-120][1] < 850 and at[-75][1] > 950          # west of it north leans right, east of it left
+    for east, north in at.values():
+        assert abs((north - east) % 3600 - 900) < 5     # Albers keeps the graticule square

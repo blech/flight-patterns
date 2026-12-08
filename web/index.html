@@ -59,7 +59,15 @@
         <option value="altitude">Altitude</option>
       </select>
     </label>
-    <label title="Coastline and state lines; runways and airport codes when zoomed in"><input type="checkbox" id="basemap" checked> Map</label>
+    <label title="Coastline and, in the US, state lines"><input type="checkbox" id="coast" checked> Coastline</label>
+    <label title="Major: the busiest airports' runways and codes, as you zoom in. All: every runway, at any zoom">Runways
+      <select id="runways">
+        <option value="off">Off</option>
+        <option value="major" selected>Major airports</option>
+        <option value="all">All</option>
+      </select>
+    </label>
+    <label title="Latitude and longitude every 10°, 5° or 1°, by zoom"><input type="checkbox" id="grid"> Grid</label>
     <label title="Play on into the following days of the same region, stopping at the last"><input type="checkbox" id="continuous"> Continuous</label>
   </div>
   <datalist id="airports"></datalist>

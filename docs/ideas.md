@@ -27,6 +27,7 @@ In browser animation. With route highlights? Showing holding pattern locations? 
 * [ ] Show lat-long intersections as crosses (every 5º? 10? 1?)
 * [ ] Date picker scalability
 * [ ] Auto pause after some time (10m?) to avoid pulling data
+* [ ] ISO / human data switch
 * [ ] Globe??
 * [x] Visibility of time scroller - looks black at the moment
 * [x] Keyboard shortcuts popup in main page

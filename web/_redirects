@@ -1,0 +1,4 @@
+# Netlify redirects (ignored by web/serve.py).
+# patterns.husk.org is the primary domain; send the Netlify subdomain there too. Draft and preview deploys
+# (<hash>--flight-patterns.netlify.app) are other hosts, so they still serve their own copy.
+https://flight-patterns.netlify.app/*  https://patterns.husk.org/:splat  301!

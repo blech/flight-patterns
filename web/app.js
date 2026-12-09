@@ -599,6 +599,8 @@ async function loadDay(name, T, quiet) {
   const meta = await fetchJSON(base + "meta.json");
   const flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
   if (d.dropped) return d;
+  if (typeof T === "function") T = T(meta);  // a time that needs the export's clock (a link's ?t=)
+  d.T = T;
   Object.assign(d, { meta, flights, chunks: new Array(meta.chunks.length).fill(null) });
   selectFlights(d);
   const order = meta.chunks.map((c, i) => i)
@@ -657,26 +659,124 @@ function fillMenus() {
   $("region").innerHTML = regions.map((r) => `<option value="${r}">${SHORT[r] || regionLabel(r)}</option>`).join("");
 }
 
-// the date menu for name's region (and subtitle, if present)
+// the day button, its neighbours and the grid of days for name's region, and the page title
 function showDay(name) {
   const [date, region] = split(name);
   if ($("region").value !== region) $("region").value = region;
-  const dates = state.names.filter((n) => split(n)[1] === region).map((n) => split(n)[0]).sort();
-  $("date").innerHTML = dates.map((d) => `<option value="${d}">${dateLabel(d, "short")}</option>`).join("");
-  $("date").value = date;
-  const sub = $("subtitle");
-  if (sub) sub.textContent = `${regionLabel(region)} ¬∑ ${dateLabel(date)}`;
+  const dates = regionDates(region), i = dates.indexOf(date);
+  $("date").textContent = dateLabel(date);
+  $("prev-day").disabled = i <= 0;
+  $("next-day").disabled = i < 0 || i >= dates.length - 1;
+  buildDays(dates, date);
   document.title = `patterns.husk.org/flights - ${regionLabel(region)}, ${dateLabel(date, "short")}`;
 }
+
+const regionDates = (region) => state.names.filter((n) => split(n)[1] === region).map((n) => split(n)[0]).sort();
+const MONTH = (d) => d.toLocaleDateString("en-GB", { timeZone: "UTC", month: "short" });
+const iso = (d) => d.toISOString().slice(0, 10);
+
+// The day picker: whole weeks, Monday first, from the week of the first export to the week of the last; days
+// with no export are disabled. The first cell and each 1st of the month carry the month's name.
+function buildDays(dates, current) {
+  const have = new Set(dates), day = 864e5;
+  const first = new Date(dates[0] + "T00:00:00Z"), last = new Date(dates[dates.length - 1] + "T00:00:00Z");
+  const start = new Date(first - ((first.getUTCDay() + 6) % 7) * day);
+  const end = new Date(+last + (6 - ((last.getUTCDay() + 6) % 7)) * day);
+  const cells = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => `<span class="dow">${d}</span>`);
+  for (let t = +start; t <= +end; t += day) {
+    const d = new Date(t), key = iso(d), n = d.getUTCDate();
+    const month = t === +start || n === 1 ? `<small>${MONTH(d)}</small>` : "";
+    const attrs = have.has(key) ? `data-date="${key}"` : "disabled";
+    const sel = key === current ? ` aria-current="date"` : "";
+    cells.push(`<button type="button" ${attrs}${sel} tabindex="${key === current ? 0 : -1}" ` +
+      `aria-label="${dateLabel(key)}">${month}${n}</button>`);
+  }
+  $("days-grid").innerHTML = cells.join("");
+  // "November – December 2026", or with both years if the span crosses one
+  const label = (d, year) => d.toLocaleDateString("en-GB", { timeZone: "UTC", month: "long", year: year ? "numeric" : undefined });
+  const sameYear = start.getUTCFullYear() === end.getUTCFullYear();
+  $("days-caption").textContent = start.getUTCMonth() === end.getUTCMonth() && sameYear ? label(end, true)
+    : `${label(start, !sameYear)} – ${label(end, true)}`;
+}
+
+function pickDay(date) {
+  $("days").hidePopover();
+  const name = `${date}-${$("region").value}`;
+  if (name !== state.day.name) loadDataset(name);
+}
+
+// the previous or next export of this region (also [ and ])
+function stepDay(by) {
+  const dates = regionDates($("region").value), i = dates.indexOf(split(state.day.name)[0]) + by;
+  if (i >= 0 && i < dates.length) pickDay(dates[i]);
+}
+$("prev-day").addEventListener("click", () => stepDay(-1));
+$("next-day").addEventListener("click", () => stepDay(1));
+
+// open under the day button (popovers sit in the top layer, so place it by hand), with the current day focused
+$("days").addEventListener("beforetoggle", (e) => {
+  if (e.newState !== "open") return;
+  const r = $("date").getBoundingClientRect(), pop = $("days");
+  pop.style.top = `${r.bottom + 6}px`;
+  pop.style.left = `${Math.max(6, Math.min(r.left, innerWidth - 270))}px`;
+});
+$("days").addEventListener("toggle", (e) => {
+  if (e.newState === "open") $("days-grid").querySelector("[tabindex='0']")?.focus();
+});
+$("days-grid").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-date]");
+  if (b) pickDay(b.dataset.date);
+});
+// arrows move a day or a week (only onto days with data), Enter or Space picks, Escape closes (the popover's own)
+$("days-grid").addEventListener("keydown", (e) => {
+  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const cells = [...$("days-grid").querySelectorAll("button")];
+  const target = cells[cells.indexOf(document.activeElement) + step];
+  if (target && !target.disabled) {
+    cells.forEach((c) => (c.tabIndex = -1));
+    target.tabIndex = 0;
+    target.focus();
+  }
+});
 
 $("region").addEventListener("change", (e) => {
   const date = split(state.day.name)[0];
   const names = state.names.filter((n) => split(n)[1] === e.target.value).sort();
   loadDataset(names.includes(`${date}-${e.target.value}`) ? `${date}-${e.target.value}` : names[names.length - 1]);
 });
-$("date").addEventListener("change", (e) => loadDataset(`${e.target.value}-${$("region").value}`));
 
 let loadToken = 0;
+
+// ---------------------------------------------------------------- a time in the link: ?t=1435 (or 14:35)
+// Local clock time, as the on-screen clock shows it. The day runs from its start (03:00) to the same time next
+// morning, so a time before the start is the next morning's. On the night the clocks go back, the repeated hour
+// takes its first pass.
+let linkTime = null;
+function parseClock(t) {
+  const m = /^(\d{1,2}):?(\d{2})$/.exec(t || "");
+  return m && +m[1] < 24 && +m[2] < 60 ? { h: +m[1], m: +m[2] } : null;
+}
+// the zone's offset from UTC at an instant, in ms
+function tzOffset(ms, tz) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "numeric", second: "numeric",
+  }).formatToParts(ms).map((x) => [x.type, x.value]));
+  return Date.UTC(+p.year, p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - ms;
+}
+// seconds after the export's start for clock time c on its day, or null outside it
+function clockToT(meta, name, c) {
+  const start = meta.start * 1000, local = new Date(start + tzOffset(start, meta.tz));
+  const startMin = local.getUTCHours() * 60 + local.getUTCMinutes();
+  const [y, mo, d] = split(name)[0].split("-").map(Number);
+  const wall = Date.UTC(y, mo - 1, d + (c.h * 60 + c.m < startMin ? 1 : 0), c.h, c.m);
+  const guess = wall - tzOffset(wall, meta.tz);
+  const utc = wall - tzOffset(guess, meta.tz);
+  const T = (utc - start) / 1000;
+  return T >= 0 && T <= meta.end - meta.start ? T : null;
+}
 
 async function loadDataset(name) {
   const token = ++loadToken;
@@ -685,10 +785,12 @@ async function loadDataset(name) {
   state.days.forEach(dropDay);
   state.days = [];
   $("status").textContent = `Loading ${name}…`;
-  const d = await loadDay(name, state.T);
+  const at = linkTime;  // only the first day loaded takes the link's time
+  linkTime = null;
+  const d = await loadDay(name, at ? (meta) => clockToT(meta, name, at) ?? state.T : state.T);
   if (token !== loadToken) return dropDay(d);
   state.days = [d];
-  state.T = Math.min(state.T, d.meta.end - d.meta.start);
+  state.T = Math.min(at ? d.T : state.T, d.meta.end - d.meta.start);
   setCurrent(d);
   applyFilters();  // the form may hold filters from the URL
   fitView(!sameRegion);
@@ -878,6 +980,11 @@ canvas.addEventListener("dblclick", () => state.meta && fitView(true));
 
 function setPlaying(p) {
   state.playing = p;
+  if (p && new URLSearchParams(location.search).has("t")) {  // the link's moment has passed
+    const params = new URLSearchParams(location.search);
+    params.delete("t");
+    writeQuery(params);
+  }
   $("play").textContent = p ? "❚❚" : "▶";
 }
 
@@ -965,6 +1072,7 @@ function toast(msg) {
 
 // H hides the controls and the altitude key; the counter, clock and credit stay
 function setHidden(on) {
+  if (on) $("days").hidePopover();  // the top layer ignores #ui's visibility
   ui.classList.toggle("hidden", on);
   $("legend").classList.toggle("hidden", on);  // a class, since the hidden attribute follows the colour mode
   if (on) toast(matchMedia("(hover: hover)").matches ? "Press H to show the controls" : "Tap to show the controls");
@@ -980,7 +1088,8 @@ function active() {
 }
 for (const ev of ["pointermove", "pointerdown", "keydown", "wheel"]) window.addEventListener(ev, active, { passive: true });
 function checkIdle(now) {
-  const busy = !state.playing || ui.matches(":hover") || document.activeElement.matches("#filters input[name]");
+  const busy = !state.playing || ui.matches(":hover") || document.activeElement.matches("#filters input[name]") ||
+    $("days").matches(":popover-open");
   if (busy) lastActive = now;
   else if (now - lastActive > IDLE_MS) ui.classList.add("idle");
 }
@@ -1009,6 +1118,7 @@ keys.addEventListener("click", (e) => e.target === keys && keys.close());
 
 window.addEventListener("keydown", (e) => {
   if ((e.target.tagName === "INPUT" && e.target.type !== "range") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest("#days")) return;  // the day grid has its own keys
   if (e.key === "?") {
     toggleKeys();
   } else if (keys.open) {
@@ -1017,6 +1127,8 @@ window.addEventListener("keydown", (e) => {
     togglePanel($("toggle-filters"), $("filters"));
   } else if (e.code === "KeyD") {
     togglePanel($("toggle-display"), $("display"));
+  } else if (e.code === "BracketLeft" || e.code === "BracketRight") {
+    stepDay(e.code === "BracketLeft" ? -1 : 1);
   } else if (e.code === "KeyH") {
     setHidden(!ui.classList.contains("hidden"));
   } else if (e.code === "Escape") {
@@ -1079,13 +1191,14 @@ function overlays() {
   const c = m.counter;
   const k = Math.round(state.T / c.step);
   const planes = c.counts[Math.min(Math.max(k, 0), c.counts.length - 1)];
-  let text = `${planes.toLocaleString()} planes`;
-  if (state.zoom > 1.05) {
+  $("planes-all").textContent = `${planes.toLocaleString()} planes`;
+  const zoomed = state.zoom > 1.05;
+  $("in-view").hidden = !zoomed;
+  if (zoomed) {
     const now = performance.now();
     if (now - viewCount.at > VIEW_COUNT_MS) viewCount = { at: now, n: planesInView() };
-    text = `${viewCount.n.toLocaleString()} / ${text}`;
+    $("planes-view").textContent = viewCount.n.toLocaleString();
   }
-  $("planes").textContent = text;
   if (!clockFmt || clockFmt.resolvedOptions().timeZone !== m.tz) {
     clockFmt = new Intl.DateTimeFormat("en-US", {
       timeZone: m.tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",
@@ -1215,8 +1328,10 @@ function frame(now) {
   if (FILTERS.some((k) => params.get(k))) togglePanel($("toggle-filters"), $("filters"), true);
   resize();
   requestAnimationFrame(frame);
-  // start mid-morning, when the sky is filling up
+  // start mid-morning, when the sky is filling up; a link with a time (?t=1435) opens paused there instead
   state.T = 5 * 3600;
+  linkTime = parseClock(params.get("t"));
+  const paused = !!linkTime;
   await loadDataset(name);
-  setPlaying(true);
+  setPlaying(!paused);
 })().catch((e) => fail(String(e.message || e)));

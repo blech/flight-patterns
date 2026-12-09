@@ -4,10 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flight Patterns</title>
-<meta name="description" content="A day of air traffic over the US or Europe, replayed in the browser from open ADS-B data, after Aaron Koblin’s Flight Patterns.">
+<meta name="description" content="A browser-based visualisation of air traffic over the US or Europe, inspired by Aaron Koblin’s Flight Patterns.">
 <meta property="og:title" content="Flight Patterns">
-<meta property="og:description" content="A day of air traffic over the US or Europe, replayed in the browser from open ADS-B data.">
+<meta property="og:description" content="A browser-based visualisation of air traffic over the US or Europe, inspired by Aaron Koblin’s Flight Patterns.">
 <meta property="og:type" content="website">
+<meta property="og:url" content="https://patterns.husk.org/">
+<link rel="canonical" href="https://patterns.husk.org/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -24,7 +26,7 @@
     <nav class="tools">
       <button type="button" id="toggle-filters" aria-expanded="false" aria-controls="filters" title="Filters (F)">Filters</button>
       <button type="button" id="toggle-display" aria-expanded="false" aria-controls="display" title="Display (D)">Display</button>
-      <a class="button" href="about.html">About</a>
+      <a class="button" href="about/">About</a>
       <button type="button" id="show-keys" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
       <button type="button" id="hide" title="Hide the controls (H)">Hide</button>
     </nav>
@@ -32,7 +34,15 @@
 
   <div class="bar playback">
     <select id="region" title="Region"></select>
-    <select id="date" title="Day (local time, from 03:00)"></select>
+    <span class="day">
+      <button type="button" id="prev-day" class="step" title="Previous day ([)" aria-label="Previous day">‹</button>
+      <button type="button" id="date" popovertarget="days" title="Day (local time, from 03:00)"></button>
+      <button type="button" id="next-day" class="step" title="Next day (])" aria-label="Next day">›</button>
+    </span>
+    <div id="days" popover aria-label="Choose a day">
+      <div id="days-caption"></div>
+      <div id="days-grid" role="grid"></div>
+    </div>
     <input id="time" type="range" min="0" max="86400" step="1" value="0" title="Time (← → step 5 min)">
     <button type="button" id="play" title="Play / pause (space)">▶</button>
     <select id="speed" title="Playback speed">
@@ -80,6 +90,7 @@
   <table>
     <tr><th><kbd>Space</kbd></th><td>Play or pause</td></tr>
     <tr><th><kbd>←</kbd> <kbd>→</kbd></th><td>Step five minutes</td></tr>
+    <tr><th><kbd>[</kbd> <kbd>]</kbd></th><td>Previous or next day</td></tr>
     <tr><th><kbd>F</kbd></th><td>Filters</td></tr>
     <tr><th><kbd>D</kbd></th><td>Display options</td></tr>
     <tr><th><kbd>H</kbd></th><td>Hide or show the controls</td></tr>
@@ -96,7 +107,7 @@
   <div id="legend-ticks"></div>
   <div id="legend-title">altitude, ft (Flightradar24 colours)</div>
 </div>
-<div id="planes" class="overlay"></div>
+<div id="planes" class="overlay"><span id="in-view" hidden><span id="planes-view" title="Planes in view"></span> / </span><span id="planes-all" title="Planes over whole region"></span></div>
 <div id="clock" class="overlay"></div>
 <div id="status" class="overlay"></div>
 <div id="toast" class="overlay"></div>

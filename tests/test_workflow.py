@@ -36,5 +36,8 @@ def test_workflow_scripts_exist_and_secrets_are_passed():
     for script in re.findall(r"scripts/[\w.]+\.py", runs):
         assert (ROOT / script).exists(), script
     assert "update_web.py --live" in runs and "deploy_web.py --prod" in runs
-    text = WORKFLOW.read_text()
-    assert "secrets.NETLIFY_AUTH_TOKEN" in text and "secrets.NETLIFY_SITE_ID" in text
+    # the token and site ID live in the repo's "production" environment, which a job sees only if it names it;
+    # the site ID isn't secret, so it's a variable there
+    assert job["environment"] == "production"
+    assert job["env"]["NETLIFY_AUTH_TOKEN"] == "${{ secrets.NETLIFY_AUTH_TOKEN }}"
+    assert job["env"]["NETLIFY_SITE_ID"] == "${{ vars.NETLIFY_SITE_ID }}"

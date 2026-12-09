@@ -1,7 +1,8 @@
 # Keep patterns.husk.org up to date. See docs/superpowers/specs/2026-12-09-scheduled-update-design.md.
 #   schedule / manual run: export every newly complete day (or the `days` given) and deploy it with the page
 #   push to main touching the page: deploy the page (published days are kept)
-# Needs repository secrets NETLIFY_AUTH_TOKEN (a Netlify personal access token) and NETLIFY_SITE_ID.
+# Needs the repo environment "production" with secret NETLIFY_AUTH_TOKEN (a Netlify personal access token)
+# and variable NETLIFY_SITE_ID.
 name: Update site
 
 on:
@@ -30,9 +31,10 @@ jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    environment: production   # holds the secret NETLIFY_AUTH_TOKEN and the variable NETLIFY_SITE_ID
     env:
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-      NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+      NETLIFY_SITE_ID: ${{ vars.NETLIFY_SITE_ID }}
     steps:
       # pinned to commits (setup-uv publishes no floating major tag such as v10)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1

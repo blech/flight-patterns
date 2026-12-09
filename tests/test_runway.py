@@ -190,3 +190,19 @@ def test_turn():
     assert turn("28", "19", DIRS) == 90
     assert turn("28", "10", DIRS) == 180
     assert turn("01", "28", DIRS) == 90
+
+
+def test_render_window_colours():
+    from runway_report import ARR, DEP, render_window
+    rows = _leg(1, 0, 298, "arr", -30, 0, 40) + _leg(2, 0, 118, "dep", 0, 30, 40) + _leg(3, 0, 28, "arr", -30, 30, 40)
+    pts = pd.DataFrame(rows)
+    kinds = {1: "arr", 2: "dep"}  # leg 3 belongs to another airport: grey
+    img = render_window(pts, kinds, LAT, LON, width=480, layers=[], labels=[], title="t", key=True)
+    assert img.shape == (270, 480, 3)
+    px = img.reshape(-1, 3).astype(int)
+
+    def near(c, tol=40):
+        return (np.abs(px - np.array(c)).sum(axis=1) < tol).sum()
+
+    assert near((255, 255, 255)) > 0.8 * len(px)  # white background
+    assert near(ARR) > 20 and near(DEP) > 20

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A reimplementation of Aaron Koblin's "Flight Patterns" visualisation, built daily from adsb.lol `globe_history` trace data, plus an analysis that finds holding patterns and renders the unusual stacks. No package or build step: standalone scripts in `scripts/`, each declaring its own dependencies inline (PEP 723 `# /// script` header) and run with `uv run`. Shared modules in `scripts/` (`flightgeo.py`, `basemap.py`, `airports.py`) have no header; scripts import them because `uv run scripts/x.py` puts `scripts/` on `sys.path`, so a script that imports one must list that module's dependencies in its own header. Rendering movies needs `ffmpeg` on PATH.
+A reimplementation of Aaron Koblin's "Flight Patterns" visualisation, built daily from adsb.lol `globe_history` trace data, plus an analysis that finds holding patterns and renders the unusual stacks. No package or build step: standalone scripts in `scripts/`, each declaring its own dependencies inline (PEP 723 `# /// script` header) and run with `uv run`. Shared modules in `scripts/` (`flightgeo.py`, `basemap.py`, `airports.py`, `style.py`, `runway_dirs.py`) have no header; scripts import them because `uv run scripts/x.py` puts `scripts/` on `sys.path`, so a script that imports one must list that module's dependencies in its own header. Rendering movies needs `ffmpeg` on PATH.
 
 ## Tests
 
@@ -56,6 +56,15 @@ renders/report/index.html
 - `report.py`: renders event stills (1600×900) and movies for the top `--movies` (960×540, 5-minute tails), a map per region of hold spans only, and `renders/report/index.html`; existing renders are reused unless `--force`.
 - **Themes (`--theme light|dark`, `style.py`).** The t100.husk.org look: theme background, grey traffic as alpha from line density (`style.density_alpha` / `style.over` compositing instead of datashader shading), aircraft that hold coloured by altitude from hold to landing (`style.alt_colours`: `fr24` re-spread for stack heights on dark, `orange_blue` on light), coastline and state lines with no land fill, runways only near the region's top airports (`--top-airports`, default 100, via `airports.airports_for_view`), IATA labels in B612 Mono (`fonts/`, OFL) placed without overlaps with a background-coloured halo (`basemap.draw_labels`), and an altitude legend. The report renders stills light and movies dark; its file names include `report.LOOK`, so bump it when the look changes. Without `--theme` the classic Koblin-style output (below) is unchanged and pinned by the goldens.
 - **Highlighting (classic look).** `--holds TABLE` on either renderer (or `holds=` in code) draws an aircraft in amber while inside one of its holds and in gold from the hold to `land_t`, other traffic dimmed (`BASE_DIM`). The still's highlight palettes (`HIGHLIGHT`) start at mid-brightness because log shading puts a once-crossed pixel at the first colour. `--aspect 16:9` (with `--bbox`) widens the frame to an exact shape (`flightgeo.extent_for`).
+
+## Runway switches
+
+`uv run scripts/runway_flow.py parquet/2026-11-*-us --region us -o analysis/runway/` then `uv run scripts/runway_report.py` (→ `renders/runway/index.html`). Design: `docs/superpowers/specs/2026-12-08-runway-flow-design.md`.
+
+- `runway_dirs.py`: runway directions per airport from OSM `aeroway=runway` features (`ref` + geometry) in `../airportcity/build/aero.geojsonseq`, read once per process, cached per airport in `analysis/runway/dirs/`. Numbers within 10° are one direction (`MERGE_DEG`): renumbered parallels such as ATL's 08/09/10 become `08+09+10`.
+- `runway_flow.py`: a movement is a leg's points within the farthest runway end + 3 km and below field elevation + 1,500 ft; descending = arrival, climbing = departure, matched to a direction within 25°. **Flow is decided by arrivals only** (departures vary within a pattern: SFO departs 28 at night). 15-minute bins labelled by a ≥ 75% direction; a run of one label for ≥ 1 h and ≥ 8 arrivals is an episode; consecutive episodes with different directions are a switch. Windows: 1 h each side of the changeover, stretched to 20 movements, at most 3 h. Not every switch is a wind reversal (Schiphol reconfigures for peaks; `turn_deg` is information only); Denver flips north/south about twice a day.
+- Leg ids depend on the Parquet folders and their order, so `runway_flow.py` writes `sources-<region>.json` and `runway_report.py` reloads exactly those folders to colour legs by `movements-<region>.parquet`.
+- Stills show runways and labels but no coastline: Natural Earth 1:50m is too coarse at 80 km. `player_view` in `switches-<region>.csv` is the browser player's `#zoom/x/y` (km in the region view's projection); the player has no time parameter yet.
 
 ## Renderer specifics
 

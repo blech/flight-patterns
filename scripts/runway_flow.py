@@ -17,12 +17,14 @@ runs from the last arrival of the first to the first arrival of the second. Each
 after (an hour, stretched until it holds 20 movements, at most 3 h) and the pattern of arrivals and departures in
 each.
 
-Writes, in -o: movements.parquet, episodes.csv and switches.csv (with `player_view`, the browser player's
-#zoom/x/y for the airport).
+Writes, in -o, per region: movements-<region>.parquet, episodes-<region>.csv, switches-<region>.csv (with
+`player_view`, the browser player's #zoom/x/y for the airport) and sources-<region>.json (the folders read, in
+order: leg ids depend on it, and runway_report.py checks it).
 """
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 from datetime import datetime, timezone
@@ -248,6 +250,8 @@ def main(argv=None) -> None:
     pd.concat(all_movs, ignore_index=True).to_parquet(a.out / f"movements-{a.region}.parquet")
     pd.DataFrame(all_eps).to_csv(a.out / f"episodes-{a.region}.csv", index=False)
     pd.DataFrame(rows).to_csv(a.out / f"switches-{a.region}.csv", index=False)
+    # leg ids depend on the folders and their order: the report checks it reads the same ones
+    (a.out / f"sources-{a.region}.json").write_text(json.dumps([str(p.resolve()) for p in paths]))
     print(f"{len(rows)} switches -> {a.out}", file=sys.stderr)
 
 

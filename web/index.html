@@ -15,12 +15,12 @@
 <canvas id="map"></canvas>
 <canvas id="labels"></canvas>
 
-<header id="ui">
+<header id="huskorg">
+  <h1>patterns.husk.org / flight</h1>
+</header>
+
+<div id="ui">
   <div class="bar top">
-    <div class="title">
-      <h1>Flight Patterns</h1>
-      <div id="subtitle"></div>
-    </div>
     <nav class="tools">
       <button type="button" id="toggle-filters" aria-expanded="false" aria-controls="filters" title="Filters (F)">Filters</button>
       <button type="button" id="toggle-display" aria-expanded="false" aria-controls="display" title="Display (D)">Display</button>
@@ -31,10 +31,10 @@
   </div>
 
   <div class="bar playback">
-    <button type="button" id="play" title="Play / pause (space)">▶</button>
     <select id="region" title="Region"></select>
     <select id="date" title="Day (local time, from 03:00)"></select>
     <input id="time" type="range" min="0" max="86400" step="1" value="0" title="Time (← → step 5 min)">
+    <button type="button" id="play" title="Play / pause (space)">▶</button>
     <select id="speed" title="Playback speed">
       <option value="300">5 min/s</option>
       <option value="900">15 min/s</option>
@@ -73,7 +73,7 @@
   <datalist id="airports"></datalist>
   <datalist id="airlines"></datalist>
   <datalist id="types"></datalist>
-</header>
+</div>
 
 <dialog id="keys" aria-labelledby="keys-title">
   <h2 id="keys-title">Shortcuts</h2>

@@ -657,15 +657,16 @@ function fillMenus() {
   $("region").innerHTML = regions.map((r) => `<option value="${r}">${SHORT[r] || regionLabel(r)}</option>`).join("");
 }
 
-// the date menu for name's region, the subtitle and the page title
+// the date menu for name's region (and subtitle, if present)
 function showDay(name) {
   const [date, region] = split(name);
   if ($("region").value !== region) $("region").value = region;
   const dates = state.names.filter((n) => split(n)[1] === region).map((n) => split(n)[0]).sort();
   $("date").innerHTML = dates.map((d) => `<option value="${d}">${dateLabel(d, "short")}</option>`).join("");
   $("date").value = date;
-  $("subtitle").textContent = `${regionLabel(region)} · ${dateLabel(date)}`;
-  document.title = `Flight Patterns · ${regionLabel(region)} · ${dateLabel(date, "short")}`;
+  const sub = $("subtitle");
+  if (sub) sub.textContent = `${regionLabel(region)} ¬∑ ${dateLabel(date)}`;
+  document.title = `patterns.husk.org/flights - ${regionLabel(region)}, ${dateLabel(date, "short")}`;
 }
 
 $("region").addEventListener("change", (e) => {

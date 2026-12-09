@@ -1,5 +1,6 @@
 :root {
   --bg: rgba(10, 10, 12, 0.72);
+  --overlay: rgba(30, 30, 36, .9);
   --line: #2c2c30;
   --text: #c8c8c8;
   --muted: #7a7a82;
@@ -30,13 +31,33 @@ html, body {
   src: url("fonts/B612Mono-Regular.ttf") format("truetype");
 }
 
+#huskorg {
+  position: fixed;
+  top: 0;
+  left: 18px;
+  right: 0px;
+  margin: 0;
+  padding-top: 0.18em;
+  font-size:12px;
+  pointer-events: none;   /* drags and wheel zooms still reach the map underneath */
+}
+#huskorg a { pointer-events: auto; }   /* if you add a link */
+header h1 {
+  color: var(--text);
+  font-size: 36px;
+  letter-spacing: -0.05em;
+  line-height: 48px;
+  margin: 0;
+  padding: 0;
+  padding-bottom: 9px;
+}
+
 /* ------------------------------------------------------------ controls */
 
 #ui {
   position: fixed;
-  top: 10px;
-  left: 10px;
-  right: 10px;
+  top: 55px;
+  right: 18px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -52,10 +73,14 @@ html, body {
   gap: 8px;
   flex-wrap: wrap;
   pointer-events: auto;
-  background: var(--bg);
+  background: var(--overlay);
+/*
   border: 1px solid var(--line);
+ */
   padding: 5px 8px;
+/*
   border-radius: 6px;
+ */
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
@@ -200,8 +225,7 @@ kbd {
 /* ------------------------------------------------------------ about page */
 
 html.about, html.about body { overflow: auto; height: auto; }
-.about main { max-width: 680px; margin: 0 auto; padding: 28px 20px 60px; font-size: 15px; line-height: 1.55; }
-.about h1 { font-size: 26px; font-weight: 600; color: #eee; margin: 0.4em 0 0.3em; }
+.about main { max-width: 680px; margin: 0 0; padding: 40px 18px 60px; font-size: 15px; line-height: 1.55; }
 .about h2 { font-size: 17px; font-weight: 600; color: #eee; margin: 1.8em 0 0.4em; }
 .about .lede { font-size: 16px; color: #ddd; }
 .about a { color: var(--accent); }

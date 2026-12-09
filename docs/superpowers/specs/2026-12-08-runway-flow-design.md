@@ -50,10 +50,18 @@ switches.
   `switches-<region>.csv` (region, airport, name, from/to
   arrival direction, `turn_deg` between them, changeover start/end UTC and local, `gap_s` (longest stretch
   with no movement inside the changeover: night quiet or missing data), window bounds, patterns, counts, lat/lon, `player_view` as
-  `#zoom/x/y` and `player_day`).
+  `#zoom/x/y` and `player_url`).
 - **Player view**: x, y = the airport in the region view's projection (`flightgeo.VIEWS`, as `export_web.py`), in km;
-  zoom = region extent width ÷ 80 km (exact for a window of the region's shape). `player_day` = the UTC date of the
-  changeover start. Opening at a time needs a `?t=` parameter in the player: out of scope here.
+  zoom = region extent width ÷ 80 km (exact for a window of the region's shape). `player_url` (added after the
+  first build, once the player took `?t=`) = `https://patterns.husk.org/?data=<day>-<region>&t=HHMM#zoom/x/y`, 15 min
+  before the changeover so trails have built up. `t` is clock time in the export's zone (the region view's:
+  New York / London, not the airport's) and `data` the export whose 03:00–03:00 day holds it, so a switch at 01:30
+  Eastern links to the previous day's export.
+- **Page** (added after the first build): `renders/runway/index.html` lists the airports, then an airport's switches,
+  then one switch (changeover line, before/after stills, player link), the choice in the hash
+  (`#SFO/2026-11-12T23:09`, airport local time; ←/→ step through an airport's switches). The report reads the
+  player's `data/index.json` and greys out links to exports it doesn't list (the analysis's first UTC day starts
+  the evening before the first published export).
 - **Renders** (`scripts/runway_report.py`): per switch, two 1200×675 light stills (16:9, 80 km wide, centred on the
   airport): traffic below 10,000 ft above the field in grey, arrivals in orange (`#e36d2a`), departures in blue
   (`#2c4fb5`), coast, runways and IATA labels, window times and length printed on each. One page

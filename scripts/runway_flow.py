@@ -18,7 +18,8 @@ after (an hour, stretched until it holds 20 movements, at most 3 h) and the patt
 each.
 
 Writes, in -o, per region: movements-<region>.parquet, episodes-<region>.csv, switches-<region>.csv (with
-`player_view`, the browser player's #zoom/x/y for the airport) and sources-<region>.json (the folders read, in
+`player_view`, the browser player's #zoom/x/y for the airport, and `player_url`, a patterns.husk.org link 15 min
+before the changeover) and sources-<region>.json (the folders read, in
 order: leg ids depend on it, and runway_report.py checks it).
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ import argparse
 import json
 import math
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -163,6 +164,21 @@ def player_view(lat: float, lon: float, region: str, box_km: float = 80.0) -> st
     return f"#{zoom:.2f}/{x / 1000:.2f}/{y / 1000:.2f}"
 
 
+SITE = "https://patterns.husk.org/"
+DAY_START = (3, 0)  # export_web.py's --day-start: each export runs 03:00 to 03:00 on the region view's clock
+
+
+LEAD_S = 900.0  # links start this long before the changeover, so trails have built up
+
+
+def player_link(t: float, lat: float, lon: float, region: str, lead_s: float = LEAD_S, site: str = SITE) -> str:
+    """A link to the browser player at lead_s before t, framed on the airport. The player's ?t= is clock time in
+    the export's zone (the region view's, not the airport's) and ?data= the export whose 03:00-03:00 day holds it."""
+    local = datetime.fromtimestamp(t - lead_s, timezone.utc).astimezone(ZoneInfo(VIEWS[region]["tz"]))
+    day = (local - timedelta(hours=DAY_START[0], minutes=DAY_START[1])).date()
+    return f"{site}?data={day}-{region}&t={local:%H%M}{player_view(lat, lon, region)}"
+
+
 def load(paths: list[Path], boxes: list[tuple], max_alt: float, categories) -> pd.DataFrame:
     """Points inside any of the boxes (w, s, e, n) below max_alt, from every folder; leg ids kept apart per folder."""
     filt = None
@@ -245,7 +261,7 @@ def main(argv=None) -> None:
                              after=pattern(movs, x["after_t0"], x["after_t1"]),
                              lat=m.lat, lon=m.lon, radius_km=radius,
                              player_view=player_view(m.lat, m.lon, a.region),
-                             player_day=_iso(x["change_t0"])[:10]))
+                             player_url=player_link(x["change_t0"], m.lat, m.lon, a.region)))
     a.out.mkdir(parents=True, exist_ok=True)
     pd.concat(all_movs, ignore_index=True).to_parquet(a.out / f"movements-{a.region}.parquet")
     pd.DataFrame(all_eps).to_csv(a.out / f"episodes-{a.region}.csv", index=False)

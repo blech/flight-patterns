@@ -206,3 +206,56 @@ def test_render_window_colours():
 
     assert near((255, 255, 255)) > 0.8 * len(px)  # white background
     assert near(ARR) > 20 and near(DEP) > 20
+
+
+def _utc(s):
+    from datetime import datetime, timezone
+    return datetime.fromisoformat(s).replace(tzinfo=timezone.utc).timestamp()
+
+
+def test_player_link_uses_region_clock():
+    # SFO 06:10 PST is 09:10 Eastern, the us export's clock; the link starts 15 min before
+    from runway_flow import player_link, player_view
+    url = player_link(_utc("2026-11-13T14:10"), LAT, LON, "us")
+    assert url == "https://patterns.husk.org/?data=2026-11-13-us&t=0855" + player_view(LAT, LON, "us")
+
+
+def test_player_link_before_day_start_is_previous_day():
+    # 01:15 Eastern is before the 03:00 day start: it belongs to the 13th's export
+    from runway_flow import player_link
+    url = player_link(_utc("2026-11-14T06:30"), LAT, LON, "us")
+    assert "?data=2026-11-13-us&t=0115#" in url
+
+
+def test_player_link_europe():
+    from runway_flow import player_link
+    url = player_link(_utc("2026-11-13T02:00"), 51.47, -0.45, "europe", site="https://x.test/")
+    assert url.startswith("https://x.test/?data=2026-11-12-europe&t=0145#")
+
+
+def test_published_days(tmp_path):
+    from runway_report import published_days
+    f = tmp_path / "index.json"
+    f.write_text(json.dumps({"datasets": ["2026-11-12-us", "2026-11-12-europe"]}))
+    assert published_days(f.as_uri()) == {"2026-11-12-us", "2026-11-12-europe"}
+    assert published_days((tmp_path / "missing.json").as_uri()) is None
+
+
+def test_event_entry():
+    from types import SimpleNamespace
+    from runway_report import event
+    sw = SimpleNamespace(airport="SFO", from_dir="28", to_dir="19", tz="America/Los_Angeles",
+                         change_t0=_utc("2026-11-13T14:10"), change_t1=_utc("2026-11-13T14:40"), gap_s=600,
+                         turn_deg=90, before="arr 28 12", after="arr 19 9",
+                         before_t0=_utc("2026-11-13T13:10"), before_t1=_utc("2026-11-13T14:10"),
+                         after_t0=_utc("2026-11-13T14:40"), after_t1=_utc("2026-11-13T15:40"),
+                         lat=LAT, lon=LON, region="us")
+    e = event(sw, "b.png", "a.png", {"2026-11-13-us"})
+    assert e["id"] == "2026-11-13T06:10"
+    assert (e["from"], e["to"]) == ("28", "19")
+    assert e["stills"] == ["stills/b.png", "stills/a.png"]
+    assert "?data=2026-11-13-us&t=0855#" in e["url"] and e["published"] is True
+    assert "30 min" in e["changeover"]
+    assert e["player_at"] == "08:55 EST (05:55 PST)"  # the player's clock, and the airport's
+    assert event(sw, "b.png", "a.png", {"2026-11-14-us"})["published"] is False
+    assert event(sw, "b.png", "a.png", None)["published"] is None  # unknown: not greyed

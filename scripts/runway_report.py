@@ -12,16 +12,18 @@ Each still is 80 km wide at 16:9, centred on the airport, light theme: traffic b
 grey, the airport's arrivals in orange and departures in blue, runways and IATA codes (no coastline: the 1:50m one
 is too coarse at this scale), the window's local
 times and the pattern in it. Stills are reused unless --force (their names include the window and LOOK).
-Writes renders/runway/index.html.
+Writes renders/runway/index.html: the airports, then an airport's switches, then one switch with its stills and a
+link into the browser player (--site) 15 minutes before the changeover. Links to days the player's
+data/index.json doesn't list are greyed out (--no-check skips reading it).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
-import html
 import json
 import math
 import sys
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -34,9 +36,9 @@ from pyproj import Transformer
 
 import airports as ap
 from basemap import draw as draw_basemap, draw_labels
-from flightgeo import bbox_view, extent_for
+from flightgeo import VIEWS, bbox_view, extent_for
 from render_still import with_breaks
-from runway_flow import load
+from runway_flow import LEAD_S, SITE, load, player_link
 from style import FONT, THEMES, density_alpha, over
 
 ARR, DEP = (0xE3, 0x6D, 0x2A), (0x2C, 0x4F, 0xB5)  # t100 orange; deep blue
@@ -129,30 +131,119 @@ def still_name(sw, which: str) -> str:
     return f"{sw.airport}-{_local(sw.change_t0, ZoneInfo('UTC'), '%Y%m%d-%H%M')}-{which}-{h}.png"
 
 
+def published_days(url: str) -> set[str] | None:
+    """The exports the browser player has (its data/index.json), or None if it can't be read."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "flightpatterns-report"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return set(json.loads(r.read())["datasets"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def event(sw, before: str, after: str, published: set[str] | None) -> dict:
+    """One switch as the page shows it. published: the player's exports (None: unknown, so not greyed out)."""
+    tz = ZoneInfo(sw.tz)
+    url = player_link(sw.change_t0, sw.lat, sw.lon, sw.region)
+    data = url.split("?data=")[1].split("&")[0]
+    gap = f" · quiet {sw.gap_s / 60:.0f} min" if sw.gap_s > 1800 else ""
+    # the player's clock is the region's; give the airport's too when it differs
+    at, here = (_local(sw.change_t0 - LEAD_S, z, "%H:%M %Z") for z in (ZoneInfo(VIEWS[sw.region]["tz"]), tz))
+    if here != at:
+        at += f" ({here})"
+    return dict(id=_local(sw.change_t0, tz, "%Y-%m-%dT%H:%M"), when=_local(sw.change_t0, tz, "%a %d %b %H:%M %Z"),
+                **{"from": sw.from_dir}, to=sw.to_dir, span=_span(sw.change_t0, sw.change_t1, tz),
+                changeover=f"changeover {(sw.change_t1 - sw.change_t0) / 60:.0f} min{gap} · turn {sw.turn_deg}°",
+                before=sw.before, after=sw.after,
+                windows=[_span(sw.before_t0, sw.before_t1, tz), _span(sw.after_t0, sw.after_t1, tz)],
+                stills=[f"stills/{before}", f"stills/{after}"], url=url,
+                player_at=at, data=data,
+                published=None if published is None else data in published)
+
+
 CSS = """
-:root { --bg:#fff; --fg:#09090b; --muted:#71717a; --line:#e4e4e7; --accent:#e36d2a; }
-@media (prefers-color-scheme: dark) { :root { --bg:#09090b; --fg:#fafafa; --muted:#a1a1aa; --line:#27272a; } }
+:root { --bg:#fff; --fg:#09090b; --muted:#71717a; --line:#e4e4e7; --accent:#e36d2a; --hover:#f4f4f5; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#09090b; --fg:#fafafa; --muted:#a1a1aa; --line:#27272a; --hover:#18181b; } }
 @font-face { font-family: "B612 Mono"; src: url("B612Mono-Regular.ttf"); }
 body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; margin:2rem auto; max-width:1500px;
        padding:0 1rem; }
-h1, h2, h3 { font-weight:600; } h2 { border-top:1px solid var(--line); padding-top:1rem; margin-top:2.5rem; }
-code, .mono { font-family:"B612 Mono", ui-monospace, monospace; font-size:13px; }
-.pair { display:grid; grid-template-columns:1fr 1fr; gap:.5rem; } .pair img { width:100%; display:block; }
-.meta { color:var(--muted); } nav a { margin-right:.75rem; }
+h1, h2 { font-weight:600; } h2 { margin-top:2rem; }
+a { color:inherit; } .mono, code { font-family:"B612 Mono", ui-monospace, monospace; font-size:13px; }
+.meta { color:var(--muted); } h1 .mono { font-size:inherit; }
+.crumbs { margin-bottom:1rem; } .crumbs a { text-decoration:none; color:var(--muted); } .crumbs a:hover { color:var(--fg); }
+ul.list { list-style:none; padding:0; margin:0; border-top:1px solid var(--line); max-width:46rem; }
+ul.list a { display:flex; gap:1rem; padding:.45rem .5rem; border-bottom:1px solid var(--line); text-decoration:none; }
+ul.list a:hover { background:var(--hover); } ul.list .grow { flex:1; } ul.list .meta { white-space:nowrap; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:.5rem; margin:1rem 0; }
+.pair figure { margin:0; } .pair img { width:100%; display:block; } .pair figcaption { color:var(--muted); font-size:13px; }
+@media (max-width:900px) { .pair { grid-template-columns:1fr; } }
+.player { display:inline-block; padding:.4rem .8rem; border:1px solid var(--accent); border-radius:4px;
+          text-decoration:none; } .player:hover { background:var(--accent); color:#fff; }
+.player.off { border-color:var(--line); color:var(--muted); pointer-events:none; }
+.step { float:right; } .step a { text-decoration:none; margin-left:1rem; }
 """
 
+# The page: airports, then an airport's switches, then one switch. The choice lives in the hash (#SFO,
+# #SFO/2026-11-13T06:10, airport local time) so a switch can be linked to and Back works.
+SCRIPT = r"""
+const DATA = JSON.parse(document.getElementById("data").textContent);
+const main = document.querySelector("main");
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const airports = DATA.regions.flatMap((r) => r.airports);
+const find = (code) => airports.find((a) => a.code === code);
+const crumbs = (...parts) => `<nav class="crumbs">${[`<a href="#">Runway switches</a>`, ...parts].join(" › ")}</nav>`;
 
-def switch_html(sw, before: str, after: str) -> str:
-    tz = ZoneInfo(sw.tz)
-    gap = f" · quiet {sw.gap_s / 60:.0f} min" if sw.gap_s > 1800 else ""
-    return f"""<section id="{html.escape(sw.airport)}-{int(sw.change_t0)}">
-<h3><span class="mono">{html.escape(sw.airport)} {html.escape(sw.from_dir)} → {html.escape(sw.to_dir)}</span>
- · {html.escape(_span(sw.change_t0, sw.change_t1, tz))}</h3>
-<p class="meta">changeover {(sw.change_t1 - sw.change_t0) / 60:.0f} min{gap} · turn {sw.turn_deg}° ·
- before <span class="mono">{html.escape(sw.before)}</span> · after <span class="mono">{html.escape(sw.after)}</span>
- · player <code>{html.escape(sw.player_day)} {html.escape(sw.player_view)}</code></p>
-<div class="pair"><img src="stills/{html.escape(before)}" alt="before" loading="lazy">
-<img src="stills/{html.escape(after)}" alt="after" loading="lazy"></div></section>"""
+function home() {
+  return DATA.regions.map((r) => `<h2>${esc(r.label)}</h2><ul class="list">` + r.airports.map((a) =>
+    `<li><a href="#${esc(a.code)}"><span class="mono">${esc(a.code)}</span><span class="grow">${esc(a.name)}</span>
+     <span class="meta">${a.events.length} switch${a.events.length === 1 ? "" : "es"}</span></a></li>`).join("") +
+    `</ul>`).join("");
+}
+
+function airport(a) {
+  return crumbs(`<span class="mono">${esc(a.code)}</span>`) + `<h1>${esc(a.code)} · ${esc(a.name)}</h1>` +
+    `<ul class="list">` + a.events.map((e) =>
+      `<li><a href="#${esc(a.code)}/${esc(e.id)}"><span class="mono">${esc(e.when)}</span>
+       <span class="mono grow">${esc(e.from)} → ${esc(e.to)}</span><span class="meta">${esc(e.changeover)}</span></a></li>`
+    ).join("") + `</ul>`;
+}
+
+function detail(a, i) {
+  const e = a.events[i], prev = a.events[i - 1], next = a.events[i + 1];
+  const step = (x, label) => x ? `<a href="#${esc(a.code)}/${esc(x.id)}">${label}</a>` : "";
+  const player = e.published === false
+    ? `<span class="player off">${esc(e.data)} isn't in the player</span>`
+    : `<a class="player" href="${esc(e.url)}">Open in the player at ${esc(e.player_at)} ↗</a>`;
+  return crumbs(`<a href="#${esc(a.code)}" class="mono">${esc(a.code)}</a>`, `<span class="mono">${esc(e.when)}</span>`) +
+    `<span class="step">${step(prev, "← earlier")}${step(next, "later →")}</span>` +
+    `<h1><span class="mono">${esc(a.code)} ${esc(e.from)} → ${esc(e.to)}</span> · ${esc(e.span)}</h1>` +
+    `<p class="meta">${esc(e.changeover)} · before <span class="mono">${esc(e.before)}</span>
+     · after <span class="mono">${esc(e.after)}</span></p>` +
+    `<div class="pair">` + ["before", "after"].map((w, k) =>
+      `<figure><img src="${esc(e.stills[k])}" alt="${w}"><figcaption>${w}: ${esc(e.windows[k])}</figcaption></figure>`
+    ).join("") + `</div>` + `<p>${player} <span class="meta mono">${esc(e.url)}</span></p>`;
+}
+
+function route() {
+  const [code, id] = decodeURIComponent(location.hash.slice(1)).split("/");
+  const a = code && find(code);
+  const i = a && id ? a.events.findIndex((e) => e.id === id) : -1;
+  main.innerHTML = i >= 0 ? detail(a, i) : a ? airport(a) : home();
+  document.querySelector("header").hidden = !!a;
+  document.title = ["Runway switches", a && a.code, i >= 0 && a.events[i].when].filter(Boolean).reverse().join(" · ");
+  window.scrollTo(0, 0);
+}
+
+// on a switch, ← and → step through the airport's switches
+document.addEventListener("keydown", (ev) => {
+  const link = document.querySelector(`.step a:${ev.key === "ArrowLeft" ? "first" : "last"}-child`);
+  if ((ev.key === "ArrowLeft" || ev.key === "ArrowRight") && link &&
+      link.textContent.includes(ev.key === "ArrowLeft" ? "earlier" : "later")) location.hash = link.hash;
+});
+addEventListener("hashchange", route);
+route();
+"""
 
 
 def main(argv=None) -> None:
@@ -163,6 +254,8 @@ def main(argv=None) -> None:
     a_.add_argument("-o", "--out", type=Path, default=Path("renders/runway"))
     a_.add_argument("--width", type=int, default=WIDTH)
     a_.add_argument("--force", action="store_true", help="re-render existing stills")
+    a_.add_argument("--site", default=SITE, help=f"the browser player's links (default {SITE})")
+    a_.add_argument("--no-check", action="store_true", help="don't read the player's data/index.json")
     a = a_.parse_args(argv)
     regions = a.region or [r for r in sorted(ap.REGION_BBOX) if (a.analysis / f"switches-{r}.csv").exists()]
     want = {c.strip().upper() for c in a.airports.split(",")} if a.airports else None
@@ -170,7 +263,10 @@ def main(argv=None) -> None:
     stills.mkdir(parents=True, exist_ok=True)
     (a.out / FONT.name).write_bytes(FONT.read_bytes())
     elev = ap._elevations(ap.T100_DB)
-    body = []
+    published = None if a.no_check else published_days(a.site + "data/index.json")
+    if published is None and not a.no_check:
+        print(f"warning: couldn't read {a.site}data/index.json; links aren't checked", file=sys.stderr)
+    data = []
     for region in regions:
         sws = pd.read_csv(a.analysis / f"switches-{region}.csv")
         if want:
@@ -184,11 +280,12 @@ def main(argv=None) -> None:
             sys.exit(f"{len(missing)} Parquet folders runway_flow.py read are gone (e.g. {missing[0]}); re-run it")
         majors = ap.major_airports(region)
         top = [(m.code, m.lat, m.lon) for m in majors]
-        body.append(f"<h2>{'US' if region == 'us' else 'Europe'}</h2>")
+        entry = dict(region=region, label="US" if region == "us" else "Europe", airports=[])
+        data.append(entry)
         for code, group in sws.groupby("airport", sort=False):
             g0 = group.iloc[0]
-            body.append(f'<h2 id="{html.escape(code)}">{html.escape(code)} · {html.escape(g0["name"])} '
-                        f'<span class="meta">{len(group)} switches</span></h2>')
+            events = []
+            entry["airports"].append(dict(code=code, name=g0["name"], events=events))
             todo = [sw for sw in group.itertuples()
                     if a.force or not all((stills / still_name(sw, w)).exists() for w in ("before", "after"))]
             pts = None
@@ -215,16 +312,19 @@ def main(argv=None) -> None:
                     title = f"{code} {which} · {sw.from_dir if which == 'before' else sw.to_dir} · {_span(t0, t1, tz)}"
                     img = render_window(win, kinds, sw.lat, sw.lon, a.width, layers, top, top, title, pat)
                     Image.fromarray(img).save(out)
-                body.append(switch_html(sw, names["before"], names["after"]))
-    nav = " ".join(f'<a href="#{c}">{c}</a>' for r in regions
-                   for c in pd.read_csv(a.analysis / f"switches-{r}.csv")["airport"].unique() if not want or c in want)
+                events.append(event(sw, names["before"], names["after"], published))
+    gone = sorted({e["data"] for r in data for x in r["airports"] for e in x["events"] if e["published"] is False})
+    if gone:
+        print(f"warning: not in the player, so their links are greyed out: {', '.join(gone)}", file=sys.stderr)
+    blob = json.dumps(dict(regions=data), ensure_ascii=False).replace("</", "<\\/")
     page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Runway switches</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><style>{CSS}</style>
-<h1>Runway switches</h1>
-<p class="meta">When the busiest airports change the direction they land in: the window before each changeover
-and the window after (an hour, longer at night until it holds 20 movements). Arrivals orange, departures blue,
-other traffic below 10,000 ft grey.</p><nav>{nav}</nav>
-{''.join(body)}</html>"""
+<header><h1>Runway switches</h1><p class="meta">When the busiest airports change the direction they land in: the window before each
+changeover and the window after (an hour, longer at night until it holds 20 movements). Arrivals orange, departures
+blue, other traffic below 10,000 ft grey.</p></header>
+<main></main>
+<script type="application/json" id="data">{blob}</script>
+<script>{SCRIPT}</script></html>"""
     (a.out / "index.html").write_text(page)
     print(f"-> {a.out / 'index.html'}", file=sys.stderr)
 

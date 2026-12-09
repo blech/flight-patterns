@@ -30,6 +30,7 @@ In browser animation. With route highlights? Showing holding pattern locations? 
 * [ ] Time anchor in querystring
 * [x] Date picker scalability
 * [ ] Auto pause after some time (10m?) to avoid pulling data
+* [ ] True slippy map with projection (would allow the grid to flatten?)
 * [ ] Globe??
 * [x] Visibility of time scroller - looks black at the moment
 * [x] Keyboard shortcuts popup in main page

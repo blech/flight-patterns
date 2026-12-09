@@ -1,0 +1,40 @@
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "update.yml"
+
+
+def _load():
+    import yaml
+    wf = yaml.safe_load(WORKFLOW.read_text())
+    return wf, wf.get("on", wf.get(True))  # YAML 1.1 reads a bare `on:` key as True
+
+
+def test_workflow_triggers():
+    wf, on = _load()
+    assert on["push"]["branches"] == ["main"]
+    assert "web/**" in on["push"]["paths"] and "scripts/deploy_web.py" in on["push"]["paths"]
+    assert sorted(c["cron"] for c in on["schedule"]) == ["0 11 * * *", "0 5 * * *"]
+    assert set(on["workflow_dispatch"]["inputs"]) == {"days", "regions"}
+    assert wf["concurrency"]["group"] == "update-web" and wf["concurrency"]["cancel-in-progress"] is False
+
+
+def test_workflow_actions_are_pinned_to_commits():
+    # setup-uv publishes no floating major tags (no "v10"), so a tag like @v10 fails at "Set up job"
+    wf, _ = _load()
+    (job,) = wf["jobs"].values()
+    uses = [s["uses"] for s in job["steps"] if "uses" in s]
+    assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses), uses
+
+
+def test_workflow_scripts_exist_and_secrets_are_passed():
+    wf, _ = _load()
+    (job,) = wf["jobs"].values()
+    assert job["timeout-minutes"] == 300
+    runs = " ".join(s.get("run", "") for s in job["steps"])
+    for script in re.findall(r"scripts/[\w.]+\.py", runs):
+        assert (ROOT / script).exists(), script
+    assert "update_web.py --live" in runs and "deploy_web.py --prod" in runs
+    text = WORKFLOW.read_text()
+    assert "secrets.NETLIFY_AUTH_TOKEN" in text and "secrets.NETLIFY_SITE_ID" in text

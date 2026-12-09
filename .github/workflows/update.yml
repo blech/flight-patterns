@@ -1,0 +1,54 @@
+# Keep patterns.husk.org up to date. See docs/superpowers/specs/2026-12-09-scheduled-update-design.md.
+#   schedule / manual run: export every newly complete day (or the `days` given) and deploy it with the page
+#   push to main touching the page: deploy the page (published days are kept)
+# Needs repository secrets NETLIFY_AUTH_TOKEN (a Netlify personal access token) and NETLIFY_SITE_ID.
+name: Update site
+
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "scripts/deploy_web.py", "scripts/livesite.py"]
+  schedule:
+    - cron: "0 5 * * *"    # adsb.lol releases a UTC day about three hours after it ends
+    - cron: "0 11 * * *"   # again, for a late release; a run with nothing new does nothing
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Back-fill these local days, A..B (e.g. 2026-11-01..2026-11-07); empty for the usual run"
+        required: false
+        default: ""
+      regions:
+        description: "Regions, space-separated (e.g. us); empty for all"
+        required: false
+        default: ""
+
+concurrency:
+  group: update-web
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+      NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+    steps:
+      # pinned to commits (setup-uv publishes no floating major tag such as v10)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+
+      - name: Deploy the page
+        if: github.event_name == 'push'
+        run: uv run scripts/deploy_web.py --prod
+
+      - name: Export new days and deploy
+        if: github.event_name != 'push'
+        env:
+          DAYS: ${{ inputs.days }}
+          REGIONS: ${{ inputs.regions }}
+        run: |
+          args=()
+          if [ -n "$DAYS" ]; then args+=(--days "$DAYS"); fi
+          for r in $REGIONS; do args+=(--region "$r"); done
+          uv run scripts/update_web.py --live --deploy prod "${args[@]}"

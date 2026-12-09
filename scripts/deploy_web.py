@@ -1,0 +1,243 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""Deploy the browser player to Netlify as a partial update: send the page from this checkout, keep every
+published day, add or replace the days in web/data.
+
+Usage:
+    uv run scripts/deploy_web.py                  # draft deploy (preview URL)
+    uv run scripts/deploy_web.py --prod           # the live site
+    uv run scripts/deploy_web.py --dry-run        # say what would change, deploy nothing
+    uv run scripts/deploy_web.py --prod --remove 2026-11-12-us     # take a day down (repeatable)
+
+How: Netlify deploys are whole-site snapshots described by a map of path -> SHA-1, and Netlify asks only for the
+files it doesn't already hold. This script builds that map from
+  - the page: every file in web/ outside data/ (symlinks followed; serve.py, .DS_Store, __pycache__ left out).
+    Page files never come from the live list, which doesn't match what was uploaded (about.html is listed as
+    /about/index.html, _headers and _redirects are missing);
+  - data: the live deploy's /data/ files, overlaid by any local web/data files (local wins), minus --remove;
+  - data/index.json: rebuilt from every export (folder with a meta.json) in the result.
+It stops if a day the live index lists would vanish without --remove, so a short or failed listing can't
+unpublish anything. A laptop with no data at all can deploy a page change safely.
+
+Needs NETLIFY_AUTH_TOKEN (a personal access token) and NETLIFY_SITE_ID (else .netlify/state.json).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import livesite
+
+ROOT = Path(__file__).resolve().parent.parent
+API = "https://api.netlify.com/api/v1"
+SKIP = {"serve.py", ".DS_Store", "__pycache__"}
+INDEX = "/data/index.json"
+DAY_RX = re.compile(r"^/data/([^/]+)/")
+
+
+def local_files(web: Path) -> dict[str, Path]:
+    """Deployable files under web/, keyed by site path ("/app.js"); the index is rebuilt, so it's left out."""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(web, followlinks=True):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP)
+        for name in filenames:
+            if name in SKIP:
+                continue
+            p = Path(dirpath) / name
+            key = "/" + p.relative_to(web).as_posix()
+            if key != INDEX:
+                out[key] = p
+    return out
+
+
+def sha1(data: bytes | Path) -> str:
+    return hashlib.sha1(data.read_bytes() if isinstance(data, Path) else data).hexdigest()
+
+
+def _day(path: str) -> str | None:
+    m = DAY_RX.match(path)
+    return m.group(1) if m else None
+
+
+def merge(local: dict[str, str], live: dict[str, str], remove: set[str]) -> dict[str, str]:
+    """path -> sha1 of the new deploy, without the index: local page files, live data overlaid by local data,
+    minus the removed days."""
+    out = {p: s for p, s in live.items() if p.startswith("/data/")}
+    out.update(local)
+    return {p: s for p, s in out.items() if p != INDEX and _day(p) not in remove}
+
+
+def index_names(files: dict[str, str]) -> list[str]:
+    """Exports in a file map: the data/<name>/ folders that have a meta.json."""
+    return sorted(m.group(1) for p in files if (m := re.match(r"^/data/([^/]+)/meta\.json$", p)))
+
+
+def check_kept(live_names: list[str], names: list[str], remove: set[str]) -> None:
+    lost = sorted(set(live_names) - set(names) - remove)
+    if lost:
+        raise SystemExit(f"stopping: these published days would vanish (use --remove to mean it): {', '.join(lost)}")
+
+
+CHUNKS = range(23, 26)  # hourly chunks in a local day: 23 or 25 when the clocks change
+
+
+def check_complete(files: dict[str, str], names: list[str]) -> None:
+    """Every export has a full set of chunks, so a short live listing can't publish a day with files missing."""
+    counts = dict.fromkeys(names, 0)
+    for p in files:
+        if (m := re.match(r"^/data/([^/]+)/chunk-\d+\.bin\.gz$", p)) and m.group(1) in counts:
+            counts[m.group(1)] += 1
+    short = [f"{n} ({c} chunks)" for n, c in sorted(counts.items()) if c not in CHUNKS]
+    if short:
+        raise SystemExit(f"stopping: these exports are incomplete: {', '.join(short)}")
+
+
+def build(web: Path, live: dict[str, str], live_names: list[str], remove: set[str]):
+    """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index."""
+    paths = local_files(web) if web.exists() else {}
+    # a local export folder counts only once export_web.py has written its meta.json (last)
+    paths = {p: f for p, f in paths.items() if _day(p) is None or f"/data/{_day(p)}/meta.json" in paths}
+    files = merge({p: sha1(f) for p, f in paths.items()}, live, remove)
+    names = index_names(files)
+    check_kept(live_names, names, remove)
+    check_complete(files, names)
+    index = json.dumps({"datasets": names}).encode()
+    files[INDEX] = sha1(index)
+    blobs: dict[str, bytes | Path] = {p: f for p, f in paths.items() if p in files}
+    blobs[INDEX] = index
+    return files, blobs, names
+
+
+class Netlify:
+    """The few Netlify API calls a digest deploy needs."""
+
+    def __init__(self, token: str, site_id: str):
+        self.token, self.site_id = token, site_id
+
+    def _call(self, method: str, url: str, body: bytes | None = None, ctype: str = "application/json"):
+        req = urllib.request.Request(url if url.startswith("http") else API + url, data=body, method=method,
+                                     headers={"Authorization": f"Bearer {self.token}", "Content-Type": ctype,
+                                              "User-Agent": livesite.USER_AGENT})
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    data = r.read()
+                    return (json.loads(data) if data else None), r.headers
+            except urllib.error.HTTPError as e:
+                if e.code < 500 and e.code != 429 or attempt == 3:
+                    raise SystemExit(f"Netlify {method} {url}: {e.code} {e.read()[:300]!r}")
+            except urllib.error.URLError as e:
+                if attempt == 3:
+                    raise SystemExit(f"Netlify {method} {url}: {e}")
+            time.sleep(2 ** attempt * 5)
+
+    def live_files(self) -> dict[str, str]:
+        out, url = {}, f"/sites/{self.site_id}/files"
+        while url:
+            data, headers = self._call("GET", url)
+            out.update({f["path"]: f["sha"] for f in data})
+            m = re.search(r'<([^>]+)>;\s*rel="next"', headers.get("Link", "") or "")
+            url = m.group(1) if m else None
+        return out
+
+    def create_deploy(self, files: dict[str, str], draft: bool) -> dict:
+        body = json.dumps({"files": files, "draft": draft, "async": True}).encode()
+        dep, _ = self._call("POST", f"/sites/{self.site_id}/deploys", body)
+        end = time.time() + 600
+        # an async deploy works out what it needs first; its required list is final once it is prepared
+        while dep.get("state") not in ("prepared", "uploading", "ready", "error"):
+            if time.time() > end:
+                raise SystemExit(f"Netlify deploy {dep['id']} still {dep.get('state')} after 10 minutes")
+            time.sleep(2)
+            dep, _ = self._call("GET", f"/deploys/{dep['id']}")
+        if dep.get("state") == "error":
+            raise SystemExit(f"Netlify deploy {dep['id']} failed: {dep.get('error_message')}")
+        dep["required"] = dep.get("required") or []
+        return dep
+
+    def upload(self, deploy_id: str, path: str, data: bytes) -> None:
+        self._call("PUT", f"/deploys/{deploy_id}/files{urllib.parse.quote(path)}", data, "application/octet-stream")
+
+    def wait(self, deploy_id: str, timeout: float = 1200) -> dict:
+        end = time.time() + timeout
+        while True:
+            dep, _ = self._call("GET", f"/deploys/{deploy_id}")
+            if dep["state"] == "ready":
+                return dep
+            if dep["state"] == "error" or time.time() > end:
+                raise SystemExit(f"Netlify deploy {deploy_id}: {dep['state']} {dep.get('error_message') or ''}")
+            time.sleep(3)
+
+
+def deploy(client, files: dict[str, str], blobs: dict[str, bytes | Path], draft: bool) -> dict:
+    """Create the deploy, upload each file Netlify asks for (once per SHA-1), wait until it's live."""
+    dep = client.create_deploy(files, draft)
+    by_sha = {}
+    for path, s in files.items():
+        if path in blobs:
+            by_sha.setdefault(s, path)
+    missing = [s for s in dep["required"] if s not in by_sha]
+    if missing:
+        raise SystemExit(f"Netlify asked for files this checkout doesn't have: {', '.join(missing[:5])}")
+    for i, s in enumerate(dep["required"], 1):
+        path = by_sha[s]
+        blob = blobs[path]
+        client.upload(dep["id"], path, blob.read_bytes() if isinstance(blob, Path) else blob)
+        print(f"\r  uploaded {i}/{len(dep['required'])}", end="", file=sys.stderr, flush=True)
+    if dep["required"]:
+        print(file=sys.stderr)
+    return client.wait(dep["id"])
+
+
+def credentials() -> tuple[str, str]:
+    token = os.environ.get("NETLIFY_AUTH_TOKEN")
+    site = os.environ.get("NETLIFY_SITE_ID")
+    state = ROOT / ".netlify/state.json"
+    if not site and state.exists():
+        site = json.loads(state.read_text()).get("siteId")
+    if not token or not site:
+        sys.exit("needs NETLIFY_AUTH_TOKEN (a personal access token: Netlify > User settings > Applications) and "
+                 "NETLIFY_SITE_ID (or .netlify/state.json from `netlify link`)")
+    return token, site
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--prod", action="store_true", help="deploy to the live site (default: a draft preview)")
+    ap.add_argument("--remove", action="append", default=[], metavar="NAME", help="take this export down; repeatable")
+    ap.add_argument("--dry-run", action="store_true", help="say what would change, deploy nothing")
+    ap.add_argument("--web", type=Path, default=ROOT / "web", help="the folder to deploy (default web/)")
+    opts = ap.parse_args(argv)
+    remove = set(opts.remove)
+    client = Netlify(*credentials())
+    live = client.live_files()
+    live_names = livesite.live_index()
+    files, blobs, names = build(opts.web, live, live_names, remove)
+    have = set(live.values())
+    new = sorted(set(names) - set(live_names))
+    gone = sorted(set(live_names) - set(names))
+    upload = {s for p, s in files.items() if s not in have}
+    print(f"{len(files):,} files, {len(upload):,} to upload; {len(names)} exports"
+          f"{'; adding ' + ', '.join(new) if new else ''}{'; removing ' + ', '.join(gone) if gone else ''}",
+          file=sys.stderr)
+    if opts.dry_run:
+        for p in sorted(p for p, s in files.items() if s in upload and not _day(p)):
+            print(f"  {p}", file=sys.stderr)
+        return
+    dep = deploy(client, files, blobs, draft=not opts.prod)
+    print(dep.get("ssl_url") if opts.prod else dep.get("deploy_ssl_url") or dep.get("deploy_url"))
+
+
+if __name__ == "__main__":
+    main()

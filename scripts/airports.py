@@ -3,6 +3,7 @@
 US: busiest airports by passengers in t100.db `airport_dir_year`, grouped by BTS city market (`airport_market`).
 Europe: busiest reporting airports by passengers in t_avia.db `pair_year`, grouped by distance.
 Coordinates and Olson time zones come from t100.db `openflights_airports`.
+Without ../t100, the committed snapshots in ref/ stand in (scripts/airport_snapshot.py).
 """
 from __future__ import annotations
 
@@ -14,8 +15,20 @@ from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-T100_DB = ROOT.parent / "t100" / "t100.db"
-T_AVIA_DB = ROOT.parent / "t100" / "t_avia.db"
+T100_SOURCE = ROOT.parent / "t100" / "t100.db"
+T_AVIA_SOURCE = ROOT.parent / "t100" / "t_avia.db"
+# the parts of both that this project reads, committed for machines without ../t100 (scripts/airport_snapshot.py)
+T100_SNAPSHOT = ROOT / "ref" / "t100-snapshot.db"
+T_AVIA_SNAPSHOT = ROOT / "ref" / "t_avia-snapshot.db"
+
+
+def _pick(source: Path, snapshot: Path) -> Path:
+    """The full database when it is there, else the committed snapshot."""
+    return source if source.exists() else snapshot
+
+
+T100_DB = _pick(T100_SOURCE, T100_SNAPSHOT)
+T_AVIA_DB = _pick(T_AVIA_SOURCE, T_AVIA_SNAPSHOT)
 
 # Same boxes as traces_to_parquet.py REGIONS (west, south, east, north).
 REGION_BBOX = {"us": (-135.0, 15.0, -55.0, 60.0), "europe": (-30.0, 30.0, 45.0, 72.0)}

@@ -47,3 +47,69 @@ def test_dated_dirs_with_marker(tmp_path):
     (tmp_path / "2026-11-12-us" / "meta.json").write_text("{}")
     assert dated_dirs(tmp_path, "us") == {date(2026, 11, 12), date(2026, 11, 13)}
     assert dated_dirs(tmp_path, "us", "meta.json") == {date(2026, 11, 12)}
+
+
+def test_plan_live_nightly():
+    from update_web import plan_live
+    p = plan_live({"us": days("2026-11-12", "2026-12-07")}, date(2026, 12, 9), ["us"], None, 14, False)
+    assert p == {"us": [date(2026, 12, 8)]}
+
+
+def test_plan_live_waits_for_the_next_utc_day():
+    from update_web import plan_live
+    p = plan_live({"us": days("2026-11-12", "2026-12-08")}, date(2026, 12, 9), ["us"], None, 14, False)
+    assert p == {"us": []}
+
+
+def test_plan_live_skips_a_region_with_nothing_published():
+    from update_web import plan_live
+    assert plan_live({}, date(2026, 12, 9), ["asia"], None, 14, False) == {"asia": []}
+
+
+def test_plan_live_backfill_skips_published_unless_forced():
+    from update_web import plan_live
+    pub = {"us": {date(2026, 11, 3)}}
+    rng = (date(2026, 11, 1), date(2026, 11, 4))
+    assert plan_live(pub, date(2026, 12, 9), ["us"], rng, 14, False)["us"] == \
+        [date(2026, 11, 1), date(2026, 11, 2), date(2026, 11, 4)]
+    assert len(plan_live(pub, date(2026, 12, 9), ["us"], rng, 14, True)["us"]) == 4
+
+
+def test_plan_live_backfill_stops_before_the_unpublished_utc_day():
+    from update_web import plan_live
+    rng = (date(2026, 12, 7), date(2026, 12, 9))
+    assert plan_live({}, date(2026, 12, 9), ["us"], rng, 14, False)["us"] == [date(2026, 12, 7), date(2026, 12, 8)]
+
+
+def test_plan_live_retries_a_recent_day_that_failed():
+    # 12-05 failed last night while 12-06 and 12-07 went up: the next run must still fill 12-05
+    from update_web import plan_live
+    pub = days("2026-11-12", "2026-12-07") - {date(2026, 12, 5)}
+    assert plan_live({"us": pub}, date(2026, 12, 9), ["us"], None, 14, False)["us"] == \
+        [date(2026, 12, 5), date(2026, 12, 8)]
+
+
+def test_plan_live_looks_back_no_further_than_the_first_published_day():
+    from update_web import plan_live
+    pub = {date(2026, 12, 6), date(2026, 12, 7)}  # a region published from 12-06 only
+    assert plan_live({"us": pub}, date(2026, 12, 9), ["us"], None, 14, False)["us"] == [date(2026, 12, 8)]
+
+
+def test_plan_live_caps_days():
+    from update_web import plan_live
+    p = plan_live({"us": {date(2026, 10, 1)}}, date(2026, 12, 9), ["us"], None, 14, False)
+    assert p["us"][0] == date(2026, 10, 2) and len(p["us"]) == 14
+
+
+def test_prune_keeps_what_the_next_batch_needs_and_what_was_already_there():
+    from update_web import prune
+    span = sorted(days("2026-11-19", "2026-11-27"))
+    nxt = sorted(days("2026-11-26", "2026-11-30"))
+    assert prune(span, nxt, {date(2026, 11, 19)}) == sorted(days("2026-11-20", "2026-11-25"))
+    assert prune(nxt, [], set()) == nxt
+
+
+def test_published_by_region():
+    from update_web import published_by_region
+    got = published_by_region(["2026-12-06-us", "2026-12-07-us", "2026-12-06-europe", "junk"])
+    assert got == {"us": {date(2026, 12, 6), date(2026, 12, 7)}, "europe": {date(2026, 12, 6)}}

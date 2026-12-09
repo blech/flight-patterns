@@ -943,9 +943,14 @@ $("time").addEventListener("input", (e) => (state.T = +e.target.value));
 
 const ui = $("ui");
 
+// one panel at a time: opening one closes the other
+const PANELS = [["toggle-filters", "filters"], ["toggle-display", "display"]];
 function togglePanel(button, panel, open = panel.hidden) {
-  panel.hidden = !open;
-  button.setAttribute("aria-expanded", String(open));
+  for (const [b, p] of PANELS) {
+    const on = open && $(p) === panel;
+    $(p).hidden = !on;
+    $(b).setAttribute("aria-expanded", String(on));
+  }
 }
 $("toggle-filters").addEventListener("click", (e) => togglePanel(e.currentTarget, $("filters")));
 $("toggle-display").addEventListener("click", (e) => togglePanel(e.currentTarget, $("display")));

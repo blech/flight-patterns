@@ -5,6 +5,8 @@
   --text: #c8c8c8;
   --muted: #7a7a82;
   --accent: #ffb340;
+  --head: 50px;   /* the bottom of the page heading's line: the tools sit on it, the rest starts below */
+  --edge: 18px;
 }
 
 html, body {
@@ -34,7 +36,7 @@ html, body {
 #huskorg {
   position: fixed;
   top: 0;
-  left: 18px;
+  left: var(--edge);
   right: 0px;
   margin: 0;
   padding-top: 0.18em;
@@ -54,14 +56,19 @@ header h1 {
 
 /* ------------------------------------------------------------ controls */
 
+/* Laid out as a grid round the heading (a separate element): the tools on the right, their bottom on the
+   heading's; below, the playback bar on the left under the heading and the open panel (one at a time) on the
+   right under the tools. */
 #ui {
   position: fixed;
-  top: 55px;
-  right: 18px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
+  top: 0;
+  left: var(--edge);
+  right: var(--edge);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);  /* the playback bar keeps its width; a panel wraps in what's left */
+  grid-template-rows: var(--head) auto;
+  gap: 6px 12px;
+  align-items: start;
   pointer-events: none;
   transition: opacity 0.6s;
 }
@@ -84,16 +91,10 @@ header h1 {
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
-.bar.top { gap: 18px; }
+.bar.top { grid-area: 1 / 2; align-self: end; justify-self: end; gap: 18px; }
+.playback { grid-area: 2 / 1; justify-self: start; }
+.panel { grid-area: 2 / 2; justify-self: end; }
 .bar[hidden] { display: none; }
-.title h1 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: #eee;
-}
-#subtitle { color: var(--muted); font-size: 12px; }
 .tools { display: flex; gap: 6px; }
 
 #ui input, #ui select, #ui button, #ui .button {
@@ -144,7 +145,7 @@ header h1 {
 #ui #time::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: #f2f2f2; border: none; }
 #ui #time:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 #show-keys { min-width: 2em; }
-.panel { max-width: min(760px, calc(100vw - 40px)); }
+.panel { max-width: min(560px, calc(100vw - 40px)); }
 .hint { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 11px; }
 
 /* ------------------------------------------------------------ overlays */
@@ -211,9 +212,14 @@ kbd {
 /* ------------------------------------------------------------ small screens */
 
 @media (max-width: 640px) {
-  #ui { top: 6px; left: 6px; right: 6px; }
+  /* one column: heading, tools, playback, the open panel */
+  :root { --edge: 6px; }
+  header h1 { font-size: 26px; }
+  #ui { grid-template-columns: 1fr; grid-template-rows: var(--head) auto auto auto; }
   .bar { width: 100%; box-sizing: border-box; }
-  .bar.top { justify-content: space-between; }
+  .bar.top { grid-area: 2 / 1; justify-content: space-between; }
+  .playback { grid-area: 3 / 1; }
+  .panel { grid-area: 4 / 1; justify-self: stretch; max-width: none; }
   #time { flex: 1 1 100%; width: auto; order: 10; }
   .bar.top { gap: 8px; }
   #ui select, #ui button, #ui .button { padding: 3px 5px; }
@@ -224,8 +230,11 @@ kbd {
 
 /* ------------------------------------------------------------ about page */
 
-html.about, html.about body { overflow: auto; height: auto; }
-.about main { max-width: 680px; margin: 0 0; padding: 40px 18px 60px; font-size: 15px; line-height: 1.55; }
+html.about { overflow: auto; height: auto; }
+html.about body { overflow: visible; height: auto; }  /* the page scrolls, not body, so the heading can stick */
+/* the heading stays put and the text scrolls up under it (position: static instead scrolls it away too) */
+.about #huskorg { position: sticky; padding-left: var(--edge); background: #000; }  /* sticky ignores left */
+.about main { max-width: 680px; margin: 0 0; padding: 12px 18px 60px; font-size: 15px; line-height: 1.55; }
 .about h2 { font-size: 17px; font-weight: 600; color: #eee; margin: 1.8em 0 0.4em; }
 .about .lede { font-size: 16px; color: #ddd; }
 .about a { color: var(--accent); }

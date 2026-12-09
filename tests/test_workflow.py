@@ -28,6 +28,15 @@ def test_workflow_actions_are_pinned_to_commits():
     assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses), uses
 
 
+def test_workflow_uv_cache_follows_the_script_headers():
+    # dependencies are declared in each script's PEP 723 header; with no requirements file or lock,
+    # setup-uv warns that its cache would never be refreshed
+    wf, _ = _load()
+    (job,) = wf["jobs"].values()
+    (uv,) = [s for s in job["steps"] if s.get("uses", "").startswith("astral-sh/setup-uv@")]
+    assert uv["with"]["cache-dependency-glob"] == "scripts/*.py"
+
+
 def test_workflow_scripts_exist_and_secrets_are_passed():
     wf, _ = _load()
     (job,) = wf["jobs"].values()

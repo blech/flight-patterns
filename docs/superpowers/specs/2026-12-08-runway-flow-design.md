@@ -39,15 +39,17 @@ switches.
   makes it an arrival or departure; its circular mean track, matched to the nearest direction within 25°, its
   direction. Others are dropped. Airliners only (A3–A5), as elsewhere.
 - **Flow is decided by arrivals** (call): aircraft land into wind, and departures vary within a pattern (SFO's 28s at
-  night). Arrivals go in 15-minute bins; a bin with ≥ 2 arrivals is labelled with a direction that has ≥ 75% of
-  them. An **episode** is a run of bins with one label (unlabelled bins don't break it) lasting ≥ 60 min with ≥ 8
+  night). Arrivals go in 15-minute bins; a bin is labelled with a direction that has ≥ 75% of its arrivals (one is enough:
+  at night a bin rarely holds two, and a lone stray can't make an episode). An **episode** is a run of bins with one label (unlabelled bins don't break it) lasting ≥ 60 min with ≥ 8
   arrivals. A **switch** is two consecutive episodes with different labels; the **changeover** runs from the last
   arrival of the first episode to the first arrival of the second.
 - **Windows** (call): before = up to the changeover start, after = from its end; each 1 h, stretched in 15-min steps
   until it holds ≥ 20 movements, at most 3 h, and never past its own episode. The patterns before and after are the
   arrival and departure directions with their counts in those windows ("arr 28 52 · dep 01 40, 28 9").
-- **Output**: `analysis/runway/movements.parquet`, `analysis/runway/switches.csv` (region, airport, name, from/to
-  arrival direction, changeover start/end UTC and local, window bounds, patterns, counts, lat/lon, `player_view` as
+- **Output**, one set per region: `analysis/runway/movements-<region>.parquet`, `episodes-<region>.csv`,
+  `switches-<region>.csv` (region, airport, name, from/to
+  arrival direction, `turn_deg` between them, changeover start/end UTC and local, `gap_s` (longest stretch
+  with no movement inside the changeover: night quiet or missing data), window bounds, patterns, counts, lat/lon, `player_view` as
   `#zoom/x/y` and `player_day`).
 - **Player view**: x, y = the airport in the region view's projection (`flightgeo.VIEWS`, as `export_web.py`), in km;
   zoom = region extent width ÷ 80 km (exact for a window of the region's shape). `player_day` = the UTC date of the
@@ -57,6 +59,13 @@ switches.
   (`#2c4fb5`), coast, runways and IATA labels, window times and length printed on each. One page
   `renders/runway/index.html` lists switches by airport in time order. Renders keyed by content, reused unless
   `--force`.
+
+## Found while building
+
+- Parallel runways numbered differently after magnetic drift (ATL 08/09/10, DFW 17/18, DEN, IST) are one direction,
+  named "08+09+10"; one-way runways ("18" at FRA) count.
+- Switches are not all wind reversals: SFO's 28 to 19 is a 90° turn, and Schiphol changes its runway set for
+  traffic peaks. Every switch is reported; `turn_deg` is information, not a filter.
 
 ## Left to the builder
 

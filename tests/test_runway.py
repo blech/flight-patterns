@@ -85,3 +85,108 @@ def test_nearest():
     assert nearest(5, d) == "01"   # wraps past north
     assert nearest(70, d) is None
     assert nearest(float("nan"), d) is None
+
+
+# --- movements, episodes, switches -------------------------------------------------------------------------------
+
+DIRS = {"01": 28.0, "10": 118.0, "19": 208.0, "28": 298.0}
+
+
+def _leg(leg, t0, bearing, kind, km_from=-5.0, km_to=1.0, n=12):
+    """Points along a bearing through the airport, descending (arr) or climbing (dep)."""
+    rows = []
+    for i in range(n):
+        f = i / (n - 1)
+        km = km_from + (km_to - km_from) * f
+        lon, lat = _offset(LAT, LON, bearing, km)
+        alt = (1400 - 1300 * f) if kind == "arr" else (100 + 1300 * f)
+        rows.append(dict(leg=leg, icao=f"a{leg}", t=t0 + 15 * i, lat=lat, lon=lon, alt=alt, track=bearing))
+    return rows
+
+
+def test_classify():
+    from runway_flow import classify
+    rows = _leg(1, 0, 298, "arr") + _leg(2, 100, 28, "dep", -1.0, 5.0) + _leg(3, 200, 70, "arr")
+    far = _leg(4, 300, 298, "arr")
+    for r in far:
+        r["lat"] += 0.2  # 22 km north: another airport
+    m = classify(pd.DataFrame(rows + far), LAT, LON, 13.0, DIRS, radius_km=6.0)
+    got = {(r.leg, r.kind, r.dir) for r in m.itertuples()}
+    assert got == {(1, "arr", "28"), (2, "dep", "01")}
+
+
+def _arrivals(spec, t=0.0):
+    """spec: [(direction, minutes, per_hour)] -> times and directions of evenly spaced arrivals."""
+    ts, ds = [], []
+    for d, minutes, rate in spec:
+        n = int(minutes * rate / 60)
+        for k in range(n):
+            ts.append(t + k * 3600 / rate)
+            ds.append(d)
+        t += minutes * 60
+    return np.array(ts), np.array(ds)
+
+
+def test_episodes_and_switch():
+    from runway_flow import episodes, switches
+    t, d = _arrivals([("28", 180, 30), ("mixed", 30, 30), ("19", 180, 30)])
+    mixed = d == "mixed"
+    d[mixed] = np.where(np.arange(mixed.sum()) % 2 == 0, "28", "19")
+    eps = episodes(t, d)
+    assert [e["dir"] for e in eps] == ["28", "19"]
+    movs = pd.DataFrame(dict(t=t, kind="arr", dir=d))
+    sw = switches(movs, eps)
+    assert len(sw) == 1
+    s = sw[0]
+    assert (s["from_dir"], s["to_dir"]) == ("28", "19")
+    assert 170 * 60 <= s["change_t0"] <= 195 * 60 and 195 * 60 <= s["change_t1"] <= 215 * 60
+    assert s["before_t1"] == s["change_t0"] and s["after_t0"] == s["change_t1"]
+    assert s["after_t1"] - s["after_t0"] == 3600  # 30 an hour: an hour holds 20 movements
+
+
+def test_stray_arrival_is_not_a_switch():
+    from runway_flow import episodes, switches
+    t, d = _arrivals([("28", 360, 30)])
+    d[100] = "19"
+    eps = episodes(t, d)
+    assert len(switches(pd.DataFrame(dict(t=t, kind="arr", dir=d)), eps)) == 0
+
+
+def test_windows_stretch_at_low_traffic():
+    from runway_flow import episodes, switches
+    t, d = _arrivals([("28", 300, 8), ("19", 300, 8)])  # 8 an hour: 20 movements need 2.5 h
+    eps = episodes(t, d, min_n=8)
+    s = switches(pd.DataFrame(dict(t=t, kind="arr", dir=d)), eps)[0]
+    assert 2.4 * 3600 <= s["after_t1"] - s["after_t0"] <= 3 * 3600
+    assert s["n_after"] >= 20
+
+
+def test_windows_stop_at_three_hours():
+    from runway_flow import episodes, switches
+    t, d = _arrivals([("28", 400, 3), ("19", 400, 3)])
+    s = switches(pd.DataFrame(dict(t=t, kind="arr", dir=d)), episodes(t, d, min_n=8))[0]
+    assert s["after_t1"] - s["after_t0"] == 3 * 3600
+
+
+def test_pattern():
+    from runway_flow import pattern
+    m = pd.DataFrame(dict(t=range(9), kind=["arr"] * 5 + ["dep"] * 4, dir=["28"] * 5 + ["01"] * 3 + ["28"]))
+    assert pattern(m, 0, 8) == "arr 28 5 · dep 01 3, 28 1"
+
+
+def test_player_view():
+    from pyproj import Transformer
+    from flightgeo import VIEWS
+    from runway_flow import player_view
+    v = player_view(LAT, LON, "us")
+    zoom, x, y = (float(p) for p in v.lstrip("#").split("/"))
+    lon, lat = Transformer.from_crs(VIEWS["us"]["proj"], "EPSG:4326", always_xy=True).transform(x * 1000, y * 1000)
+    assert abs(lat - LAT) < 0.01 and abs(lon - LON) < 0.01
+    assert 20 < zoom <= 64
+
+
+def test_turn():
+    from runway_flow import turn
+    assert turn("28", "19", DIRS) == 90
+    assert turn("28", "10", DIRS) == 180
+    assert turn("01", "28", DIRS) == 90

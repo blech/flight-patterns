@@ -195,7 +195,8 @@ header h1 {
   text-shadow: 0 0 3px #000;
 }
 #planes, #clock { bottom: 14px; font-size: 20px; font-variant-numeric: tabular-nums; }
-#planes { left: 18px; }
+#planes { left: 18px; pointer-events: auto; }  /* so the two counts' titles show on hover */
+#planes span[title] { cursor: help; }
 #clock { right: 18px; }
 #ui input[aria-invalid] { border-color: #c0504d; }
 #status, #toast { top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 15px; }

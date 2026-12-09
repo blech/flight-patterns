@@ -1153,13 +1153,14 @@ function overlays() {
   const c = m.counter;
   const k = Math.round(state.T / c.step);
   const planes = c.counts[Math.min(Math.max(k, 0), c.counts.length - 1)];
-  let text = `${planes.toLocaleString()} planes`;
-  if (state.zoom > 1.05) {
+  $("planes-all").textContent = `${planes.toLocaleString()} planes`;
+  const zoomed = state.zoom > 1.05;
+  $("in-view").hidden = !zoomed;
+  if (zoomed) {
     const now = performance.now();
     if (now - viewCount.at > VIEW_COUNT_MS) viewCount = { at: now, n: planesInView() };
-    text = `${viewCount.n.toLocaleString()} / ${text}`;
+    $("planes-view").textContent = viewCount.n.toLocaleString();
   }
-  $("planes").textContent = text;
   if (!clockFmt || clockFmt.resolvedOptions().timeZone !== m.tz) {
     clockFmt = new Intl.DateTimeFormat("en-US", {
       timeZone: m.tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",

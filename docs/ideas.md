@@ -18,16 +18,18 @@ In browser animation. With route highlights? Showing holding pattern locations? 
 
 ### UI Changes
 
-* [ ] Revisit all-airfields data as a base map
+* [x] Revisit all-airfields data as a base map
 * [x] Count planes visible at zoom level
+* [x] Show lat-long intersections as crosses (every 5º? 10? 1?)
+* [ ] Reinstate filtered plane count, as filter / view / region
+* [ ] ISO / human data switch
 * [ ] Black-on-white or other not-black colour scheme
 * [ ] Plane icons instead of trails? Or are trails important?
 * [ ] Colour options by carrier / aircraft type (Koblin's follow-up, revisited)
 * [x] Position and zoom sharing in hash or querystring
-* [ ] Show lat-long intersections as crosses (every 5º? 10? 1?)
+* [ ] Time anchor in querystring
 * [x] Date picker scalability
 * [ ] Auto pause after some time (10m?) to avoid pulling data
-* [ ] ISO / human data switch
 * [ ] Globe??
 * [x] Visibility of time scroller - looks black at the moment
 * [x] Keyboard shortcuts popup in main page

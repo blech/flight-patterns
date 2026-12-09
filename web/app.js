@@ -599,6 +599,8 @@ async function loadDay(name, T, quiet) {
   const meta = await fetchJSON(base + "meta.json");
   const flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
   if (d.dropped) return d;
+  if (typeof T === "function") T = T(meta);  // a time that needs the export's clock (a link's ?t=)
+  d.T = T;
   Object.assign(d, { meta, flights, chunks: new Array(meta.chunks.length).fill(null) });
   selectFlights(d);
   const order = meta.chunks.map((c, i) => i)
@@ -747,6 +749,35 @@ $("region").addEventListener("change", (e) => {
 
 let loadToken = 0;
 
+// ---------------------------------------------------------------- a time in the link: ?t=1435 (or 14:35)
+// Local clock time, as the on-screen clock shows it. The day runs from its start (03:00) to the same time next
+// morning, so a time before the start is the next morning's. On the night the clocks go back, the repeated hour
+// takes its first pass.
+let linkTime = null;
+function parseClock(t) {
+  const m = /^(\d{1,2}):?(\d{2})$/.exec(t || "");
+  return m && +m[1] < 24 && +m[2] < 60 ? { h: +m[1], m: +m[2] } : null;
+}
+// the zone's offset from UTC at an instant, in ms
+function tzOffset(ms, tz) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "numeric", second: "numeric",
+  }).formatToParts(ms).map((x) => [x.type, x.value]));
+  return Date.UTC(+p.year, p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - ms;
+}
+// seconds after the export's start for clock time c on its day, or null outside it
+function clockToT(meta, name, c) {
+  const start = meta.start * 1000, local = new Date(start + tzOffset(start, meta.tz));
+  const startMin = local.getUTCHours() * 60 + local.getUTCMinutes();
+  const [y, mo, d] = split(name)[0].split("-").map(Number);
+  const wall = Date.UTC(y, mo - 1, d + (c.h * 60 + c.m < startMin ? 1 : 0), c.h, c.m);
+  const guess = wall - tzOffset(wall, meta.tz);
+  const utc = wall - tzOffset(guess, meta.tz);
+  const T = (utc - start) / 1000;
+  return T >= 0 && T <= meta.end - meta.start ? T : null;
+}
+
 async function loadDataset(name) {
   const token = ++loadToken;
   // another date of the same region keeps the view; a new region starts zoomed out (or at the link's view)
@@ -754,10 +785,12 @@ async function loadDataset(name) {
   state.days.forEach(dropDay);
   state.days = [];
   $("status").textContent = `Loading ${name}…`;
-  const d = await loadDay(name, state.T);
+  const at = linkTime;  // only the first day loaded takes the link's time
+  linkTime = null;
+  const d = await loadDay(name, at ? (meta) => clockToT(meta, name, at) ?? state.T : state.T);
   if (token !== loadToken) return dropDay(d);
   state.days = [d];
-  state.T = Math.min(state.T, d.meta.end - d.meta.start);
+  state.T = Math.min(at ? d.T : state.T, d.meta.end - d.meta.start);
   setCurrent(d);
   applyFilters();  // the form may hold filters from the URL
   fitView(!sameRegion);
@@ -947,6 +980,11 @@ canvas.addEventListener("dblclick", () => state.meta && fitView(true));
 
 function setPlaying(p) {
   state.playing = p;
+  if (p && new URLSearchParams(location.search).has("t")) {  // the link's moment has passed
+    const params = new URLSearchParams(location.search);
+    params.delete("t");
+    writeQuery(params);
+  }
   $("play").textContent = p ? "❚❚" : "▶";
 }
 
@@ -1290,8 +1328,10 @@ function frame(now) {
   if (FILTERS.some((k) => params.get(k))) togglePanel($("toggle-filters"), $("filters"), true);
   resize();
   requestAnimationFrame(frame);
-  // start mid-morning, when the sky is filling up
+  // start mid-morning, when the sky is filling up; a link with a time (?t=1435) opens paused there instead
   state.T = 5 * 3600;
+  linkTime = parseClock(params.get("t"));
+  const paused = !!linkTime;
   await loadDataset(name);
-  setPlaying(true);
+  setPlaying(!paused);
 })().catch((e) => fail(String(e.message || e)));

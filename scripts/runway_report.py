@@ -43,7 +43,7 @@ ARR, DEP = (0xE3, 0x6D, 0x2A), (0x2C, 0x4F, 0xB5)  # t100 orange; deep blue
 BOX_KM = 80.0
 CEILING = 10000.0   # ft above the field
 WIDTH = 1200
-LOOK = "rw-v3"       # in every still's name: bump when the look changes
+LOOK = "rw-v4"       # in every still's name: bump when the look changes
 THEME = "light"
 
 
@@ -69,11 +69,11 @@ def render_window(pts: pd.DataFrame, kinds: dict, lat: float, lon: float, width:
     x0, y0, x1, y1 = extent = extent_for(view, tr)
     height = int(round(width * (y1 - y0) / (x1 - x0)))
     canvas = ds.Canvas(plot_width=width, plot_height=height, x_range=(x0, x1), y_range=(y0, y1))
-    if layers:
-        # runways within 10 km of a listed airport: Denver's spread farther than the basemap's default 6 km
-        rgb = draw_basemap(list(layers), bb, tr, extent, width, height, theme=THEME, airports=airports, runway_km=10.0)
-    else:
-        rgb = np.full((height, width, 3), th["bg"], dtype=np.uint8)
+    rgb = np.full((height, width, 3), th["bg"], dtype=np.uint8)
+    # runways within 10 km of a listed airport (Denver's spread past the basemap's default 6 km), drawn last:
+    # every arrival and departure runs along one and would hide it
+    base = draw_basemap(list(layers), bb, tr, extent, width, height, theme=THEME, airports=airports,
+                        runway_km=10.0) if layers else None
     if len(pts):
         p = pts.sort_values(["leg", "t"], kind="stable")
         x, y = (np.asarray(v) for v in tr.transform(p["lon"].to_numpy(float), p["lat"].to_numpy(float)))
@@ -91,6 +91,9 @@ def render_window(pts: pd.DataFrame, kinds: dict, lat: float, lon: float, width:
             c = count(sel)
             if c is not None:
                 rgb = over(rgb, colour, density_alpha(c, floor, top))
+    if base is not None:
+        drawn = (base != np.asarray(th["bg"], dtype=np.uint8)).any(axis=-1)
+        rgb[drawn] = base[drawn]
     img = Image.fromarray(rgb)
     size = max(12, width // 70)
     if labels:

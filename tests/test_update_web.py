@@ -113,3 +113,22 @@ def test_published_by_region():
     from update_web import published_by_region
     got = published_by_region(["2026-12-06-us", "2026-12-07-us", "2026-12-06-europe", "junk"])
     assert got == {"us": {date(2026, 12, 6), date(2026, 12, 7)}, "europe": {date(2026, 12, 6)}}
+
+
+def _flights_cmds(monkeypatch, **kw):
+    import types
+    import update_web
+    cmds = []
+    monkeypatch.setattr(update_web, "run", lambda cmd, dry: cmds.append(cmd) or True)
+    opts = types.SimpleNamespace(dry_run=True)
+    span = sorted(days("2026-12-06", "2026-12-08"))
+    update_web.export_batch("us", [date(2026, 12, 7)], span, opts, [], **kw)
+    return [c for c in cmds if "scripts/flights.py" in c]
+
+
+def test_export_batch_reads_one_day_at_a_time_when_asked(monkeypatch):
+    # a US day held in memory by flights.py peaks near 10 GB; three at once overflow GitHub's 16 GB runner
+    (cmd,) = _flights_cmds(monkeypatch, flights_extra=("-j", "1"))
+    assert cmd[-2:] == ["-j", "1"]
+    (cmd,) = _flights_cmds(monkeypatch)
+    assert "-j" not in cmd

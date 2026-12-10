@@ -128,12 +128,13 @@ def run(cmd: list[str], dry: bool) -> bool:
 
 
 def export_batch(region: str, run_days: list[date], span: list[date], opts, failed: list[str],
-                 extra: tuple[str, ...] = ()) -> bool:
-    """flights.py over span, then export_web.py for each day of run_days; True if any day was exported."""
+                 extra: tuple[str, ...] = (), flights_extra: tuple[str, ...] = ()) -> bool:
+    """flights.py over span (with flights_extra), then export_web.py (with extra) for each day of run_days;
+    True if any day was exported."""
     table = ROOT / "analysis" / f"flights-{region}-{span[0]}-to-{span[-1]}.parquet"
     if not table.exists() or opts.dry_run:
         ok = run(["uv", "run", "scripts/flights.py", *[f"parquet/{d}-{region}" for d in span],
-                  "-o", str(table.relative_to(ROOT))], opts.dry_run)
+                  "-o", str(table.relative_to(ROOT)), *flights_extra], opts.dry_run)
         if not ok:
             failed += [f"{d}-{region} (flights)" for d in run_days]
             return False
@@ -204,7 +205,9 @@ def live_run(opts, regions: list[str], failed: list[str]) -> bool:
                         "--region", region], opts.dry_run):
                 failed += [f"{d}-{region} (fetch)" for d in run_days]
                 continue
-            exported_any |= export_batch(region, run_days, span, opts, failed, ("--no-basemap",))
+            # one day at a time: flights.py holds a whole US day at once (~10 GB in Linux), so its default of
+            # reading four at once overflows the runner's 16 GB, which then shuts down
+            exported_any |= export_batch(region, run_days, span, opts, failed, ("--no-basemap",), ("-j", "1"))
             for d in prune(span, bs[i + 1][1] if i + 1 < len(bs) else [], existed):
                 print(f"  removing parquet/{d}-{region}", file=sys.stderr)
                 if not opts.dry_run:

@@ -88,14 +88,81 @@ def test_export_end_to_end(tmp_path):
     main([str(src), "-o", str(out), "--start", "2026-11-13T00:00", "--end", "2026-11-13T06:00",
           "--flights", str(tmp_path / "f.parquet")])
     meta = json.loads((out / "meta.json").read_text())
-    assert [c["file"] for c in meta["chunks"]] == ["chunk-01.bin.gz", "chunk-02.bin.gz", "chunk-03.bin.gz"]
+    assert [c["file"][:8] for c in meta["chunks"]] == ["chunk-01", "chunk-02", "chunk-03"]
     # a straight line in lat/lon is gently curved in Albers: thinned to a handful of vertices
     assert sum(c["vertices"] for c in meta["chunks"]) < 40
-    body = gzip.decompress((out / "chunk-01.bin.gz").read_bytes())
+    body = gzip.decompress((out / meta["chunks"][0]["file"]).read_bytes())
     assert np.frombuffer(body, "<i4", 1, 4).tolist() == [0]
-    fl = json.loads((out / "flights.json").read_text())
+    fl = json.loads((out / meta["flights"]).read_text())
     assert fl["dicts"]["airports"] == ["JFK", "ORD"] and fl["columns"]["airline"] == [0]
     assert max(meta["counter"]["counts"]) == 1
+    assert "partial" not in meta and "full_end" not in meta
+
+
+DAY_13 = 1794528000.0  # 2026-11-13 00:00 UTC
+
+
+def _one_flight(tmp_path, t0, n, step_s):
+    rows = straight(t0, 40.64, -73.78, 41.98, -87.90, n, step_s=step_s, leg_id=7, icao="a00001", callsign="JBU1")
+    src = write_parquet(tmp_path / "2026-11-13-us", rows)
+    flights = pd.DataFrame(dict(flight_id=[1], origin=["JFK"], dest=["ORD"], airline=["JBU"], type=["A320"],
+                                callsign=["JBU1"]))
+    flights.to_parquet(tmp_path / "f.parquet")
+    pd.DataFrame(dict(source=["2026-11-13-us"], leg_id=[7], flight_id=[1])).to_parquet(tmp_path / "f_legs.parquet")
+    return src
+
+
+def test_partial_end_is_the_utc_midnight_after_the_start():
+    from zoneinfo import ZoneInfo
+    from export_web import partial_end
+    from flightgeo import local_day_window
+    s, e = local_day_window("2026-12-08", "03:00", ZoneInfo("America/New_York"))   # 08:00Z to 08:00Z
+    assert partial_end(s, e) - s == 16 * 3600
+    s, e = local_day_window("2026-12-08", "03:00", ZoneInfo("Europe/London"))      # 03:00Z to 03:00Z
+    assert partial_end(s, e) - s == 21 * 3600
+    assert partial_end(DAY_13, DAY_13 + 3600) == DAY_13 + 3600                       # never past the day's end
+
+
+def test_export_partial_day(tmp_path):
+    # 2026-11-13 09:00Z to 2026-11-14 02:00Z; the US local day runs 08:00Z to 08:00Z, partial stops at 00:00Z
+    src = _one_flight(tmp_path, DAY_13 + 9 * 3600, 103, 600)
+    out = tmp_path / "web" / "2026-11-13-us"
+    main([str(src), "-o", str(out), "--day", "2026-11-13", "--partial", "--flights", str(tmp_path / "f.parquet"),
+          "--no-basemap"])
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["partial"] is True
+    assert meta["start"] == DAY_13 + 8 * 3600 and meta["end"] == DAY_13 + 86400
+    assert meta["full_end"] == meta["start"] + 86400
+    assert meta["chunks"] and all(c["t0"] < meta["end"] for c in meta["chunks"])
+    index = json.loads((tmp_path / "web" / "index.json").read_text())
+    assert index == {"datasets": ["2026-11-13-us"], "partial": ["2026-11-13-us"]}
+
+
+def test_export_names_files_by_content(tmp_path):
+    import re
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10)
+    metas = []
+    for k in (1, 2):
+        out = tmp_path / f"web{k}" / "2026-11-13-us"
+        main([str(src), "-o", str(out), "--start", "2026-11-13T00:00", "--end", "2026-11-13T06:00",
+              "--flights", str(tmp_path / "f.parquet"), "--no-basemap"])
+        metas.append(json.loads((out / "meta.json").read_text()))
+    files = [c["file"] for c in metas[0]["chunks"]]
+    assert all(re.fullmatch(r"chunk-0[123]-[0-9a-f]{10}\.bin\.gz", f) for f in files)
+    assert re.fullmatch(r"flights-[0-9a-f]{10}\.json", metas[0]["flights"])
+    assert files == [c["file"] for c in metas[1]["chunks"]] and metas[0]["flights"] == metas[1]["flights"]
+
+
+def test_reexport_removes_the_old_files(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10)
+    out = tmp_path / "web" / "2026-11-13-us"
+    (out).mkdir(parents=True)
+    for old in ("chunk-00.bin.gz", "chunk-05-0123456789.bin.gz", "flights.json", "flights-0123456789.json"):
+        (out / old).write_text("old")
+    main([str(src), "-o", str(out), "--start", "2026-11-13T00:00", "--end", "2026-11-13T06:00",
+          "--flights", str(tmp_path / "f.parquet"), "--no-basemap"])
+    meta = json.loads((out / "meta.json").read_text())
+    assert sorted(p.name for p in out.iterdir()) == sorted([c["file"] for c in meta["chunks"]] + [meta["flights"], "meta.json"])
 
 
 class _Identity:

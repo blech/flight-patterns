@@ -24,15 +24,19 @@ Points are projected into the view's equal-area projection and each leg is thinn
 (--tolerance metres), so straight cruise collapses to a few vertices while turns and holds keep theirs.
 The output folder holds:
     meta.json          view, time window, chunk list and the plane counter (distinct aircraft in the last 90 s,
-                       every 30 s)
-    flights.json       per flight: origin, dest, airline, type (indexes into the dictionaries beside them)
-    chunk-NN.bin.gz    one per --chunk seconds, gzipped, little-endian:
+                       every 30 s); with --partial also partial: true and full_end, the whole day's end
+    flights-<h>.json   per flight: origin, dest, airline, type (indexes into the dictionaries beside them)
+    chunk-NN-<h>.bin.gz  one per --chunk seconds, gzipped, little-endian:
                          uint32 leg_start[L]   first vertex of each leg in this chunk
                          int32  leg_flight[L]  row in flights.json, or -1
                          uint16 x[N], y[N]     position within meta.quant (0..65535)
                          int16  t[N]           seconds after the chunk's t0 (the first vertex of a leg may be the
                                                previous chunk's last, so the segment across the boundary is drawn)
                          uint8  alt[N]         altitude / 200 ft
+<h> is the start of the file's SHA-1, so a day exported again never mixes with cached copies of its old files
+(meta.json lists the names; older exports named them chunk-NN.bin.gz and flights.json).
+--partial (the newest day, published as soon as adsb.lol releases its UTC file) stops at the first 00:00 UTC after
+the day's start; update_web.py exports the day again whole once the next UTC day is out.
 A segment belongs to the chunk of its later vertex; meta.max_seg_s is the longest segment, so the player draws
 every chunk that overlaps [T - trail, T + max_seg_s].
 """
@@ -41,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import sys
 import time
@@ -54,6 +59,7 @@ from pyproj import Transformer
 
 import airports as ap_db
 import basemap
+import livesite
 from flightgeo import VIEWS, extent_for, local_day_window, parse_time, view_and_tz
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
@@ -262,9 +268,19 @@ def export_basemap(path: Path, view: dict, transformer, box, n_airports: int, ru
 
 
 def update_index(root: Path) -> None:
-    """root/index.json lists every export in root (folders with a meta.json), for the player's menu."""
-    names = sorted(p.parent.name for p in root.glob("*/meta.json"))
-    (root / "index.json").write_text(json.dumps({"datasets": names}))
+    """root/index.json lists every export in root (folders with a meta.json), and the partial ones, for the
+    player's menu and for update_web.py."""
+    (root / "index.json").write_text(json.dumps(livesite.index_doc(root)))
+
+
+def partial_end(start: float, end: float) -> float:
+    """Where a partial day stops: the first 00:00 UTC after start (the end of the newest UTC day file), or end."""
+    return min(end, (start // 86400 + 1) * 86400)
+
+
+def content_name(stem: str, data: bytes, ext: str) -> str:
+    """stem-<first 10 hex of the SHA-1>.ext: a re-exported file changes name, so no cache can mix old and new."""
+    return f"{stem}-{hashlib.sha1(data).hexdigest()[:10]}{ext}"
 
 
 def main(argv=None) -> None:
@@ -275,6 +291,9 @@ def main(argv=None) -> None:
     ap.add_argument("--flights", type=Path, help="flights table from flights.py (its _legs table must be beside it)")
     ap.add_argument("--day", help="local date (YYYY-MM-DD), from --day-start to the same time next day")
     ap.add_argument("--day-start", default="03:00", help="local start time for --day (default 03:00)")
+    ap.add_argument("--partial", action="store_true",
+                    help="with --day: stop at the first 00:00 UTC (the newest UTC day released so far) and mark "
+                         "the export partial, to be exported again whole once the next UTC day is out")
     ap.add_argument("--start", help="UTC start time, ISO format; ignored with --day")
     ap.add_argument("--end", help="UTC end time, ISO format; ignored with --day")
     ap.add_argument("--categories", default=",".join(AIRLINER_CATEGORIES),
@@ -302,7 +321,10 @@ def main(argv=None) -> None:
         if opts.basemap_only:
             return
     if opts.day:
-        start, end = local_day_window(opts.day, opts.day_start, tz)
+        start, full_end = local_day_window(opts.day, opts.day_start, tz)
+        end = partial_end(start, full_end) if opts.partial else full_end
+    elif opts.partial:
+        ap.error("--partial goes with --day")
     elif opts.start and opts.end:
         start, end = parse_time(opts.start), parse_time(opts.end)
     else:
@@ -352,23 +374,28 @@ def main(argv=None) -> None:
 
     out = opts.out
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob("chunk-*.bin.gz"):
+    for old in [*out.glob("chunk-*.bin.gz"), *out.glob("flights*.json")]:
         old.unlink()
     parts = chunks(tq, xq, yq, alt.astype(np.int64), lg, flight[sel], start, opts.chunk)
     chunk_meta, total = [], 0
     for p in parts:
-        name = f"chunk-{p['index']:02d}.bin.gz"
-        data = gzip.compress(p["body"], 6)
+        data = gzip.compress(p["body"], 6, mtime=0)  # no timestamp: the same chunk keeps the same name
+        name = content_name(f"chunk-{p['index']:02d}", data, ".bin.gz")
         (out / name).write_bytes(data)
         total += len(data)
         chunk_meta.append(dict(file=name, t0=p["t0"], legs=p["legs"], vertices=p["vertices"], bytes=len(data)))
+    flights_name = None
     if flights is not None:
-        (out / "flights.json").write_text(json.dumps(flight_table(flights), separators=(",", ":")))
+        data = json.dumps(flight_table(flights), separators=(",", ":")).encode()
+        flights_name = content_name("flights", data, ".json")
+        (out / flights_name).write_bytes(data)
     meta = dict(version=1, view=opts.view, proj=view["proj"], extent=extent, quant=quant, tz=str(tz),
                 start=start, end=end, chunk_s=opts.chunk, max_seg_s=max_seg, tolerance_m=opts.tolerance,
-                categories=categories, chunks=chunk_meta, flights="flights.json" if flights is not None else None,
+                categories=categories, chunks=chunk_meta, flights=flights_name,
                 counter=dict(t0=start, step=COUNTER_STEP, window=COUNTER_WINDOW, counts=counts),
                 sources=[p.name for p in opts.parquet])
+    if opts.partial:
+        meta.update(partial=True, full_end=full_end)
     (out / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))
     update_index(out.parent)
     log(f"wrote {len(parts)} chunks, {total / 1e6:.1f} MB, to {out}")

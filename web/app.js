@@ -514,8 +514,8 @@ document.fonts.load(`${LABEL_PX}px "B612 Mono"`).then(() => (labelKey = ""));
 
 // ---------------------------------------------------------------- data
 
-async function fetchJSON(url) {
-  const r = await fetch(url);
+async function fetchJSON(url, opts) {
+  const r = await fetch(url, opts);
   if (!r.ok) throw new Error(`${url}: ${r.status}`);
   return r.json();
 }
@@ -597,7 +597,7 @@ async function loadDay(name, T, quiet) {
   const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), dropped: false };
   uploadSelection(d.selTex, new Uint8Array(1));
   const base = `data/${name}/`;
-  const meta = await fetchJSON(base + "meta.json");
+  const meta = await fetchJSON(base + "meta.json", { cache: "no-cache" });  // changes when a partial day is completed
   const flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
   if (d.dropped) return d;
   if (typeof T === "function") T = T(meta);  // a time that needs the export's clock (a link's ?t=)
@@ -627,7 +627,8 @@ function setCurrent(d) {
   state.day = d;
   state.meta = d.meta;
   state.flights = d.flights;
-  $("time").max = Math.floor(d.meta.end - d.meta.start);
+  // a partial day's slider still spans the whole day; the hours not yet released can't be reached
+  $("time").max = Math.floor((d.meta.full_end ?? d.meta.end) - d.meta.start);
   showDay(d.name);
   const params = new URLSearchParams(location.search);
   params.set("data", d.name);
@@ -662,12 +663,25 @@ function fillMenus() {
   $("region").innerHTML = regions.map((r) => `<option value="${r}">${SHORT[r] || regionLabel(r)}</option>`).join("");
 }
 
+const DATE_TITLE = "Day (local time, from 03:00)";
+
+// " · to 7:00 PM": where a partial day's data stops (00:00 UTC), in the clock's style (ISO: always UTC)
+function partialNote(meta) {
+  const end = new Date(meta.end * 1000);
+  const t = state.dates === "iso" ? end.toISOString().slice(11, 16) + "Z"
+    : end.toLocaleTimeString("en-US", { timeZone: meta.tz, hour: "numeric", minute: "2-digit" });
+  return ` · to ${t}`;
+}
+
 // the day button, its neighbours and the grid of days for name's region, and the page title
 function showDay(name) {
   const [date, region] = split(name);
   if ($("region").value !== region) $("region").value = region;
   const dates = regionDates(region), i = dates.indexOf(date);
-  $("date").textContent = dateLabel(date);
+  const meta = state.day && state.day.name === name ? state.day.meta : null;
+  $("date").textContent = dateLabel(date) + (meta && meta.partial ? partialNote(meta) : "");
+  $("date").title = meta && meta.partial ? `${DATE_TITLE}; the rest of this day appears after adsb.lol's next ` +
+    "daily release (usually a few hours after midnight UTC)" : DATE_TITLE;
   $("prev-day").disabled = i <= 0;
   $("next-day").disabled = i < 0 || i >= dates.length - 1;
   buildDays(dates, date);
@@ -1069,7 +1083,11 @@ $("dates").addEventListener("change", (e) => setDates(e.target.value));
     .map((k) => `<span style="left:${((k * 1000) / top) * 100}%">${k ? k + "k" : "0"}</span>`).join("");
 })();
 $("speed").addEventListener("change", (e) => (state.speed = +e.target.value));
-$("time").addEventListener("input", (e) => (state.T = +e.target.value));
+$("time").addEventListener("input", (e) => {
+  const avail = state.meta ? Math.floor(state.meta.end - state.meta.start) : Infinity;
+  if (+e.target.value > avail) e.target.value = avail;  // a partial day: not past where the data stops
+  state.T = +e.target.value;
+});
 // ---------------------------------------------------------------- panels, hiding and idle fade
 
 const ui = $("ui");
@@ -1235,6 +1253,7 @@ function overlays() {
   const slider = $("time");
   if (document.activeElement !== slider) slider.value = Math.floor(state.T);
   slider.style.setProperty("--p", `${(100 * slider.value) / slider.max}%`);  // the played part of the track
+  slider.style.setProperty("--a", `${(100 * (m.end - m.start)) / slider.max}%`);  // the part with data
 }
 
 function draw() {
@@ -1344,7 +1363,7 @@ function frame(now) {
   setDates(params.get("dates"), false);
   let names = [];
   try {
-    names = (await fetchJSON("data/index.json")).datasets;
+    names = (await fetchJSON("data/index.json", { cache: "no-cache" })).datasets;
   } catch {
     if (!params.get("data")) fail("No data/index.json: run scripts/export_web.py first.");
   }

@@ -52,4 +52,25 @@ def test_write_index_lists_folders_with_meta(tmp_path):
         if meta:
             (tmp_path / name / "meta.json").write_text("{}")
     write_index(tmp_path)
-    assert json.loads((tmp_path / "index.json").read_text()) == {"datasets": ["a-eu", "b-us"]}
+    assert json.loads((tmp_path / "index.json").read_text()) == {"datasets": ["a-eu", "b-us"], "partial": []}
+
+
+def test_missing_days_include_local_partial_days_completed_since(tmp_path):
+    from pull_web import missing_days
+    for name, meta in (("a-us", {"partial": True}), ("b-us", {}), ("d-us", {"partial": True})):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "meta.json").write_text(json.dumps(meta))
+    # a-us is complete on the site now; d-us is still partial there
+    assert missing_days(["a-us", "b-us", "c-us", "d-us"], tmp_path, {"d-us"}) == ["a-us", "c-us"]
+
+
+def test_pull_day_replaces_an_older_copy(tmp_path):
+    from pull_web import pull_day
+    old = tmp_path / "d-us"
+    old.mkdir()
+    for f in ("chunk-00-aaaaaaaaaa.bin.gz", "flights-aaaaaaaaaa.json", "meta.json"):
+        (old / f).write_text("old")
+    meta = {"chunks": [{"file": "chunk-00-bbbbbbbbbb.bin.gz"}], "flights": "flights.json"}
+    _, fetch, _ = _site(meta)
+    pull_day("https://x", "d-us", tmp_path, fetch)
+    assert sorted(p.name for p in old.iterdir()) == ["chunk-00-bbbbbbbbbb.bin.gz", "flights.json", "meta.json"]

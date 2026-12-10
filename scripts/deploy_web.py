@@ -17,7 +17,10 @@ files it doesn't already hold. This script builds that map from
     Page files never come from the live list, which doesn't match what was uploaded (about.html is listed as
     /about/index.html, _headers and _redirects are missing);
   - data: the live deploy's /data/ files, overlaid by any local web/data files (local wins), minus --remove;
-  - data/index.json: rebuilt from every export (folder with a meta.json) in the result.
+  - data/index.json: rebuilt from every export (folder with a meta.json) in the result, with the partial ones
+    (from local meta.json files, else the live index) listed again under "partial".
+A day exported here replaces the live day whole (exports name their files by content, so old ones would linger).
+A local partial day that the site already has whole is left out: a stale laptop export never undoes the Action's.
 It stops if a day the live index lists would vanish without --remove, so a short or failed listing can't
 unpublish anything. A laptop with no data at all can deploy a page change safely.
 
@@ -72,8 +75,10 @@ def _day(path: str) -> str | None:
 
 def merge(local: dict[str, str], live: dict[str, str], remove: set[str]) -> dict[str, str]:
     """path -> sha1 of the new deploy, without the index: local page files, live data overlaid by local data,
-    minus the removed days."""
-    out = {p: s for p, s in live.items() if p.startswith("/data/")}
+    minus the removed days. A day exported here (it has a local meta.json) replaces the live day whole, so none of
+    its old content-named files are left behind."""
+    replaced = {_day(p) for p in local if p.endswith("/meta.json")} - {None}
+    out = {p: s for p, s in live.items() if p.startswith("/data/") and _day(p) not in replaced}
     out.update(local)
     return {p: s for p, s in out.items() if p != INDEX and _day(p) not in remove}
 
@@ -90,29 +95,50 @@ def check_kept(live_names: list[str], names: list[str], remove: set[str]) -> Non
 
 
 CHUNKS = range(23, 26)  # hourly chunks in a local day: 23 or 25 when the clocks change
+PARTIAL_CHUNKS = range(1, 26)  # a partial day stops at 00:00 UTC: 16 hours in the US, 21 in Europe (in winter)
+CHUNK_RX = re.compile(r"^/data/([^/]+)/chunk-\d+(?:-[0-9a-f]+)?\.bin\.gz$")
 
 
-def check_complete(files: dict[str, str], names: list[str]) -> None:
-    """Every export has a full set of chunks, so a short live listing can't publish a day with files missing."""
+def check_complete(files: dict[str, str], names: list[str], partial: set[str]) -> None:
+    """Every export has a full set of chunks (a partial day at least one), so a short live listing can't publish
+    a day with files missing."""
     counts = dict.fromkeys(names, 0)
     for p in files:
-        if (m := re.match(r"^/data/([^/]+)/chunk-\d+\.bin\.gz$", p)) and m.group(1) in counts:
+        if (m := CHUNK_RX.match(p)) and m.group(1) in counts:
             counts[m.group(1)] += 1
-    short = [f"{n} ({c} chunks)" for n, c in sorted(counts.items()) if c not in CHUNKS]
+    short = [f"{n} ({c} chunks)" for n, c in sorted(counts.items())
+             if c not in (PARTIAL_CHUNKS if n in partial else CHUNKS)]
     if short:
         raise SystemExit(f"stopping: these exports are incomplete: {', '.join(short)}")
 
 
-def build(web: Path, live: dict[str, str], live_names: list[str], remove: set[str]):
+def local_partial(paths: dict[str, Path]) -> set[str]:
+    """Local exports whose meta.json says they are partial."""
+    out = set()
+    for p, f in paths.items():
+        if p.endswith("/meta.json") and _day(p) and json.loads(f.read_text() or "{}").get("partial"):
+            out.add(_day(p))
+    return out
+
+
+def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: set[str], remove: set[str]):
     """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index."""
     paths = local_files(web) if web.exists() else {}
     # a local export folder counts only once export_web.py has written its meta.json (last)
     paths = {p: f for p, f in paths.items() if _day(p) is None or f"/data/{_day(p)}/meta.json" in paths}
+    mine = local_partial(paths)
+    # never replace a day published whole with a partial export of it (a laptop's, made before the next UTC day)
+    stale = {n for n in mine if n in live_names and n not in live_partial}
+    for n in sorted(stale):
+        print(f"  leaving out local {n}: it is partial, and the site has it whole", file=sys.stderr)
+    paths = {p: f for p, f in paths.items() if _day(p) not in stale}
+    local_days = {_day(p) for p in paths} - {None}
     files = merge({p: sha1(f) for p, f in paths.items()}, live, remove)
     names = index_names(files)
+    partial = {n for n in names if n in (mine - stale if n in local_days else live_partial)}
     check_kept(live_names, names, remove)
-    check_complete(files, names)
-    index = json.dumps({"datasets": names}).encode()
+    check_complete(files, names, partial)
+    index = json.dumps({"datasets": names, "partial": sorted(partial)}).encode()
     files[INDEX] = sha1(index)
     blobs: dict[str, bytes | Path] = {p: f for p, f in paths.items() if p in files}
     blobs[INDEX] = index
@@ -222,8 +248,8 @@ def main(argv=None) -> None:
     remove = set(opts.remove)
     client = Netlify(*credentials())
     live = client.live_files()
-    live_names = livesite.live_index()
-    files, blobs, names = build(opts.web, live, live_names, remove)
+    live_names, live_partial = livesite.live_listing()
+    files, blobs, names = build(opts.web, live, live_names, live_partial, remove)
     have = set(live.values())
     new = sorted(set(names) - set(live_names))
     gone = sorted(set(live_names) - set(names))

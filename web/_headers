@@ -5,3 +5,6 @@
   Cache-Control: public, max-age=86400
 /data/index.json
   Cache-Control: no-cache
+# A day's meta.json changes when a partial day is completed (its chunks and flights get new, content-based names)
+/data/*/meta.json
+  Cache-Control: no-cache

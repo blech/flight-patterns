@@ -27,8 +27,12 @@ import livesite
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def missing_days(names: list[str], data: Path) -> list[str]:
-    return [n for n in names if not (data / n / "meta.json").exists()]
+def missing_days(names: list[str], data: Path, partial: set[str] = frozenset()) -> list[str]:
+    """Published days not here, or here partial while the site (whose partial days are partial) has them whole."""
+    def stale(n):
+        meta = data / n / "meta.json"
+        return not meta.exists() or (n not in partial and json.loads(meta.read_text() or "{}").get("partial"))
+    return [n for n in names if stale(n)]
 
 
 def pull_day(base: str, name: str, data: Path, fetch=livesite.fetch) -> int:
@@ -38,6 +42,9 @@ def pull_day(base: str, name: str, data: Path, fetch=livesite.fetch) -> int:
     meta = json.loads(meta_bytes)
     day = data / name
     day.mkdir(parents=True, exist_ok=True)
+    # an older copy (a partial day pulled before it was completed): meta.json first, so a pull cut short is redone
+    for old in [day / "meta.json", *day.glob("chunk-*.bin.gz"), *day.glob("flights*.json")]:
+        old.unlink(missing_ok=True)
     total = 0
     for file in [c["file"] for c in meta["chunks"]] + [meta["flights"]]:
         body = fetch(f"{url}/{file}")
@@ -48,9 +55,8 @@ def pull_day(base: str, name: str, data: Path, fetch=livesite.fetch) -> int:
 
 
 def write_index(data: Path) -> None:
-    """data/index.json lists every export folder with a meta.json (export_web.update_index's rule)."""
-    names = sorted(p.parent.name for p in data.glob("*/meta.json"))
-    (data / "index.json").write_text(json.dumps({"datasets": names}))
+    """data/index.json lists every export folder with a meta.json, and the partial ones (export_web's rule)."""
+    (data / "index.json").write_text(json.dumps(livesite.index_doc(data)))
 
 
 def main(argv=None) -> None:
@@ -63,12 +69,12 @@ def main(argv=None) -> None:
     ap.add_argument("--dry-run", action="store_true", help="list what would be fetched")
     opts = ap.parse_args(argv)
 
-    names = livesite.live_index(opts.site)
+    names, partial = livesite.live_listing(opts.site)
     if opts.region:
         names = [n for n in names if n.split("-", 3)[-1] in opts.region]
     if opts.since:
         names = [n for n in names if n[:10] >= opts.since]
-    todo = missing_days(names, opts.data)
+    todo = missing_days(names, opts.data, partial)
     regions = sorted({n.split("-", 3)[-1] for n in names})
     basemaps = [f"basemap-{r}.json.gz" for r in regions
                 if opts.force_basemap or not (opts.data / f"basemap-{r}.json.gz").exists()]

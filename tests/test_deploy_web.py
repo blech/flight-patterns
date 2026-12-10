@@ -99,13 +99,13 @@ def test_build_refuses_a_live_day_missing_chunks(tmp_path):
     from deploy_web import build
     live = {**_day("a-us"), **_day("b-us", chunks=10)}
     with pytest.raises(SystemExit, match="b-us"):
-        build(tmp_path / "web", live, ["a-us", "b-us"], set())
+        build(tmp_path / "web", live, ["a-us", "b-us"], set(), set())
 
 
 def test_build_accepts_days_of_23_and_25_hours(tmp_path):
     from deploy_web import build
     live = {**_day("a-us", chunks=23), **_day("b-us", chunks=25)}
-    _, _, names = build(tmp_path / "web", live, ["a-us", "b-us"], set())
+    _, _, names = build(tmp_path / "web", live, ["a-us", "b-us"], set(), set())
     assert names == ["a-us", "b-us"]
 
 
@@ -116,7 +116,7 @@ def test_build_leaves_out_local_folders_without_meta(tmp_path):
     (web / "data" / "a-us").mkdir(parents=True)
     (web / "data" / "a-us" / "chunk-00.bin.gz").write_bytes(b"half-written")
     live = _day("a-us")
-    files, blobs, _ = build(web, live, ["a-us"], set())
+    files, blobs, _ = build(web, live, ["a-us"], set(), set())
     assert files["/data/a-us/chunk-00.bin.gz"] == "a-us0" and "/data/a-us/chunk-00.bin.gz" not in blobs
 
 
@@ -160,9 +160,66 @@ def test_build_adds_the_merged_index(tmp_path):
     for i in range(24):
         (web / "data" / "new-us" / f"chunk-{i:02d}.bin.gz").write_bytes(bytes([i]))
     live = {**_day("old-us"), "/index.html": "stale"}
-    files, blobs, names = build(web, live, ["old-us"], set())
-    index = json.dumps({"datasets": ["new-us", "old-us"]}).encode()
+    files, blobs, names = build(web, live, ["old-us"], set(), set())
+    index = json.dumps({"datasets": ["new-us", "old-us"], "partial": []}).encode()
     assert names == ["new-us", "old-us"]
     assert files["/data/index.json"] == hashlib.sha1(index).hexdigest() and blobs["/data/index.json"] == index
     assert files["/index.html"] == hashlib.sha1(b"page").hexdigest()
     assert files["/data/old-us/meta.json"] == "old-usm" and "/data/old-us/meta.json" not in blobs
+
+
+def test_merge_replaces_a_reexported_day_whole():
+    from deploy_web import merge
+    live = {"/data/d1-us/meta.json": "m", "/data/d1-us/chunk-00-aaaa.bin.gz": "a", "/data/d2-us/meta.json": "n"}
+    local = {"/data/d1-us/meta.json": "m2", "/data/d1-us/chunk-00-bbbb.bin.gz": "b"}
+    assert merge(local, live, set()) == {**local, "/data/d2-us/meta.json": "n"}
+
+
+def test_check_complete_allows_short_partial_days_and_hashed_names():
+    from deploy_web import check_complete
+    files = {"/data/p-us/chunk-00-0123456789.bin.gz": "1", "/data/p-us/meta.json": "m"}
+    check_complete(files, ["p-us"], {"p-us"})
+    with pytest.raises(SystemExit, match="p-us"):
+        check_complete(files, ["p-us"], set())
+    whole = {f"/data/c-us/chunk-{i:02d}-0123456789.bin.gz": str(i) for i in range(24)}
+    check_complete(whole, ["c-us"], set())
+
+
+def _local_day(web, name, chunks, partial):
+    day = web / "data" / name
+    day.mkdir(parents=True)
+    (day / "meta.json").write_text(json.dumps({"partial": True} if partial else {}))
+    for i in range(chunks):
+        (day / f"chunk-{i:02d}-{i:010x}.bin.gz").write_bytes(bytes([i]))
+
+
+def test_build_never_replaces_a_complete_day_with_a_partial_one(tmp_path, capsys):
+    from deploy_web import build
+    web = tmp_path / "web"
+    _local_day(web, "d-us", 3, partial=True)    # a laptop's stale partial export
+    live = _day("d-us")                          # the Action has completed it since
+    files, blobs, names = build(web, live, ["d-us"], set(), set())
+    assert {p: s for p, s in files.items() if p.startswith("/data/d-us/")} == live
+    assert not any(p.startswith("/data/d-us/") for p in blobs)
+    assert "d-us" in capsys.readouterr().err
+    assert json.loads(blobs["/data/index.json"]) == {"datasets": ["d-us"], "partial": []}
+
+
+def test_build_completes_a_partial_live_day(tmp_path):
+    from deploy_web import build
+    web = tmp_path / "web"
+    _local_day(web, "d-us", 24, partial=False)
+    live = {**_day("d-us", chunks=16)}
+    files, blobs, names = build(web, live, ["d-us"], {"d-us"}, set())
+    assert sum(p.startswith("/data/d-us/chunk-") for p in files) == 24
+    assert "/data/d-us/flights.json" not in files      # the live day's old files are gone
+    assert json.loads(blobs["/data/index.json"]) == {"datasets": ["d-us"], "partial": []}
+
+
+def test_build_index_lists_partial_days(tmp_path):
+    from deploy_web import build
+    web = tmp_path / "web"
+    _local_day(web, "p-us", 16, partial=True)
+    live = {**_day("c-us"), **_day("q-us", chunks=21)}
+    files, blobs, names = build(web, live, ["c-us", "q-us"], {"q-us"}, set())
+    assert json.loads(blobs["/data/index.json"]) == {"datasets": ["c-us", "p-us", "q-us"], "partial": ["p-us", "q-us"]}

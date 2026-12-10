@@ -95,3 +95,24 @@ def test_airports_for_view():
     assert len(us) == 50 and ("JFK", pytest.approx(40.64, abs=0.01), pytest.approx(-73.78, abs=0.01)) in us
     eu = airports_for_view(VIEWS["europe"], 10, DB, AVIA)
     assert eu[0][0] == "LHR"
+    ne = airports_for_view(VIEWS["neasia"], 2, DB, AVIA)
+    assert [c for c, _, _ in ne] == ["HND", "ICN"]
+
+
+def test_neasia_ranking_and_areas():
+    from airports import major_airports
+    ne = {a.code: a for a in major_airports("neasia", DB, AVIA)}
+    assert [a.code for a in major_airports("neasia", DB, AVIA, n=3)] == ["HND", "ICN", "NRT"]
+    assert ne["HND"].area == ne["NRT"].area == "HND"                       # Tokyo
+    assert ne["ICN"].area == ne["GMP"].area == "ICN"                       # Seoul
+    assert ne["KIX"].area == ne["ITM"].area == ne["UKB"].area == "KIX"     # Osaka
+    assert ne["CJU"].area == "CJU" and ne["PUS"].area == "PUS"
+    assert major_airports("neasia", DB, AVIA, n=1, by="freight")[0].code == "ICN"
+
+
+def test_region_for():
+    from airports import region_for
+    assert region_for(-74, 40.7) == "us"
+    assert region_for(0, 51.5) == "europe"
+    assert region_for(139.8, 35.6) == "neasia"
+    assert region_for(100, 13) == "europe"   # outside every box: the old east-of-30°W fallback

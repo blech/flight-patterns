@@ -2,11 +2,14 @@
 
 US: busiest airports by passengers in t100.db `airport_dir_year`, grouped by BTS city market (`airport_market`).
 Europe: busiest reporting airports by passengers in t_avia.db `pair_year`, grouped by distance.
+Northeast Asia (neasia: Japan and South Korea): ref/neasia-airports.csv, from MLIT's yearly and KAC's monthly
+tables (scripts/neasia_airports.py), grouped by distance like Europe.
 Coordinates and Olson time zones come from t100.db `openflights_airports`.
 Without ../t100, the committed snapshots in ref/ stand in (scripts/airport_snapshot.py).
 """
 from __future__ import annotations
 
+import csv
 import math
 import sqlite3
 import sys
@@ -29,9 +32,12 @@ def _pick(source: Path, snapshot: Path) -> Path:
 
 T100_DB = _pick(T100_SOURCE, T100_SNAPSHOT)
 T_AVIA_DB = _pick(T_AVIA_SOURCE, T_AVIA_SNAPSHOT)
+NEASIA_CSV = ROOT / "ref" / "neasia-airports.csv"
 
 # Same boxes as traces_to_parquet.py REGIONS (west, south, east, north).
-REGION_BBOX = {"us": (-135.0, 15.0, -55.0, 60.0), "europe": (-30.0, 30.0, 45.0, 72.0)}
+REGION_BBOX = {"us": (-135.0, 15.0, -55.0, 60.0), "europe": (-30.0, 30.0, 45.0, 72.0),
+               "neasia": (118.0, 20.0, 155.0, 50.0)}
+FREIGHT_REGIONS = ("us", "neasia")  # regions with a freight ranking (major_airports(by="freight"))
 US_YEAR, EUROPE_YEAR = 2025, 2024  # newest full year in each database (t_avia's 2025 is UK only)
 
 
@@ -99,6 +105,21 @@ def _busiest_europe(t_avia_db: Path) -> list[tuple[str, int]]:
     return rows
 
 
+def _busiest_neasia(by: str = "passengers", path: Path = NEASIA_CSV) -> list[tuple[str, int]]:
+    col = {"passengers": "passengers", "freight": "cargo_t"}[by]
+    with path.open(encoding="utf-8") as f:
+        rows = [(r["code"], int(r[col] or 0)) for r in csv.DictReader(f)]
+    return sorted(rows, key=lambda r: -r[1])
+
+
+def region_for(lon: float, lat: float) -> str:
+    """The region whose box holds a point: the first of REGION_BBOX, else the US west of 30°W and Europe east."""
+    for region, (w, s, e, n) in REGION_BBOX.items():
+        if w <= lon <= e and s <= lat <= n:
+            return region
+    return "us" if lon < -30 else "europe"
+
+
 def _t_avia_coords(t_avia_db: Path) -> dict[str, tuple]:
     con = connect(t_avia_db)
     rows = con.execute("SELECT code, name, city, latitude, longitude FROM airport_info "
@@ -117,11 +138,16 @@ def _us_markets(t100_db: Path) -> dict[str, tuple[str, str]]:
 
 def major_airports(region: str, t100_db: Path = T100_DB, t_avia_db: Path = T_AVIA_DB, n: int = 100,
                    europe_area_km: float = 60.0, by: str = "passengers") -> list[Airport]:
-    """The n busiest airports in a region, busiest first. by="freight" ranks US airports by freight instead
-    (Europe has passengers only); Airport.passengers then holds the freight figure."""
+    """The n busiest airports in a region, busiest first. by="freight" ranks US and neasia airports by freight
+    instead (Europe has passengers only); Airport.passengers then holds the freight figure."""
     of = _openflights(t100_db)
     w, s, e, nn = REGION_BBOX[region]
-    ranked = _busiest_us(t100_db, by) if region == "us" else _busiest_europe(t_avia_db)
+    if region == "us":
+        ranked = _busiest_us(t100_db, by)
+    elif region == "neasia":
+        ranked = _busiest_neasia(by)
+    else:
+        ranked = _busiest_europe(t_avia_db)
     extra = _t_avia_coords(t_avia_db) if region == "europe" else {}
     out: list[Airport] = []
     missing = []
@@ -150,7 +176,7 @@ def major_airports(region: str, t100_db: Path = T100_DB, t_avia_db: Path = T_AVI
             a.area, a.area_name = markets.get(a.code, (a.code, of[a.code][1]))
             a.area_name = a.area_name or of[a.code][1]
     else:
-        # single-linkage groups within europe_area_km; out is busiest first, so a group's first member names it
+        # single-linkage groups within europe_area_km (also neasia: Tokyo's HND and NRT are 58 km apart); out is busiest first, so a group's first member names it
         parent = list(range(len(out)))
 
         def find(i):
@@ -257,7 +283,7 @@ def airport_info(code: str, t100_db: Path = T100_DB) -> tuple | None:
 
 
 def airports_for_view(view: dict, n: int, t100_db: Path = T100_DB, t_avia_db: Path = T_AVIA_DB) -> list[tuple]:
-    """(code, lat, lon) of the top n airports of the region a view is in (US west of 30°W, else Europe)."""
+    """(code, lat, lon) of the top n airports of the region a view is in (region_for its centre)."""
     w, s, e, nn = view["bbox"]
-    region = "us" if (w + e) / 2 < -30 else "europe"
+    region = region_for((w + e) / 2, (s + nn) / 2)
     return [(a.code, a.lat, a.lon) for a in major_airports(region, t100_db, t_avia_db, n)]

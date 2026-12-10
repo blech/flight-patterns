@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 # the player's day addresses, /<region>/<date>, are all index.html (as web/_redirects has Netlify do)
-ROUTE = re.compile(r"^/(us|europe|world)(/[^?#]*)?(?:[?#].*)?$")
+ROUTE = re.compile(r"^/(us|europe|neasia|world)(/[^?#]*)?(?:[?#].*)?$")
 
 
 class NoCache(http.server.SimpleHTTPRequestHandler):

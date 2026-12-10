@@ -36,7 +36,7 @@
         Visual Guide
     </h2>
     <ul>
-        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners and larger business jets) over the US (or Europe) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up. Light aircraft, helicopters and most military traffic are left out.</li>
+        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners and larger business jets) over the US (or Europe, or Japan and South Korea) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up. Light aircraft, helicopters and most military traffic are left out.</li>
         <li>The pages display a day starting or ending at 3am of the main timezone for the page; that's roughly when things are quietest. The newest day stops at midnight UTC; the rest of the time slider is shaded. The counter is the number of aircraft heard in the previous 90 seconds. Positions are simplified to reduce data size; this means that zooming in, the paths aren't smooth, especially in tight holding patterns or curves..</li>
         <li>Under Display, there is an <b>Altitude</b> colour option, which uses Flightradar24's scheme to tint each aircraft trail, from yellow at ground level through green and blue to more purple or even red at cruising altitude. The map layers can be switched separately: the <b>Coastline</b> (with US state lines), <b>Runways</b> (off, the major airports' as you zoom in, or all of them, which shows land shapes surprisingly well), and a <b>Grid</b> of latitude and longitude. <b>At day’s end</b> sets what happens when 3am is reached; for partial days, it always stops.</li>
     </ul>
@@ -104,7 +104,7 @@
     </h2>
     <ul>
         <li>Aircraft positions: <a href="https://adsb.lol">adsb.lol</a>’s daily <a href="https://github.com/adsblol/globe_history_2026">globe_history</a> releases, collected by volunteer receivers and published under the <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database Licence (ODbL)</a>. The trail data this site loads is derived from it and is likewise available under the ODbL.</li>
-        <li>Airports and routes: the US DOT’s T-100 traffic statistics (busiest airports by passengers and freight), Eurostat airport statistics, and OpenFlights airport locations - see <a href="https://t100.husk.org">t100.husk.org</a>.</li>
+        <li>Airports and routes: the US DOT’s T-100 traffic statistics (busiest airports by passengers and freight), Eurostat airport statistics, Japan’s Ministry of Land, Infrastructure, Transport and Tourism and Korea Airports Corporation passenger figures, and OpenFlights airport locations - see <a href="https://t100.husk.org">t100.husk.org</a>.</li>
         <li>Map: coastlines from <a href="https://www.naturalearthdata.com">Natural Earth</a>, US state lines from the US Census Bureau via us-atlas, runways © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (ODbL).</li>
         <li>Airport codes are set in <a href="https://github.com/polarsys/b612">B612 Mono</a>, under the SIL Open Font Licence.</li>
         <li>After <a href="https://www.aaronkoblin.com/project/flight-patterns/">Aaron Koblin</a>’s <i>Flight Patterns</i>.</li>

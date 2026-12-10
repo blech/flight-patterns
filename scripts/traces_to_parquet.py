@@ -68,6 +68,7 @@ import releases
 REGIONS: dict[str, tuple[float, float, float, float] | None] = {
     "us": (-135.0, 15.0, -55.0, 60.0),
     "europe": (-30.0, 30.0, 45.0, 72.0),
+    "neasia": (118.0, 20.0, 155.0, 50.0),   # Japan and South Korea (airports.REGION_BBOX)
     "world": None,
 }
 

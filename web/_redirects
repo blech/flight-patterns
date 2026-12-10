@@ -8,5 +8,7 @@ https://flight-patterns.netlify.app/*  https://patterns.husk.org/:splat  301!
 /us/*       /index.html  200
 /europe     /index.html  200
 /europe/*   /index.html  200
+/neasia     /index.html  200
+/neasia/*   /index.html  200
 /world      /index.html  200
 /world/*    /index.html  200

@@ -35,7 +35,7 @@ from airports import airport_info, major_airports
 from flightgeo import VIEWS, bbox_view, exposure_scale
 
 AIRLINERS = ["A3", "A4", "A5"]
-REGION_TITLES = {"us": "US", "europe": "Europe"}
+REGION_TITLES = {"us": "US", "europe": "Europe", "neasia": "Northeast Asia"}
 
 
 def render_key(ev) -> str:
@@ -224,7 +224,7 @@ def main(argv=None) -> None:
     events = pd.read_csv(opts.analysis / "events.csv", dtype={"area": str})
     places = pd.read_csv(opts.analysis / "places.csv", dtype={"area": str})
     holds = pd.read_parquet(opts.analysis / "holds_placed.parquet")
-    regions = [r for r in ("us", "europe") if r in set(events["region"]) | set(places["region"])]
+    regions = [r for r in REGION_TITLES if r in set(events["region"]) | set(places["region"])]
     sections = []
     for region in regions:
         dirs = parquet_dirs(opts.parquet, region)

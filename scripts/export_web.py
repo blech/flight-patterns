@@ -12,7 +12,7 @@ Usage:
 The folder above the output (web/data) gets an index.json listing every export, for the player's menu, and a
 basemap-<view>.json.gz shared by every export of that view (written once; --basemap-only rewrites it alone):
 coastline (Natural Earth 50m), US state lines, runways near the top --airports airports by passengers or by
-freight (US; passengers only in Europe) and their IATA labels, every runway in the region (OpenStreetMap, thinned
+freight (US, neasia; passengers only in Europe) and their IATA labels, every runway in the region (OpenStreetMap, thinned
 at 20 m), and the whole-degree grid intersections, in projected metres:
     {"proj", "layers": {"coast"|"states"|"runways"|"runways_all": {"starts": [...], "xy": [x0, y0, x1, y1, ...]}},
      "grid": [x, y, step, east, north, ...],    step 10, 5 or 1: the coarsest whole-degree grid the point lies on;
@@ -198,11 +198,12 @@ def _lines(lines, transformer, box, tol: float) -> dict:
 
 
 def basemap_airports(view: dict, n: int) -> list[tuple[str, float, float, int]]:
-    """(code, lat, lon, rank): the top n by passengers and, in the US, the top n by freight; rank is the better
-    of the two positions, so MEM and SDF rank with ATL and ORD."""
-    region = "us" if (view["bbox"][0] + view["bbox"][2]) / 2 < -30 else "europe"
+    """(code, lat, lon, rank): the top n by passengers and, where there is a freight ranking (US, neasia), the top
+    n by freight; rank is the better of the two positions, so MEM and SDF rank with ATL and ORD."""
+    w, s, e, nn = view["bbox"]
+    region = ap_db.region_for((w + e) / 2, (s + nn) / 2)
     best: dict[str, tuple] = {}
-    for by in ("passengers", "freight") if region == "us" else ("passengers",):
+    for by in ("passengers", "freight") if region in ap_db.FREIGHT_REGIONS else ("passengers",):
         for i, a in enumerate(ap_db.major_airports(region, n=n, by=by)):
             if a.code not in best or i < best[a.code][3]:
                 best[a.code] = (a.code, a.lat, a.lon, i)

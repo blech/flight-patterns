@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from airports import (T100_DB, T_AVIA_DB, Airport, airport_info, km_between, landing_codes, major_airports,
-                      nearest, tz_near)
+                      nearest, tz_near, REGION_BBOX)
 
 AIRLINER_CATEGORIES = ["A3", "A4", "A5"]
 KM_PER_DEG = 111.32
@@ -330,7 +330,7 @@ def main(argv=None) -> None:
         sys.exit("no holds match the categories")
     airports = []
     for region in sorted(holds["region"].unique()):
-        if region in ("us", "europe"):
+        if region in REGION_BBOX:
             airports += major_airports(region, opts.t100_db, opts.t_avia_db, opts.major_n)
     days = parse_days(opts.days)
     pl = places(holds, airports, opts.cluster_km, opts.t100_db)

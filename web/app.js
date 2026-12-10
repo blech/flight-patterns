@@ -1006,7 +1006,6 @@ canvas.addEventListener("dblclick", () => state.meta && fitView(true));
 
 function setPlaying(p) {
   state.playing = p;
-  if (p && $("status").textContent === PARTIAL_END) $("status").textContent = "";
   if (p && new URLSearchParams(location.search).has("t")) {  // the link's moment has passed
     const params = new URLSearchParams(location.search);
     params.delete("t");
@@ -1019,19 +1018,14 @@ $("play").addEventListener("click", () => togglePlay());
 
 // play from the start again if playback stopped at the end of the day (or of the data)
 function togglePlay() {
-  if (!state.playing && state.meta && state.T >= state.meta.end - state.meta.start) {
-    state.T = 0;
-    $("status").textContent = "";
-  }
+  if (!state.playing && state.meta && state.T >= state.meta.end - state.meta.start) state.T = 0;
   setPlaying(!state.playing);
 }
 
-// the end of the current day's data: stop there, saying why if the day is partial
-const PARTIAL_END = "The rest of this day comes with adsb.lol's next release";
+// the end of the current day's data: stop there
 function stopAtEnd(span) {
   state.T = span;
   setPlaying(false);
-  if (state.meta.partial) $("status").textContent = PARTIAL_END;
 }
 
 function setColour(mode) {

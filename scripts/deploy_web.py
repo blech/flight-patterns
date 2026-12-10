@@ -95,13 +95,14 @@ def check_kept(live_names: list[str], names: list[str], remove: set[str]) -> Non
 
 
 CHUNKS = range(23, 26)  # hourly chunks in a local day: 23 or 25 when the clocks change
-PARTIAL_CHUNKS = range(1, 26)  # a partial day stops at 00:00 UTC: 16 hours in the US, 21 in Europe (in winter)
+# a partial day stops at 00:00 UTC: 16 hours in the US (17 in summer), 21 in Europe (22 in summer)
+PARTIAL_CHUNKS = range(15, 24)
 CHUNK_RX = re.compile(r"^/data/([^/]+)/chunk-\d+(?:-[0-9a-f]+)?\.bin\.gz$")
 
 
 def check_complete(files: dict[str, str], names: list[str], partial: set[str]) -> None:
-    """Every export has a full set of chunks (a partial day at least one), so a short live listing can't publish
-    a day with files missing."""
+    """Every export has a full set of chunks (a partial day the hours to 00:00 UTC), so a short live listing
+    can't publish a day with files missing."""
     counts = dict.fromkeys(names, 0)
     for p in files:
         if (m := CHUNK_RX.match(p)) and m.group(1) in counts:

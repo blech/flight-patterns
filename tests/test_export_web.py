@@ -212,3 +212,22 @@ def test_grid_crosses_follow_the_meridians_of_a_conic_projection():
     assert at[-120][1] < 850 and at[-75][1] > 950          # west of it north leans right, east of it left
     for east, north in at.values():
         assert abs((north - east) % 3600 - 900) < 5     # Albers keeps the graticule square
+
+
+def test_reexport_that_dies_leaves_no_meta(tmp_path, monkeypatch):
+    # the old meta.json names files the re-export deletes first: it must go before them, so a half-done folder is
+    # not taken for a finished export (update_web.py and deploy_web.py go by meta.json)
+    import pytest
+    import export_web
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10)
+    out = tmp_path / "web" / "2026-11-13-us"
+    args = [str(src), "-o", str(out), "--start", "2026-11-13T00:00", "--end", "2026-11-13T06:00",
+            "--flights", str(tmp_path / "f.parquet"), "--no-basemap"]
+    main(args)
+
+    def boom(*a, **k):
+        raise RuntimeError("out of memory")
+    monkeypatch.setattr(export_web, "chunks", boom)
+    with pytest.raises(RuntimeError):
+        main(args)
+    assert not (out / "meta.json").exists()

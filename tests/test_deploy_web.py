@@ -177,10 +177,13 @@ def test_merge_replaces_a_reexported_day_whole():
 
 def test_check_complete_allows_short_partial_days_and_hashed_names():
     from deploy_web import check_complete
-    files = {"/data/p-us/chunk-00-0123456789.bin.gz": "1", "/data/p-us/meta.json": "m"}
-    check_complete(files, ["p-us"], {"p-us"})
+    part = {f"/data/p-us/chunk-{i:02d}-0123456789.bin.gz": str(i) for i in range(16)}
+    check_complete(part, ["p-us"], {"p-us"})
     with pytest.raises(SystemExit, match="p-us"):
-        check_complete(files, ["p-us"], set())
+        check_complete(part, ["p-us"], set())
+    short = {f"/data/p-us/chunk-{i:02d}-0123456789.bin.gz": str(i) for i in range(9)}
+    with pytest.raises(SystemExit, match="p-us"):   # a short listing of a partial day is still short
+        check_complete(short, ["p-us"], {"p-us"})
     whole = {f"/data/c-us/chunk-{i:02d}-0123456789.bin.gz": str(i) for i in range(24)}
     check_complete(whole, ["c-us"], set())
 
@@ -196,7 +199,7 @@ def _local_day(web, name, chunks, partial):
 def test_build_never_replaces_a_complete_day_with_a_partial_one(tmp_path, capsys):
     from deploy_web import build
     web = tmp_path / "web"
-    _local_day(web, "d-us", 3, partial=True)    # a laptop's stale partial export
+    _local_day(web, "d-us", 16, partial=True)   # a laptop's stale partial export
     live = _day("d-us")                          # the Action has completed it since
     files, blobs, names = build(web, live, ["d-us"], set(), set())
     assert {p: s for p, s in files.items() if p.startswith("/data/d-us/")} == live

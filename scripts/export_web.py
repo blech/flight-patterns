@@ -374,8 +374,9 @@ def main(argv=None) -> None:
 
     out = opts.out
     out.mkdir(parents=True, exist_ok=True)
-    for old in [*out.glob("chunk-*.bin.gz"), *out.glob("flights*.json")]:
-        old.unlink()
+    # meta.json first: it names the files about to go, and a folder without one counts as unfinished
+    for old in [out / "meta.json", *out.glob("chunk-*.bin.gz"), *out.glob("flights*.json")]:
+        old.unlink(missing_ok=True)
     parts = chunks(tq, xq, yq, alt.astype(np.int64), lg, flight[sel], start, opts.chunk)
     chunk_meta, total = [], 0
     for p in parts:

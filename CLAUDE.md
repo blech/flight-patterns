@@ -41,6 +41,10 @@ parquet/*-us …   (consecutive days, so legs cut at midnight join)
 analysis/flights.parquet, flights_legs.parquet
    │  uv run scripts/render_still.py parquet/2026-11-1[23]-us -o renders/x.png --day 2026-11-12 \
    │      --flights analysis/flights.parquet --route JFK-SFO     (or --from / --into ATL / --airline JBU / --type A388)
+   │  uv run scripts/wind250.py --start 2026-11-12 --end 2026-12-09 -o analysis/lanes/wind250.parquet
+   │  uv run scripts/lanes.py analysis/flights.parquet -o analysis/lanes/ --wind analysis/lanes/wind250.parquet --map 2026-11-17
+   ▼
+analysis/lanes/crossings.parquet, daily.csv, pairs.csv, lanes-<day>.png
 ```
 
 `data/`, `parquet/`, `renders/`, `analysis/` and `inspiration/` (reference video/screenshot of Koblin's original) are gitignored. For a quick movie test, use a short `--start/--end` window and `--width 960`. Each script's docstring has more usage examples; `--help` lists all options. Design and plan for the holding-pattern work: `docs/superpowers/specs/2026-11-21-holding-patterns-design.md`, `docs/superpowers/plans/2026-11-21-holding-patterns.md`.
@@ -70,6 +74,12 @@ analysis/flights.parquet, flights_legs.parquet
 - `flights.py` classifies each end of each leg: `airport` (within 10 km and no more than 2,000 ft above the field, majors first, then any openflights airport), `cut` (00:00 UTC), `edge` (within 50 km of the region box), `low`, or `air` (coverage gap). It joins consecutive legs of one aircraft into a flight unless an `airport` end is between them, the callsign changes, the gap is over 2 h, or the implied speed is over 1,100 km/h (or under 150 km/h for gaps over 30 min: an unseen landing). `--naive` skips joining. It prints a summary for airliners, including the share of US routes with 2025 T-100 service (Canadian and Mexican domestic routes fail that check because T-100 doesn't cover them). For 10 US days: both ends known for 72% of airliner flights (41% naive, before the elevation fix).
 - `flights_legs.parquet` maps (`source` folder name, converter `leg_id`) to `flight_id`, so it joins to points without the per-folder `i << 44` offsets. `airline` is the callsign's ICAO prefix: the operating carrier (SkyWest is SKW whoever it flies for). `type` and `reg` come from readsb's aircraft database.
 - `render_still.py --flights TABLE` with `--route A-B` (both directions), `--from`, `--into`, `--airline`, `--type` (ICAO type designator such as B738; each a comma list; `flights.select_flights`) highlights the chosen flights in amber through the `--holds` path.
+
+## Transcontinental lanes
+
+- `lanes.py`: airliner flights between Northeast (`EAST`: BOS, NYC, PHL, Washington, Baltimore) and West Coast (`WEST`) airports; the latitude, altitude and ground speed where each track first crosses each meridian 120°W–75°W (2.5° steps, not across a gap over 5 min); offset = latitude minus the city pair's great-circle latitude there (+ north). Per flight: mean offset over cruise crossings (above 25,000 ft) between 105°W and 85°W; per local day: median per direction, `sep` = eastbound minus westbound. Days with under half the median day's flights are `partial` (the span's ends) and left out of the summary. `--map DAY` draws the light-theme map, eastbound blue over westbound orange.
+- `wind250.py`: hourly 250 hPa wind from Open-Meteo's historical forecast API (no key, CC BY 4.0) at 1° steps along meridians. `lanes.py --wind` takes the westerly component at 95°W, 12–24 UTC, mean over 42–48°N minus 32–38°N (`u_diff`): positive when the jet is north of the corridor.
+- Finding (28 days, Nov 12 – Dec 9 2026, 11,761 flights): no fixed eastbound/westbound lane over a month (medians within 0.4° of each other), because the lanes swap. Eastbound flights ride the jet and westbound flights avoid it: on jet-north days eastbound runs up to 3° north of westbound, on jet-south days up to 2.9° south; r(`sep`, `u_diff`) = 0.81. Every major pair flips except the Seattle ones (the jet stayed south of them). Eastbound minus westbound ground speed runs 0–155 kt with the wind.
 
 ## Browser player (`web/`)
 

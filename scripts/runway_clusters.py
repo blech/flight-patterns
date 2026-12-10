@@ -15,6 +15,9 @@ B's switches shifted by random offsets (at least 8 h) give by chance, and the me
 For each cluster: the share of quarter-hours in each combination of arrival directions (counting only quarter-hours
 in which every airport is in an episode). Both go to stdout and to pairs-<region>.csv / joint-<region>.csv.
 
+--near KM finds clusters instead of (or as well as) naming them: every pair within KM is tested both ways, and
+pairs where both beat chance at 2 h (p <= 0.01, at least 3 matched) are joined into clusters.
+
 Writes strips-<region>.png: one row per airport, its episodes coloured by the quadrant its arrivals land toward
 (runway numbers on the longer ones), one panel per cluster, in the first airport's local time. --zoom adds one
 strip panel for a cluster and a window (local time) with the midpoint of each changeover marked.
@@ -34,6 +37,8 @@ HOURS = (1, 2, 3)
 MIN_SHIFT_S = 8 * 3600
 SHUFFLES = 500
 BIN_S = 900
+P_MAX = 0.01      # --near: a pair is coupled when both directions beat chance at 2 h with p at most this
+MIN_MATCHED = 3   # ... and at least this many switches matched
 # landing quadrant -> colour, hatch. Four hues can't all be told apart under colour-blindness, so the fourth is hatched
 QUAD = {"NE": ("#6a4ce2", "////"), "SE": ("#f47230", None), "SW": ("#00b894", None), "NW": ("#257de0", None)}
 QUAD_NAMES = {"NE": "toward NE (000–089°)", "SE": "toward SE (090–179°)", "SW": "toward SW (180–269°)",
@@ -103,6 +108,44 @@ def joint(eps: pd.DataFrame, cluster: list[str], t0: float, t1: float) -> pd.Dat
     return out
 
 
+def _km(lat1, lon1, lat2, lon2) -> float:
+    p1, p2 = np.radians(lat1), np.radians(lat2)
+    h = np.sin((p2 - p1) / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(np.radians(lon2 - lon1) / 2) ** 2
+    return float(6371.0 * 2 * np.arcsin(np.sqrt(h)))
+
+
+def near_pairs(sw: pd.DataFrame, km: float, t0: float, t1: float, seed: int = 0) -> pd.DataFrame:
+    """pairs() for every two airports with switches within km of each other, both ways, with their distance."""
+    at = sw.groupby("airport")[["lat", "lon"]].first()
+    rows = []
+    for a, b in itertools.combinations(sorted(at.index), 2):
+        d = _km(at.at[a, "lat"], at.at[a, "lon"], at.at[b, "lat"], at.at[b, "lon"])
+        if d <= km:
+            rows.append(pairs(sw, [a, b], t0, t1, seed).assign(km=round(d)))
+    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+
+
+def coupled(pr: pd.DataFrame, p_max: float = P_MAX, min_matched: int = MIN_MATCHED) -> list[list[str]]:
+    """Clusters: connected airports, joined where both directions of a pair beat chance at 2 h (p <= p_max) with at
+    least min_matched switches matched. Busiest-first order isn't known here, so airports come alphabetically."""
+    ok = pr[(pr["p_2h"] <= p_max) & (pr["matched_2h"] >= min_matched)]
+    both = {frozenset((r.a, r.b)) for r in ok.itertuples()
+            if ((ok["a"] == r.b) & (ok["b"] == r.a)).any()}
+    parent: dict[str, str] = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            x = parent[x]
+        return x
+    for e in both:
+        a, b = sorted(e)
+        parent[find(b)] = find(a)
+    groups: dict[str, list[str]] = {}
+    for x in parent:
+        groups.setdefault(find(x), []).append(x)
+    return sorted((sorted(g) for g in groups.values()), key=lambda g: (-len(g), g))
+
+
 def _strip(ax, eps, aps, tz, lo, hi, label_s, sw=None):
     import matplotlib.dates as mdates
 
@@ -158,7 +201,7 @@ def draw(eps: pd.DataFrame, sw: pd.DataFrame, clusters: list[list[str]], zones: 
     t0, t1 = eps["t0"].min(), eps["t1"].max()
     for ax, (aps, window) in zip(axes[:, 0], panels):
         tz = ZoneInfo(zones[aps[0]])
-        place = zones[aps[0]].split("/")[-1].replace("_", " ")
+        place = zones[aps[0]]
         if window is None:
             lo = datetime.fromtimestamp(t0, tz).replace(tzinfo=None)
             hi = datetime.fromtimestamp(t1, tz).replace(tzinfo=None)
@@ -171,9 +214,10 @@ def draw(eps: pd.DataFrame, sw: pd.DataFrame, clusters: list[list[str]], zones: 
             ax.set_title(f"{'/'.join(aps)}, {lo:%-d %b %H:%M} – {hi:%-d %b %H:%M}: arrival direction, with the midpoint"
                          f" of each changeover (local time, {place})", loc="left", fontsize=11, color="#191919")
     fig.legend(handles=[Patch(facecolor=QUAD[q][0], hatch=QUAD[q][1], edgecolor="white", label=QUAD_NAMES[q])
-                        for q in QUAD], loc="lower center", ncol=4, frameon=False, fontsize=9)
-    fig.text(0.01, 0.005, note, fontsize=8, color="#666666")
-    fig.tight_layout(rect=(0, 0.45 / fig.get_figheight(), 1, 1))
+                        for q in QUAD], loc="lower center", ncol=4, frameon=False, fontsize=9,
+               bbox_to_anchor=(0.5, 0.2 / fig.get_figheight()))
+    fig.text(0.01, 0.05 / fig.get_figheight(), note, fontsize=8, color="#666666")
+    fig.tight_layout(rect=(0, 0.6 / fig.get_figheight(), 1, 1))
     fig.savefig(out)
     plt.close(fig)
 
@@ -188,7 +232,9 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("dir", type=Path, help="runway_flow.py's output folder")
     p.add_argument("--region", required=True)
-    p.add_argument("--cluster", action="append", required=True, help="comma-separated IATA codes; repeat per cluster")
+    p.add_argument("--cluster", action="append", default=[], help="comma-separated IATA codes; repeat per cluster")
+    p.add_argument("--near", type=float, metavar="KM",
+                   help="test every pair of airports within KM; coupled pairs (near-<region>.csv) form the clusters")
     p.add_argument("--zoom", action="append", default=[], help="CODES@START..END in the first airport's local time")
     p.add_argument("-o", "--out", type=Path, help="output folder (default: the input folder)")
     a = p.parse_args(argv)
@@ -199,12 +245,21 @@ def main(argv=None) -> None:
     sw = pd.read_csv(a.dir / f"switches-{a.region}.csv", dtype={"from_dir": str, "to_dir": str})
     eps["dir"] = eps["dir"].str.zfill(2)
     clusters = [[x.strip().upper() for x in c.split(",")] for c in a.cluster]
+    t0, t1 = float(eps["t0"].min()), float(eps["t1"].max())
+    if a.near:
+        near = near_pairs(sw, a.near, t0, t1)
+        near.to_csv(out / f"near-{a.region}.csv", index=False)
+        found = coupled(near)
+        print(f"{len(near) // 2} pairs within {a.near:g} km; coupled: "
+              f"{'; '.join('/'.join(c) for c in found) or 'none'}\n")
+        clusters += [c for c in found if set(c) not in [set(k) for k in clusters]]
+    if not clusters:
+        raise SystemExit("no clusters: give --cluster, or --near KM")
     zooms = [_zoom(z) for z in a.zoom]
     missing = sorted({ap for c in clusters + [z[0] for z in zooms] for ap in c} - set(eps["airport"]))
     if missing:
         raise SystemExit(f"no episodes for {', '.join(missing)}: run runway_flow.py with --airports including them")
     zones = dict(zip(sw["airport"], sw["tz"]))
-    t0, t1 = float(eps["t0"].min()), float(eps["t1"].max())
 
     all_pairs, all_joint = [], []
     for c in clusters:

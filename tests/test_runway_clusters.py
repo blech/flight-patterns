@@ -42,3 +42,16 @@ def test_joint_counts_only_quarter_hours_where_all_are_in_an_episode():
     jt = rc.joint(eps, ["AAA", "BBB"], 0.0, 20 * H)
     got = {(r.AAA, r.BBB): r.quarter_hours for r in jt.itertuples()}
     assert got == {("28", "30"): 40, ("19", "30"): 20}
+
+
+def test_near_pairs_and_coupled_find_the_cluster():
+    rng = np.random.default_rng(2)
+    t0, t1 = 0.0, 27 * DAY
+    a = np.sort(rng.uniform(t0 + DAY, t1 - DAY, 10))
+    sw = pd.concat([_sw("AAA", a).assign(lat=51.47, lon=-0.45), _sw("BBB", a + 600).assign(lat=51.15, lon=-0.19),
+                    _sw("CCC", np.sort(rng.uniform(t0 + DAY, t1 - DAY, 10))).assign(lat=51.88, lon=0.24),
+                    _sw("FAR", a).assign(lat=55.95, lon=-3.37)])
+    near = rc.near_pairs(sw, 120, t0, t1)
+    assert {frozenset((r.a, r.b)) for r in near.itertuples()} == {
+        frozenset(p) for p in [("AAA", "BBB"), ("AAA", "CCC"), ("BBB", "CCC")]}
+    assert rc.coupled(near) == [["AAA", "BBB"]]

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Holding patterns</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+{% include "holding.css" %}
+</style>
+</head>
+<body>
+<h1>Holding patterns{% if days %}, {{ days[0] }} to {{ days[-1] }}{% endif %}</h1>
+<p>Stacks of aircraft flying holding loops at the same time. Each airport area appears once, on the day its stack most
+exceeded its usual (the median of its daily peaks). Each picture starts an hour before the peak and runs until the
+aircraft that held have landed: amber while holding, gold from the hold to the runway. A holding fix belongs to the
+airport most of its aircraft land at; landings elsewhere are listed as diversions. Airliners only. Data: adsb.lol
+(ODbL).</p>
+{% for region in regions %}
+<h2>{{ region.title }} events</h2>
+{% for e in region.events %}
+<div class="event">
+<h3>{{ e.n }}. {{ e.area }}</h3>
+<p class="meta">{{ e.meta }}</p>
+{% if e.landed %}
+<p class="meta">{{ e.landed }}</p>
+{% endif %}
+<img src="{{ e.img }}" alt="Holding patterns near {{ e.area }}">
+{% if e.video %}
+<video controls src="{{ e.video }}" preload="none" poster="{{ e.img }}"></video>
+{% endif %}
+</div>
+{% endfor %}
+{% endfor %}
+<h2>Where holds recur</h2>
+{% for p in places %}
+<h3>{{ p.title }}</h3>
+{% if p.img %}
+<img src="{{ p.img }}" alt="Where holds happened, {{ p.title }}">
+{% endif %}
+<table>
+<tr><th>Nearest</th><th>Area</th><th>Centre</th><th>Days</th><th>Holds</th><th>Aircraft</th><th>Usual peak</th><th>Biggest</th><th>Altitude</th></tr>
+{% for r in p.rows %}
+<tr>{% for c in r %}<td>{{ c }}</td>{% endfor %}</tr>
+{% endfor %}
+</table>
+{% endfor %}
+</body>
+</html>

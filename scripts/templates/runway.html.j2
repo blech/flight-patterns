@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Runway switches</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+{% include "runway.css" %}
+</style>
+<header>
+<h1>Runway switches</h1>
+<p class="meta">When the busiest airports change the direction they land in: the window before each changeover and
+the window after (an hour, longer at night until it holds 20 movements). Arrivals orange, departures blue, other
+traffic below 10,000 ft grey.</p>
+</header>
+<main></main>
+<script type="application/json" id="data">{{ {"regions": regions}|tojson }}</script>
+<script>
+{% include "runway.js" %}
+</script>
+</html>

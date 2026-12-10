@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["datashader>=0.16", "pandas", "pyarrow>=17", "pyproj", "pillow", "numpy", "orjson"]
+# dependencies = ["datashader>=0.16", "pandas", "pyarrow>=17", "pyproj", "pillow", "numpy", "orjson", "jinja2"]
 # ///
 """Build the holding-patterns report: a zoomed still of every event, movies of the best, maps of where holds recur.
 
@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import shutil
-import html
 import re
 import sys
 import time
@@ -27,6 +26,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from PIL import Image
 
+import pages
 import render_movie
 import render_still
 from basemap import AERO_PATH, RUNWAY_CACHE
@@ -144,62 +144,34 @@ def render_places_map(region: str, holds: pd.DataFrame, paths, out: Path, width:
     Image.fromarray(rgb).save(out)
 
 
-CSS = """
-:root { --bg: #ffffff; --fg: #09090b; --muted: #71717a; --line: #d3d3d3; --accent: #e36d2a; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #09090b; --fg: #fafafa; --muted: #a1a1aa; --line: #343436; --accent: #ec863f; }
-}
-@font-face { font-family: "B612 Mono"; src: url("b612-mono.ttf"); }
-body { background: var(--bg); color: var(--fg); font: 15px/1.45 -apple-system, Helvetica, sans-serif;
-       margin: 2em auto; max-width: 1100px; padding: 0 1em; }
-h1, h2, h3 { font-weight: 500; } h3 { margin-bottom: .2em; }
-.event { margin: 2.5em 0; } .meta { color: var(--muted); margin: .2em 0 .6em; }
-img, video { width: 100%; height: auto; display: block; margin: .4em 0; border: 1px solid var(--line); }
-table { border-collapse: collapse; width: 100%; } td, th { padding: .25em .6em; text-align: right;
-       border-bottom: 1px solid var(--line); }
-td:first-child, th:first-child, td:nth-child(2), th:nth-child(2) { text-align: left; }
-td:first-child { font-family: "B612 Mono", ui-monospace, monospace; font-size: .8125rem; }
-th { color: var(--muted); font-weight: 500; }
-"""
 
 
 def _text(v) -> str:
     return "" if v is None or v != v else str(v)
 
 
-def event_html(n: int, ev, img: str, video: str | None) -> str:
+def event_view(n: int, ev, img: str, video: str | None) -> dict:
+    """One event as holding.html.j2 shows it."""
     tz = ZoneInfo(ev.tz)
     peak = datetime.fromtimestamp(ev.peak_t, tz)
     a, b = datetime.fromtimestamp(ev.t_start, tz), datetime.fromtimestamp(ev.t_end, tz)
-    parts_l = [f"Landed: {_text(getattr(ev, 'landings', ''))}"] if _text(getattr(ev, "landings", "")) else []
+    landed = [f"Landed: {_text(getattr(ev, 'landings', ''))}"] if _text(getattr(ev, "landings", "")) else []
     if _text(getattr(ev, "diverted", "")):
-        parts_l.append(f"diverted: {_text(ev.diverted)}")
-    landed_text = html.escape(" · ".join(parts_l))
+        landed.append(f"diverted: {_text(ev.diverted)}")
     other = {0: "no other day above usual", 1: "1 other day above usual"}.get(
         int(ev.other_days_above), f"{int(ev.other_days_above)} other days above usual")
-    parts = [f'<div class="event"><h3>{n}. {html.escape(str(ev.area_name))}</h3>',
-             f'<p class="meta">{peak:%a %-d %b %Y}, peak {peak:%H:%M %Z} — peak {int(ev.peak)} aircraft '
-             f'(usual {fmt_num(ev.usual_peak)}) · {other} · {fmt_alt(ev.alt_min, ev.alt_max)} · '
-             f'shown {a:%H:%M}–{b:%H:%M}</p>',
-             *([f'<p class="meta">{landed_text}</p>'] if landed_text else []),
-             f'<img src="{img}" alt="Holding patterns near {html.escape(str(ev.area_name))}">']
-    if video:
-        parts.append(f'<video controls src="{video}" preload="none" poster="{img}"></video>')
-    parts.append("</div>")
-    return "\n".join(parts)
+    meta = (f"{peak:%a %-d %b %Y}, peak {peak:%H:%M %Z} — peak {int(ev.peak)} aircraft (usual {fmt_num(ev.usual_peak)})"
+            f" · {other} · {fmt_alt(ev.alt_min, ev.alt_max)} · shown {a:%H:%M}–{b:%H:%M}")
+    return dict(n=n, area=str(ev.area_name), meta=meta, landed=" · ".join(landed), img=img, video=video)
 
 
-def places_html(region: str, places: pd.DataFrame, img: str | None, n: int = 30) -> str:
+def places_view(region: str, places: pd.DataFrame, img: str | None, n: int = 30) -> dict:
+    """A region's most frequent holding places as holding.html.j2 shows them."""
     p = places[places["region"] == region].sort_values(["days_with_holds", "holds"], ascending=False).head(n)
-    rows = "\n".join(
-        f"<tr><td>{html.escape(str(r.airport))}</td><td>{html.escape(str(r.area_name))}</td>"
-        f"<td>{r.lat:.2f}, {r.lon:.2f}</td><td>{int(r.days_with_holds)}</td><td>{int(r.holds)}</td>"
-        f"<td>{int(r.aircraft)}</td><td>{fmt_num(r.usual_peak)}</td><td>{int(r.max_peak)}</td>"
-        f"<td>{fmt_alt(r.alt_min, r.alt_max)}</td></tr>" for r in p.itertuples())
-    im = f'<img src="{img}" alt="Where holds happened, {REGION_TITLES.get(region, region)}">' if img else ""
-    return (f"<h3>{REGION_TITLES.get(region, region)}</h3>{im}<table><tr><th>Nearest</th><th>Area</th><th>Centre</th>"
-            f"<th>Days</th><th>Holds</th><th>Aircraft</th><th>Usual peak</th><th>Biggest</th><th>Altitude</th></tr>"
-            f"{rows}</table>")
+    rows = [[str(r.airport), str(r.area_name), f"{r.lat:.2f}, {r.lon:.2f}", int(r.days_with_holds), int(r.holds),
+             int(r.aircraft), fmt_num(r.usual_peak), int(r.max_peak), fmt_alt(r.alt_min, r.alt_max)]
+            for r in p.itertuples()]
+    return dict(title=REGION_TITLES.get(region, region), img=img, rows=rows)
 
 
 def main(argv=None) -> None:
@@ -225,7 +197,7 @@ def main(argv=None) -> None:
     places = pd.read_csv(opts.analysis / "places.csv", dtype={"area": str})
     holds = pd.read_parquet(opts.analysis / "holds_placed.parquet")
     regions = [r for r in ("us", "europe") if r in set(events["region"]) | set(places["region"])]
-    sections = []
+    sections = []  # per region: its title and events
     for region in regions:
         dirs = parquet_dirs(opts.parquet, region)
         top = top_airports(region)
@@ -247,8 +219,8 @@ def main(argv=None) -> None:
                 print(f"{region} #{i} {e.area_name}: movie  ({time.time() - t0:.0f}s)", file=sys.stderr)
                 render_event_movie(e, paths, opts.out / video, opts.movie_width, opts.runway_cache, opts.aero, log,
                                    holds_near(holds, e), top, event_labels(top, holds, e))
-            blocks.append(event_html(i, e, img, video))
-        sections.append(f"<h2>{REGION_TITLES.get(region, region)} events</h2>\n" + "\n".join(blocks))
+            blocks.append(event_view(i, e, img, video))
+        sections.append(dict(title=REGION_TITLES.get(region, region), events=blocks))
 
     place_blocks = []
     for region in regions:
@@ -259,19 +231,10 @@ def main(argv=None) -> None:
             print(f"{region}: map of holds  ({time.time() - t0:.0f}s)", file=sys.stderr)
             render_places_map(region, holds, list(dirs.values()), opts.out / img, opts.map_width, opts.runway_cache,
                               opts.aero, log)
-        place_blocks.append(places_html(region, places, img if (opts.out / img).exists() else None))
-    sections.append("<h2>Where holds recur</h2>\n" + "\n".join(place_blocks))
+        place_blocks.append(places_view(region, places, img if (opts.out / img).exists() else None))
 
     days = sorted({str(d) for d in events.get("day", [])})
-    intro = ("<p>Stacks of aircraft flying holding loops at the same time. Each airport area appears once, on the day "
-             "its stack most exceeded its usual (the median of its daily peaks). Each picture starts an hour before the "
-             "peak and runs until the aircraft that held have landed: amber while holding, gold from the hold to the "
-             "runway. A holding fix belongs to the airport most of its aircraft land at; landings elsewhere are "
-             "listed as diversions. Airliners only. Data: adsb.lol (ODbL).</p>")
-    page = (f"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Holding patterns</title>"
-            f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><style>{CSS}</style></head>"
-            f"<body><h1>Holding patterns{(', ' + days[0] + ' to ' + days[-1]) if days else ''}</h1>{intro}"
-            + "\n".join(sections) + "</body></html>")
+    page = pages.render("holding.html.j2", days=days, regions=sections, places=place_blocks)
     opts.out.mkdir(parents=True, exist_ok=True)
     if FONT.exists() and not (opts.out / "b612-mono.ttf").exists():
         shutil.copy(FONT, opts.out / "b612-mono.ttf")

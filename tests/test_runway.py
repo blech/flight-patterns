@@ -259,3 +259,10 @@ def test_event_entry():
     assert e["player_at"] == "08:55 EST (05:55 PST)"  # the player's clock, and the airport's
     assert event(sw, "b.png", "a.png", {"2026-11-14-us"})["published"] is False
     assert event(sw, "b.png", "a.png", None)["published"] is None  # unknown: not greyed
+
+
+def test_page_data_cannot_close_its_script():
+    import pages
+    page = pages.render("runway.html.j2", regions=[dict(region="us", label="US", airports=[
+        dict(code="XXX", name="</script><b>bold", events=[])])])
+    assert "</script><b>" not in page and page.count("</script>") == 2

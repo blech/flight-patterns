@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["datashader>=0.16", "numpy", "pandas", "pyarrow>=17", "pyproj", "pillow", "orjson"]
+# dependencies = ["datashader>=0.16", "numpy", "pandas", "pyarrow>=17", "pyproj", "pillow", "orjson", "jinja2"]
 # ///
 """Render the hour before and after each runway switch found by runway_flow.py, and a page listing them.
 
@@ -35,6 +35,7 @@ from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 
 import airports as ap
+import pages
 from basemap import draw as draw_basemap, draw_labels
 from flightgeo import VIEWS, bbox_view, extent_for
 from render_still import with_breaks
@@ -161,89 +162,7 @@ def event(sw, before: str, after: str, published: set[str] | None) -> dict:
                 published=None if published is None else data in published)
 
 
-CSS = """
-:root { --bg:#fff; --fg:#09090b; --muted:#71717a; --line:#e4e4e7; --accent:#e36d2a; --hover:#f4f4f5; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg:#09090b; --fg:#fafafa; --muted:#a1a1aa; --line:#27272a; --hover:#18181b; } }
-@font-face { font-family: "B612 Mono"; src: url("B612Mono-Regular.ttf"); }
-body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; margin:2rem auto; max-width:1500px;
-       padding:0 1rem; }
-h1, h2 { font-weight:600; } h2 { margin-top:2rem; }
-a { color:inherit; } .mono, code { font-family:"B612 Mono", ui-monospace, monospace; font-size:13px; }
-.meta { color:var(--muted); } h1 .mono { font-size:inherit; }
-.crumbs { margin-bottom:1rem; } .crumbs a { text-decoration:none; color:var(--muted); } .crumbs a:hover { color:var(--fg); }
-ul.list { list-style:none; padding:0; margin:0; border-top:1px solid var(--line); max-width:46rem; }
-ul.list a { display:flex; gap:1rem; padding:.45rem .5rem; border-bottom:1px solid var(--line); text-decoration:none; }
-ul.list a:hover { background:var(--hover); } ul.list .grow { flex:1; } ul.list .meta { white-space:nowrap; }
-.pair { display:grid; grid-template-columns:1fr 1fr; gap:.5rem; margin:1rem 0; }
-.pair figure { margin:0; } .pair img { width:100%; display:block; } .pair figcaption { color:var(--muted); font-size:13px; }
-@media (max-width:900px) { .pair { grid-template-columns:1fr; } }
-.player { display:inline-block; padding:.4rem .8rem; border:1px solid var(--accent); border-radius:4px;
-          text-decoration:none; } .player:hover { background:var(--accent); color:#fff; }
-.player.off { border-color:var(--line); color:var(--muted); pointer-events:none; }
-.step { float:right; } .step a { text-decoration:none; margin-left:1rem; }
-"""
 
-# The page: airports, then an airport's switches, then one switch. The choice lives in the hash (#SFO,
-# #SFO/2026-11-13T06:10, airport local time) so a switch can be linked to and Back works.
-SCRIPT = r"""
-const DATA = JSON.parse(document.getElementById("data").textContent);
-const main = document.querySelector("main");
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const airports = DATA.regions.flatMap((r) => r.airports);
-const find = (code) => airports.find((a) => a.code === code);
-const crumbs = (...parts) => `<nav class="crumbs">${[`<a href="#">Runway switches</a>`, ...parts].join(" › ")}</nav>`;
-
-function home() {
-  return DATA.regions.map((r) => `<h2>${esc(r.label)}</h2><ul class="list">` + r.airports.map((a) =>
-    `<li><a href="#${esc(a.code)}"><span class="mono">${esc(a.code)}</span><span class="grow">${esc(a.name)}</span>
-     <span class="meta">${a.events.length} switch${a.events.length === 1 ? "" : "es"}</span></a></li>`).join("") +
-    `</ul>`).join("");
-}
-
-function airport(a) {
-  return crumbs(`<span class="mono">${esc(a.code)}</span>`) + `<h1>${esc(a.code)} · ${esc(a.name)}</h1>` +
-    `<ul class="list">` + a.events.map((e) =>
-      `<li><a href="#${esc(a.code)}/${esc(e.id)}"><span class="mono">${esc(e.when)}</span>
-       <span class="mono grow">${esc(e.from)} → ${esc(e.to)}</span><span class="meta">${esc(e.changeover)}</span></a></li>`
-    ).join("") + `</ul>`;
-}
-
-function detail(a, i) {
-  const e = a.events[i], prev = a.events[i - 1], next = a.events[i + 1];
-  const step = (x, label) => x ? `<a href="#${esc(a.code)}/${esc(x.id)}">${label}</a>` : "";
-  const player = e.published === false
-    ? `<span class="player off">${esc(e.data)} isn't in the player</span>`
-    : `<a class="player" href="${esc(e.url)}">Open in the player at ${esc(e.player_at)} ↗</a>`;
-  return crumbs(`<a href="#${esc(a.code)}" class="mono">${esc(a.code)}</a>`, `<span class="mono">${esc(e.when)}</span>`) +
-    `<span class="step">${step(prev, "← earlier")}${step(next, "later →")}</span>` +
-    `<h1><span class="mono">${esc(a.code)} ${esc(e.from)} → ${esc(e.to)}</span> · ${esc(e.span)}</h1>` +
-    `<p class="meta">${esc(e.changeover)} · before <span class="mono">${esc(e.before)}</span>
-     · after <span class="mono">${esc(e.after)}</span></p>` +
-    `<div class="pair">` + ["before", "after"].map((w, k) =>
-      `<figure><img src="${esc(e.stills[k])}" alt="${w}"><figcaption>${w}: ${esc(e.windows[k])}</figcaption></figure>`
-    ).join("") + `</div>` + `<p>${player} <span class="meta mono">${esc(e.url)}</span></p>`;
-}
-
-function route() {
-  const [code, id] = decodeURIComponent(location.hash.slice(1)).split("/");
-  const a = code && find(code);
-  const i = a && id ? a.events.findIndex((e) => e.id === id) : -1;
-  main.innerHTML = i >= 0 ? detail(a, i) : a ? airport(a) : home();
-  document.querySelector("header").hidden = !!a;
-  document.title = ["Runway switches", a && a.code, i >= 0 && a.events[i].when].filter(Boolean).reverse().join(" · ");
-  window.scrollTo(0, 0);
-}
-
-// on a switch, ← and → step through the airport's switches
-document.addEventListener("keydown", (ev) => {
-  const link = document.querySelector(`.step a:${ev.key === "ArrowLeft" ? "first" : "last"}-child`);
-  if ((ev.key === "ArrowLeft" || ev.key === "ArrowRight") && link &&
-      link.textContent.includes(ev.key === "ArrowLeft" ? "earlier" : "later")) location.hash = link.hash;
-});
-addEventListener("hashchange", route);
-route();
-"""
 
 
 def main(argv=None) -> None:
@@ -316,15 +235,7 @@ def main(argv=None) -> None:
     gone = sorted({e["data"] for r in data for x in r["airports"] for e in x["events"] if e["published"] is False})
     if gone:
         print(f"warning: not in the player, so their links are greyed out: {', '.join(gone)}", file=sys.stderr)
-    blob = json.dumps(dict(regions=data), ensure_ascii=False).replace("</", "<\\/")
-    page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Runway switches</title>
-<meta name="viewport" content="width=device-width, initial-scale=1"><style>{CSS}</style>
-<header><h1>Runway switches</h1><p class="meta">When the busiest airports change the direction they land in: the window before each
-changeover and the window after (an hour, longer at night until it holds 20 movements). Arrivals orange, departures
-blue, other traffic below 10,000 ft grey.</p></header>
-<main></main>
-<script type="application/json" id="data">{blob}</script>
-<script>{SCRIPT}</script></html>"""
+    page = pages.render("runway.html.j2", regions=data)
     (a.out / "index.html").write_text(page)
     print(f"-> {a.out / 'index.html'}", file=sys.stderr)
 

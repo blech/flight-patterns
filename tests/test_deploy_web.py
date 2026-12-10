@@ -120,6 +120,33 @@ def test_build_leaves_out_local_folders_without_meta(tmp_path):
     assert files["/data/a-us/chunk-00.bin.gz"] == "a-us0" and "/data/a-us/chunk-00.bin.gz" not in blobs
 
 
+def test_build_only_sends_the_named_data(tmp_path):
+    # a laptop's stale export of a live day stays out; only the new basemap (and the page) goes up
+    from deploy_web import build
+    web = tmp_path / "web"
+    (web / "data" / "a-us").mkdir(parents=True)
+    (web / "index.html").write_text("page")
+    (web / "data" / "basemap-neasia.json.gz").write_bytes(b"map")
+    (web / "data" / "basemap-us.json.gz").write_bytes(b"old map")
+    (web / "data" / "a-us" / "meta.json").write_text("{}")
+    for i in range(24):
+        (web / "data" / "a-us" / f"chunk-{i:02d}.bin.gz").write_bytes(b"stale")
+    live = {**_day("a-us"), "/data/basemap-us.json.gz": "livemap"}
+    files, blobs, names = build(web, live, ["a-us"], set(), set(), only={"basemap-neasia.json.gz"})
+    assert names == ["a-us"]
+    assert files["/data/a-us/chunk-00.bin.gz"] == "a-us0" and "/data/a-us/chunk-00.bin.gz" not in blobs
+    assert files["/data/basemap-us.json.gz"] == "livemap"
+    assert files["/data/basemap-neasia.json.gz"] == hashlib.sha1(b"map").hexdigest()
+    assert files["/index.html"] == hashlib.sha1(b"page").hexdigest()
+
+
+def test_build_only_stops_on_a_name_with_no_local_file(tmp_path):
+    from deploy_web import build
+    (tmp_path / "web").mkdir()
+    with pytest.raises(SystemExit, match="basemap-neasia"):
+        build(tmp_path / "web", _day("a-us"), ["a-us"], set(), set(), only={"basemap-neasia.json.gz"})
+
+
 class SlowNetlify:
     """A Netlify client whose async deploy reports required: [] while still preparing."""
 

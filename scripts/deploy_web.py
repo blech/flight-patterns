@@ -10,6 +10,8 @@ Usage:
     uv run scripts/deploy_web.py --prod           # the live site
     uv run scripts/deploy_web.py --dry-run        # say what would change, deploy nothing
     uv run scripts/deploy_web.py --prod --remove 2026-11-12-us     # take a day down (repeatable)
+    # send only these local data files or days, nothing else from web/data (a new region's basemap, one day)
+    uv run scripts/deploy_web.py --prod --only basemap-neasia.json.gz
 
 How: Netlify deploys are whole-site snapshots described by a map of path -> SHA-1, and Netlify asks only for the
 files it doesn't already hold. This script builds that map from
@@ -22,7 +24,9 @@ files it doesn't already hold. This script builds that map from
 A day exported here replaces the live day whole (exports name their files by content, so old ones would linger).
 A local partial day that the site already has whole is left out: a stale laptop export never undoes the Action's.
 It stops if a day the live index lists would vanish without --remove, so a short or failed listing can't
-unpublish anything. A laptop with no data at all can deploy a page change safely.
+unpublish anything. A laptop with no data at all can deploy a page change safely. With --only, every other local
+data file is ignored: a laptop's web/data can hold old exports of days the Action has since published again.
+The page still comes from this checkout, so deploy from an up-to-date main.
 
 Needs NETLIFY_AUTH_TOKEN (a personal access token) and NETLIFY_SITE_ID (else .netlify/state.json).
 """
@@ -71,6 +75,11 @@ def sha1(data: bytes | Path) -> str:
 def _day(path: str) -> str | None:
     m = DAY_RX.match(path)
     return m.group(1) if m else None
+
+
+def data_name(path: str) -> str | None:
+    """The first segment under /data/: an export's folder name, or a file such as basemap-us.json.gz."""
+    return path.split("/")[2] if path.startswith("/data/") and path.count("/") >= 2 else None
 
 
 def merge(local: dict[str, str], live: dict[str, str], remove: set[str]) -> dict[str, str]:
@@ -122,9 +131,16 @@ def local_partial(paths: dict[str, Path]) -> set[str]:
     return out
 
 
-def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: set[str], remove: set[str]):
-    """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index."""
+def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: set[str], remove: set[str],
+          only: set[str] | None = None):
+    """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index.
+    only: send just these local data files or export folders (by their name under data/); None sends all."""
     paths = local_files(web) if web.exists() else {}
+    if only is not None:
+        found = {data_name(p) for p in paths} & only
+        if found != only:
+            raise SystemExit(f"stopping: no local web/data/{', '.join(sorted(only - found))}")
+        paths = {p: f for p, f in paths.items() if data_name(p) is None or data_name(p) in only}
     # a local export folder counts only once export_web.py has written its meta.json (last)
     paths = {p: f for p, f in paths.items() if _day(p) is None or f"/data/{_day(p)}/meta.json" in paths}
     mine = local_partial(paths)
@@ -243,6 +259,9 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--prod", action="store_true", help="deploy to the live site (default: a draft preview)")
     ap.add_argument("--remove", action="append", default=[], metavar="NAME", help="take this export down; repeatable")
+    ap.add_argument("--only", action="append", metavar="NAME",
+                    help="send only this local data file or export (e.g. basemap-neasia.json.gz, 2026-12-01-us); "
+                         "repeatable; the rest of web/data is ignored")
     ap.add_argument("--dry-run", action="store_true", help="say what would change, deploy nothing")
     ap.add_argument("--web", type=Path, default=ROOT / "web", help="the folder to deploy (default web/)")
     opts = ap.parse_args(argv)
@@ -250,7 +269,8 @@ def main(argv=None) -> None:
     client = Netlify(*credentials())
     live = client.live_files()
     live_names, live_partial = livesite.live_listing()
-    files, blobs, names = build(opts.web, live, live_names, live_partial, remove)
+    files, blobs, names = build(opts.web, live, live_names, live_partial, remove,
+                                set(opts.only) if opts.only else None)
     have = set(live.values())
     new = sorted(set(names) - set(live_names))
     gone = sorted(set(live_names) - set(names))

@@ -52,7 +52,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REGIONS = ["us", "europe"]
+REGIONS = ["us", "europe", "neasia"]
 DAY = timedelta(days=1)
 LOOKBACK = timedelta(days=7)  # --live retries unpublished days this far before the newest published one
 

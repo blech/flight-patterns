@@ -36,9 +36,9 @@
         Visual Guide
     </h2>
     <ul>
-        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners and larger business jets) over the US (or Europe) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up.</li>
-        <li>Light aircraft, helicopters and most military traffic are left out. Days run from 3am (Eastern for the US, London for Europe) to 3am, since flights continue to arrive past midnight; 3am is roughly when the overnight low is. The newest day stops at midnight UTC (7pm Eastern, or 8pm in summer) until adsb.lol publishes the next day’s data, usually a few hours later; the rest of the time slider is shaded until then. The counter is the number of aircraft heard in the previous 90 seconds. Positions are simplified to reduce data size; this produces some angularity in zoomed-in paths.</li>
-        <li>Under Display, there is an <b>Altitude</b> colour option, which uses Flightradar24's scheme to tint each aircraft trail, from yellow at ground level through green and blue to more purple at cruising altitude. The map layers can be switched separately: the <b>Coastline</b> (with US state lines), <b>Runways</b> (off, the major airports' as you zoom in, or all of them, which shows land shapes surprisingly well), and a <b>Grid</b> of latitude and longitude. <b>At day’s end</b> chooses whether playback loops the day, stops, or goes on into the next day, as long as data is available; the newest day, while it is partial, always stops at its end.</li>
+        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners and larger business jets) over the US (or Europe) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up. Light aircraft, helicopters and most military traffic are left out.</li>
+        <li>The pages display a day starting or ending at 3am of the main timezone for the page; that's roughly when things are quietest. The newest day stops at midnight UTC; the rest of the time slider is shaded. The counter is the number of aircraft heard in the previous 90 seconds. Positions are simplified to reduce data size; this means that zooming in, the paths aren't smooth, especially in tight holding patterns or curves..</li>
+        <li>Under Display, there is an <b>Altitude</b> colour option, which uses Flightradar24's scheme to tint each aircraft trail, from yellow at ground level through green and blue to more purple or even red at cruising altitude. The map layers can be switched separately: the <b>Coastline</b> (with US state lines), <b>Runways</b> (off, the major airports' as you zoom in, or all of them, which shows land shapes surprisingly well), and a <b>Grid</b> of latitude and longitude. <b>At day’s end</b> sets what happens when 3am is reached; for partial days, it always stops.</li>
     </ul>
 
     <h2>
@@ -96,7 +96,7 @@
         </tr>
     </table>
     <p>
-        The address names the region and day (for example <code>/us/2026-12-08</code>; just <code>/</code> or <code>/us</code> is always the latest day), and keeps the view settings, the map's position and zoom, and, while paused, the time, so it can be shared to show the same moment. The browser's back and forward buttons step between the days you have looked at.
+        There's a page for each region and date. The map's position, time of day, and zoom, along with the region and date, are also kept in the URL, which means they can be shared, along with display settings.
     </p>
 
     <h2>

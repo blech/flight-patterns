@@ -69,7 +69,6 @@
         <option value="altitude">Altitude</option>
       </select>
     </label>
-    <label title="Coastline and, in the US, state lines"><input type="checkbox" id="coast" checked> Coastline</label>
     <label title="Major: the busiest airports' runways and codes, as you zoom in. All: every runway, at any zoom">Runways
       <select id="runways">
         <option value="off">Off</option>
@@ -77,7 +76,16 @@
         <option value="all">All</option>
       </select>
     </label>
-    <label title="Latitude and longitude every 10°, 5° or 1°, by zoom"><input type="checkbox" id="grid"> Grid</label>
+    <div class="row">
+      <label title="Coastline and, in the US, state lines"><input type="checkbox" id="coast" checked> Coastline</label>
+      <label title="Latitude and longitude every 10°, 5° or 1°, by zoom"><input type="checkbox" id="grid"> Grid</label>
+    </div>
+    <label title="How the day and the clock are written">Dates
+      <select id="dates">
+        <option value="text">Fri, 20 Nov 2026 · 2:35 PM</option>
+        <option value="iso">2026-11-20 19:35Z (UTC)</option>
+      </select>
+    </label>
     <label title="Play on into the following days of the same region, stopping at the last"><input type="checkbox" id="continuous"> Continuous</label>
   </div>
   <datalist id="airports"></datalist>

@@ -60,6 +60,7 @@ const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserv
 
 const state = {
   // meta and flights are the current day's; days holds every loaded day (previous, current, next) in time order
+  dates: "text",  // "text" (Fri, 20 Nov 2026; 2:35 PM) or "iso" (2026-11-20; 14:35)
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
   center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", continuous: false,
   basemap: null, coast: true, runways: "major", grid: false,
@@ -646,7 +647,9 @@ function regionLabel(r) {
   return REGIONS[r] || r;
 }
 
-function dateLabel(date, style = "long") {
+// a day as the Dates setting writes it; text: true always writes it out (screen readers)
+function dateLabel(date, style = "long", text = false) {
+  if (state.dates === "iso" && !text) return date;
   return new Date(date + "T12:00:00Z").toLocaleDateString("en-GB", {
     timeZone: "UTC", weekday: style === "long" ? "short" : undefined, day: "numeric", month: "short", year: "numeric",
   });
@@ -689,7 +692,7 @@ function buildDays(dates, current) {
     const attrs = have.has(key) ? `data-date="${key}"` : "disabled";
     const sel = key === current ? ` aria-current="date"` : "";
     cells.push(`<button type="button" ${attrs}${sel} tabindex="${key === current ? 0 : -1}" ` +
-      `aria-label="${dateLabel(key)}">${month}${n}</button>`);
+      `aria-label="${dateLabel(key, "long", true)}">${month}${n}</button>`);
   }
   $("days-grid").innerHTML = cells.join("");
   // "November – December 2026", or with both years if the span crosses one
@@ -754,9 +757,10 @@ let loadToken = 0;
 // morning, so a time before the start is the next morning's. On the night the clocks go back, the repeated hour
 // takes its first pass.
 let linkTime = null;
+// 1435 or 14:35 is local; a trailing Z (1935Z) makes it UTC, as the ISO clock shows it
 function parseClock(t) {
-  const m = /^(\d{1,2}):?(\d{2})$/.exec(t || "");
-  return m && +m[1] < 24 && +m[2] < 60 ? { h: +m[1], m: +m[2] } : null;
+  const m = /^(\d{1,2}):?(\d{2})(Z?)$/i.exec(t || "");
+  return m && +m[1] < 24 && +m[2] < 60 ? { h: +m[1], m: +m[2], utc: !!m[3] } : null;
 }
 // the zone's offset from UTC at an instant, in ms
 function tzOffset(ms, tz) {
@@ -768,7 +772,15 @@ function tzOffset(ms, tz) {
 }
 // seconds after the export's start for clock time c on its day, or null outside it
 function clockToT(meta, name, c) {
-  const start = meta.start * 1000, local = new Date(start + tzOffset(start, meta.tz));
+  const start = meta.start * 1000;
+  if (c.utc) {  // the first instant at that UTC time from the day's start (a day is 23 to 25 hours, so at most one)
+    const s = new Date(start);
+    let at = Date.UTC(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate(), c.h, c.m);
+    if (at < start) at += 864e5;
+    const T = (at - start) / 1000;
+    return T <= meta.end - meta.start ? T : null;
+  }
+  const local = new Date(start + tzOffset(start, meta.tz));
   const startMin = local.getUTCHours() * 60 + local.getUTCMinutes();
   const [y, mo, d] = split(name)[0].split("-").map(Number);
   const wall = Date.UTC(y, mo - 1, d + (c.h * 60 + c.m < startMin ? 1 : 0), c.h, c.m);
@@ -1036,6 +1048,18 @@ function setContinuous(on) {
 }
 $("continuous").addEventListener("change", (e) => setContinuous(e.target.checked));
 
+// how dates and the clock are written, in the URL as ?dates=iso (the default, text, left out)
+function setDates(mode, write = true) {
+  state.dates = mode === "iso" ? "iso" : "text";
+  $("dates").value = state.dates;
+  if (state.day) showDay(state.day.name);
+  if (!write) return;
+  const params = new URLSearchParams(location.search);
+  state.dates === "iso" ? params.set("dates", "iso") : params.delete("dates");
+  writeQuery(params);
+}
+$("dates").addEventListener("change", (e) => setDates(e.target.value));
+
 // the legend: FR24's bands as a gradient, labelled in thousands of feet
 (function legend() {
   const top = 43000;
@@ -1204,7 +1228,10 @@ function overlays() {
       timeZone: m.tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",
     });
   }
-  $("clock").textContent = clockFmt.format(new Date((m.start + state.T) * 1000));
+  const when = new Date((m.start + state.T) * 1000);
+  // ISO: always UTC, as 2026-11-13 19:35Z; otherwise the region's local time
+  $("clock").textContent = state.dates === "iso" ? when.toISOString().slice(0, 16).replace("T", " ") + "Z"
+    : clockFmt.format(when);
   const slider = $("time");
   if (document.activeElement !== slider) slider.value = Math.floor(state.T);
   slider.style.setProperty("--p", `${(100 * slider.value) / slider.max}%`);  // the played part of the track
@@ -1314,6 +1341,7 @@ function frame(now) {
     grid: params.get("grid") === "1",
   });
   setContinuous(params.get("continuous") === "1");
+  setDates(params.get("dates"), false);
   let names = [];
   try {
     names = (await fetchJSON("data/index.json")).datasets;

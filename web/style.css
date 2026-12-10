@@ -185,6 +185,9 @@ header h1 {
 #ui #days-grid button[aria-current] { border-color: var(--accent); color: var(--accent); }
 #ui #days-grid button:focus-visible { outline: 1px solid #ddd; outline-offset: 1px; }
 .panel { max-width: min(560px, calc(100vw - 40px)); }
+/* Display: one setting a row (Colour; Runways, then the Coastline and Grid switches; Dates; Continuous) */
+#display { flex-direction: column; align-items: flex-start; gap: 6px; }
+#display .row { display: flex; gap: 14px; }
 .hint { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 11px; }
 
 /* ------------------------------------------------------------ overlays */

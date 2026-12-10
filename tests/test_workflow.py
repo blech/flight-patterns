@@ -15,7 +15,7 @@ def test_workflow_triggers():
     wf, on = _load()
     assert on["push"]["branches"] == ["main"]
     assert "web/**" in on["push"]["paths"] and "scripts/deploy_web.py" in on["push"]["paths"]
-    assert sorted(c["cron"] for c in on["schedule"]) == ["0 11 * * *", "0 5 * * *"]
+    assert sorted(c["cron"] for c in on["schedule"]) == ["23 5 * * *", "47 11 * * *", "52 16 * * *"]  # off the hour, when GitHub drops scheduled runs under load
     assert set(on["workflow_dispatch"]["inputs"]) == {"days", "regions"}
     assert wf["concurrency"]["group"] == "update-web" and wf["concurrency"]["cancel-in-progress"] is False
 

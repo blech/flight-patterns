@@ -10,8 +10,10 @@ on:
     branches: [main]
     paths: ["web/**", "scripts/deploy_web.py", "scripts/livesite.py"]
   schedule:
-    - cron: "0 5 * * *"    # adsb.lol releases a UTC day about three hours after it ends
-    - cron: "0 11 * * *"   # again, for a late release; a run with nothing new does nothing
+    # off the hour: GitHub delays or drops scheduled runs at busy times, the start of each hour worst
+    - cron: "23 5 * * *"   # adsb.lol releases a UTC day about three hours after it ends
+    - cron: "47 11 * * *"  # again, for a late release; a run with nothing new does nothing
+    - cron: "52 16 * * *"  # and once more, in case both earlier runs were dropped
   workflow_dispatch:
     inputs:
       days:

@@ -86,7 +86,13 @@
         <option value="iso">2026-11-20 19:35Z (UTC)</option>
       </select>
     </label>
-    <label title="Play on into the following days of the same region, stopping at the last"><input type="checkbox" id="continuous"> Continuous</label>
+    <label title="What playback does at the end of a day. A partial day (the newest, until the next release) always stops">At day's end
+      <select id="end">
+        <option value="loop">Loop the day</option>
+        <option value="stop">Stop</option>
+        <option value="next">Play the next day</option>
+      </select>
+    </label>
   </div>
   <datalist id="airports"></datalist>
   <datalist id="airlines"></datalist>

@@ -8,7 +8,7 @@
 // Basemap (data/basemap-<view>.json.gz): coastline and state lines drawn over the tone-mapped trails with MAX
 // blending (basemap.py's np.maximum compositing), runways and IATA labels (B612 Mono, a 2D canvas on top) fading
 // in as you zoom.
-// Days: each loaded export is a "day" (meta, flights, chunks, its own selection texture). Continuous mode plays on
+// Days: each loaded export is a "day" (meta, flights, chunks, its own selection texture). "Play the next day" plays on
 // into the next export of the same region, preloading it before the end and keeping the previous day loaded for one
 // trail length, so trails run across the join; it stops at the last day available.
 
@@ -30,7 +30,7 @@ const CROSS_PX = 4;     // half the size of a grid cross
 const RUNWAY_ZOOM = 6;  // runways fade in from half this zoom to it
 const LABEL_ZOOM = 3;   // likewise the airport codes
 const LABEL_PX = 12;    // CSS pixels
-const PRELOAD_S = 3 * 3600;  // continuous mode: start loading the next day this long (in data time) before the end
+const PRELOAD_S = 3 * 3600;  // "next day" at the end: start loading the next day this long (in data time) before the end
 
 // Flightradar24's trail colours ("Why does the aircraft's trail change colour?", support.fr24.com): the colour
 // from each altitude up, in feet; white below 300 ft. Interpolated between bands here, since a pixel shows the
@@ -62,7 +62,7 @@ const state = {
   // meta and flights are the current day's; days holds every loaded day (previous, current, next) in time order
   dates: "text",  // "text" (Fri, 20 Nov 2026; 2:35 PM) or "iso" (2026-11-20; 14:35)
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
-  center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", continuous: false,
+  center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", end: "loop",
   basemap: null, coast: true, runways: "major", grid: false,
 };
 
@@ -833,7 +833,7 @@ function nextName(name) {
   return state.names.includes(next) ? next : null;
 }
 
-// Continuous mode, every frame: preload the next day near the end, move onto it at the end (T carries over, so
+// At day's end "next", every frame: preload the next day near the end, move onto it at the end (T carries over, so
 // trails run on), drop the previous day once its trails have faded. Returns false if there is no next day.
 function advanceDays() {
   const d = state.day, span = d.meta.end - d.meta.start;
@@ -1006,6 +1006,7 @@ canvas.addEventListener("dblclick", () => state.meta && fitView(true));
 
 function setPlaying(p) {
   state.playing = p;
+  if (p && $("status").textContent === PARTIAL_END) $("status").textContent = "";
   if (p && new URLSearchParams(location.search).has("t")) {  // the link's moment has passed
     const params = new URLSearchParams(location.search);
     params.delete("t");
@@ -1016,11 +1017,21 @@ function setPlaying(p) {
 
 $("play").addEventListener("click", () => togglePlay());
 
-// play from the start again if continuous mode stopped at the end of the data
+// play from the start again if playback stopped at the end of the day (or of the data)
 function togglePlay() {
-  if (!state.playing && state.continuous && state.meta && !nextName(state.day.name) &&
-      state.T >= state.meta.end - state.meta.start) state.T = 0;
+  if (!state.playing && state.meta && state.T >= state.meta.end - state.meta.start) {
+    state.T = 0;
+    $("status").textContent = "";
+  }
   setPlaying(!state.playing);
+}
+
+// the end of the current day's data: stop there, saying why if the day is partial
+const PARTIAL_END = "The rest of this day comes with adsb.lol's next release";
+function stopAtEnd(span) {
+  state.T = span;
+  setPlaying(false);
+  if (state.meta.partial) $("status").textContent = PARTIAL_END;
 }
 
 function setColour(mode) {
@@ -1053,14 +1064,20 @@ $("coast").addEventListener("change", (e) => setMapLayers({ coast: e.target.chec
 $("runways").addEventListener("change", (e) => setMapLayers({ runways: e.target.value }));
 $("grid").addEventListener("change", (e) => setMapLayers({ grid: e.target.checked }));
 
-function setContinuous(on) {
-  state.continuous = on;
-  $("continuous").checked = on;
+// At the end of a day: loop it, stop, or play on into the next day of the region (stopping after the last).
+// A partial day always stops: its end is only where the released data stops. In the URL as ?end=stop|next (the
+// default, loop, left out); the older ?continuous=1 means next.
+const END_MODES = ["loop", "stop", "next"];
+function setEnd(mode, write = true) {
+  state.end = END_MODES.includes(mode) ? mode : "loop";
+  $("end").value = state.end;
+  if (!write) return;
   const params = new URLSearchParams(location.search);
-  on ? params.set("continuous", "1") : params.delete("continuous");
+  params.delete("continuous");
+  state.end === "loop" ? params.delete("end") : params.set("end", state.end);
   writeQuery(params);
 }
-$("continuous").addEventListener("change", (e) => setContinuous(e.target.checked));
+$("end").addEventListener("change", (e) => setEnd(e.target.value));
 
 // how dates and the clock are written, in the URL as ?dates=iso (the default, text, left out)
 function setDates(mode, write = true) {
@@ -1330,12 +1347,12 @@ function frame(now) {
     const span = state.meta.end - state.meta.start;
     if (state.playing) {
       state.T += dt * state.speed;
-      if (state.continuous) {
-        if (!advanceDays()) {  // the last day available: stop at its end
-          state.T = span;
-          setPlaying(false);
-        }
-      } else if (state.T > span) state.T = 0;
+      if (state.end === "next") {
+        if (!advanceDays()) stopAtEnd(span);  // the last day available
+      } else if (state.T > span) {
+        if (state.end === "stop" || state.meta.partial) stopAtEnd(span);
+        else state.T = 0;
+      }
     }
     state.T = Math.min(Math.max(state.T, 0), state.meta.end - state.meta.start);
     draw();
@@ -1359,7 +1376,7 @@ function frame(now) {
     coast: !noMap && params.get("coast") !== "0", runways: noMap ? "off" : params.get("runways") || "major",
     grid: params.get("grid") === "1",
   });
-  setContinuous(params.get("continuous") === "1");
+  setEnd(params.get("end") || (params.get("continuous") === "1" ? "next" : "loop"), false);
   setDates(params.get("dates"), false);
   let names = [];
   try {

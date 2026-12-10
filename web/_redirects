@@ -2,3 +2,11 @@
 # patterns.husk.org is the primary domain; send the Netlify subdomain there too. Draft and preview deploys
 # (<hash>--flight-patterns.netlify.app) are other hosts, so they still serve their own copy.
 https://flight-patterns.netlify.app/*  https://patterns.husk.org/:splat  301!
+# The player's days live at /<region>/<date> (and /<region> for its latest): all one page, served as index.html
+# (a rewrite: the address stays). Real files win, so /data/... and /about/ are untouched. web/serve.py does the same.
+/us         /index.html  200
+/us/*       /index.html  200
+/europe     /index.html  200
+/europe/*   /index.html  200
+/world      /index.html  200
+/world/*    /index.html  200

@@ -286,9 +286,37 @@ function indexSet(dict, list) {
 
 const FILTERS = ["route", "from", "into", "airline", "type"];
 
-// choices live in the query; the view (position and zoom) in the hash, which every query write keeps
+// The address: the path names the day, /<region>/<date> (/ or /<region> alone: the latest day, which the path
+// keeps saying until a day is picked); the query holds choices (filters, display); the hash the moment and the
+// view, #<time>/<zoom>/<x>/<y> (either part may be left off). Every write keeps the parts it doesn't change.
+function address(path, params, hash) {
+  const q = params.toString();
+  return path + (q ? "?" + q : "") + hash;
+}
 function writeQuery(params) {
-  history.replaceState(null, "", "?" + params.toString() + location.hash);
+  history.replaceState(null, "", address(location.pathname, params, location.hash));
+}
+// how a day change updates the path: push (a new history entry: picked by hand), replace (moved on by playback, or
+// a link rewritten), keep (the path already says it: the first load, back and forward)
+function writePath(name, how) {
+  if (how === "keep") return;
+  const [date, region] = split(name);
+  const params = new URLSearchParams(location.search);
+  params.delete("data");  // the old form, ?data=<date>-<region>
+  history[how === "push" ? "pushState" : "replaceState"](null, "", address(`/${region}/${date}`, params, location.hash));
+}
+// The day the address names: ?data= (the old form), /<region>/<date>, /<region> (its latest) or / (the latest).
+// unlisted: a date or region the index doesn't have (the latest of the region, or overall, is used instead).
+function routeName(names) {
+  const data = new URLSearchParams(location.search).get("data");
+  if (data) return { name: data, rewrite: true };
+  const m = location.pathname.match(/^\/([a-z]+)(?:\/(\d{4}-\d{2}-\d{2}))?\/?$/);
+  const latest = (region) => names.filter((n) => !region || split(n)[1] === region).sort().at(-1);
+  if (!m) return { name: names.at(-1) };
+  const name = m[2] ? `${m[2]}-${m[1]}` : latest(m[1]);
+  if (name && names.includes(name)) return { name };
+  const region = latest(m[1]) ? m[1] : null;
+  return { name: latest(region) || names.at(-1), unlisted: true, path: region ? `/${region}` : "/" };
 }
 
 // Same rules as flights.select_flights: route is either direction; every field given must match.
@@ -384,7 +412,7 @@ async function loadBasemap(view) {
   state.basemap = null;
   let bm;
   try {
-    bm = JSON.parse(new TextDecoder().decode(await fetchGz(`data/basemap-${view}.json.gz`)));
+    bm = JSON.parse(new TextDecoder().decode(await fetchGz(`/data/basemap-${view}.json.gz`)));
   } catch (e) {
     console.warn("no basemap:", e.message || e);
     return;
@@ -596,7 +624,7 @@ function dropDay(d) {
 async function loadDay(name, T, quiet) {
   const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), dropped: false };
   uploadSelection(d.selTex, new Uint8Array(1));
-  const base = `data/${name}/`;
+  const base = `/data/${name}/`;
   const meta = await fetchJSON(base + "meta.json", { cache: "no-cache" });  // changes when a partial day is completed
   const flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
   if (d.dropped) return d;
@@ -623,16 +651,14 @@ async function loadDay(name, T, quiet) {
 }
 
 // make d the current day, keeping the overlays and URL in step
-function setCurrent(d) {
+function setCurrent(d, how = "replace") {
   state.day = d;
   state.meta = d.meta;
   state.flights = d.flights;
   // a partial day's slider still spans the whole day; the hours not yet released can't be reached
   $("time").max = Math.floor((d.meta.full_end ?? d.meta.end) - d.meta.start);
   showDay(d.name);
-  const params = new URLSearchParams(location.search);
-  params.set("data", d.name);
-  writeQuery(params);
+  writePath(d.name, how);
   fillDatalists();
   showSelection();
   loadBasemap(d.meta.view || "us");
@@ -719,7 +745,7 @@ function buildDays(dates, current) {
 function pickDay(date) {
   $("days").hidePopover();
   const name = `${date}-${$("region").value}`;
-  if (name !== state.day.name) loadDataset(name);
+  if (name !== state.day.name) loadDataset(name, "push");
 }
 
 // the previous or next export of this region (also [ and ])
@@ -761,12 +787,12 @@ $("days-grid").addEventListener("keydown", (e) => {
 $("region").addEventListener("change", (e) => {
   const date = split(state.day.name)[0];
   const names = state.names.filter((n) => split(n)[1] === e.target.value).sort();
-  loadDataset(names.includes(`${date}-${e.target.value}`) ? `${date}-${e.target.value}` : names[names.length - 1]);
+  loadDataset(names.includes(`${date}-${e.target.value}`) ? `${date}-${e.target.value}` : names[names.length - 1], "push");
 });
 
 let loadToken = 0;
 
-// ---------------------------------------------------------------- a time in the link: ?t=1435 (or 14:35)
+// ---------------------------------------------------------------- a time in the link: #1435 (or 14:35)
 // Local clock time, as the on-screen clock shows it. The day runs from its start (03:00) to the same time next
 // morning, so a time before the start is the next morning's. On the night the clocks go back, the repeated hour
 // takes its first pass.
@@ -804,7 +830,7 @@ function clockToT(meta, name, c) {
   return T >= 0 && T <= meta.end - meta.start ? T : null;
 }
 
-async function loadDataset(name) {
+async function loadDataset(name, how = "keep") {
   const token = ++loadToken;
   // another date of the same region keeps the view; a new region starts zoomed out (or at the link's view)
   const sameRegion = state.day && split(state.day.name)[1] === split(name)[1];
@@ -817,10 +843,10 @@ async function loadDataset(name) {
   if (token !== loadToken) return dropDay(d);
   state.days = [d];
   state.T = Math.min(at ? d.T : state.T, d.meta.end - d.meta.start);
-  setCurrent(d);
+  setCurrent(d, how);
   applyFilters();  // the form may hold filters from the URL
   fitView(!sameRegion);
-  if (!sameRegion && hashPending) readHash();
+  if (hashPending) readHash();
   hashPending = false;
   await d.loaded;
 }
@@ -860,7 +886,7 @@ function advanceDays() {
       return true;
     }
     state.T -= next.meta.start - d.meta.start;
-    setCurrent(next);
+    setCurrent(next, "replace");
     $("status").textContent = "";
   }
   const i = state.days.indexOf(state.day);
@@ -918,9 +944,10 @@ function clampCenter() {
   noteView();
 }
 
-// The view in the address hash as #zoom/x/y, x and y the centre in km in the region's projection (every day of a
-// region shares it), so a link opens on the same place. Zoomed right out it is left off.
-let hashPending = true;  // the first day loaded takes the view from the link
+// The hash: #<time>/<zoom>/<x>/<y>. The time (1435 local, or 1935Z UTC with ISO dates, as the clock shows it) is
+// written while paused and left off while playing, so a link opens paused at that moment. The view: x and y the
+// centre in km in the region's projection (every day of a region shares it), left off zoomed right out.
+let hashPending = true;  // the next day loaded takes the view from the link (the first load, back and forward)
 let hashTimer = 0;
 function noteView() {
   clearTimeout(hashTimer);
@@ -930,17 +957,59 @@ function writeHash() {
   if (!state.meta) return;
   const [x0, y0, x1, y1] = state.meta.extent;
   const home = state.zoom === 1 && state.center[0] === (x0 + x1) / 2 && state.center[1] === (y0 + y1) / 2;
-  const h = home ? "" : `#${state.zoom.toFixed(2)}/${(state.center[0] / 1000).toFixed(2)}/${(state.center[1] / 1000).toFixed(2)}`;
+  const parts = [];
+  if (!state.playing) parts.push(hashTime());
+  if (!home) parts.push(state.zoom.toFixed(2), (state.center[0] / 1000).toFixed(2), (state.center[1] / 1000).toFixed(2));
+  const h = parts.length ? "#" + parts.join("/") : "";
   if (h !== location.hash) history.replaceState(null, "", location.pathname + location.search + h);
 }
+// the current time as the clock shows it, to the minute; the very end of a day is written as a minute before it,
+// since its clock time (03:00) is also the day's start
+function hashTime() {
+  const m = state.meta;
+  const at = new Date((m.start + Math.min(state.T, m.end - m.start - 60)) * 1000);
+  if (state.dates === "iso") return at.toISOString().slice(11, 16).replace(":", "") + "Z";
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: m.tz, hour: "2-digit", minute: "2-digit",
+    hourCycle: "h23" }).formatToParts(at).map((x) => [x.type, x.value]));
+  return p.hour + p.minute;
+}
+// {time, view} from the hash: one part is a time, three a view, four both
+function parseHash() {
+  const parts = location.hash.slice(1).split("/").filter(Boolean);
+  const num = (s) => /^-?\d+(\.\d+)?$/.test(s);
+  const out = { time: null, view: null };
+  if (parts.length === 1 || parts.length === 4) out.time = parseClock(parts.shift());
+  if (parts.length === 3 && parts.every(num)) out.view = parts.map(Number);
+  return out;
+}
 function readHash() {
-  const m = location.hash.match(/^#(\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)$/);
-  if (!m || !state.meta) return;
-  state.zoom = Math.min(MAX_ZOOM, Math.max(1, +m[1]));
-  state.center = [m[2] * 1000, m[3] * 1000];
+  const v = parseHash().view;
+  if (!v || !state.meta) return;
+  state.zoom = Math.min(MAX_ZOOM, Math.max(1, v[0]));
+  state.center = [v[1] * 1000, v[2] * 1000];
   clampCenter();
 }
-window.addEventListener("hashchange", readHash);
+// an edited hash: go to its view, and to its time (paused there)
+window.addEventListener("hashchange", () => {
+  readHash();
+  const t = parseHash().time;
+  const T = t && state.meta ? clockToT(state.meta, state.day.name, t) : null;
+  if (T !== null) {
+    state.T = T;
+    setPlaying(false);
+  }
+});
+// back and forward between days: the address names the day, its hash the moment and view
+window.addEventListener("popstate", () => {
+  if (!state.day) return;
+  const { name } = routeName(state.names);
+  if (!name || name === state.day.name) return;
+  const at = parseHash().time;
+  linkTime = at;
+  hashPending = true;
+  const playing = state.playing;
+  loadDataset(name, "keep").then(() => setPlaying(!at && playing));
+});
 
 canvas.addEventListener("wheel", (e) => {
   if (!state.meta) return;
@@ -1006,11 +1075,7 @@ canvas.addEventListener("dblclick", () => state.meta && fitView(true));
 
 function setPlaying(p) {
   state.playing = p;
-  if (p && new URLSearchParams(location.search).has("t")) {  // the link's moment has passed
-    const params = new URLSearchParams(location.search);
-    params.delete("t");
-    writeQuery(params);
-  }
+  noteView();  // the time is in the hash only while paused
   $("play").textContent = p ? "❚❚" : "▶";
 }
 
@@ -1098,6 +1163,7 @@ $("time").addEventListener("input", (e) => {
   const avail = state.meta ? Math.floor(state.meta.end - state.meta.start) : Infinity;
   if (+e.target.value > avail) e.target.value = avail;  // a partial day: not past where the data stops
   state.T = +e.target.value;
+  noteView();
 });
 // ---------------------------------------------------------------- panels, hiding and idle fade
 
@@ -1192,6 +1258,7 @@ window.addEventListener("keydown", (e) => {
   } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
     e.preventDefault();
     state.T += e.code === "ArrowRight" ? 300 : -300;
+    noteView();
   }
 });
 
@@ -1374,22 +1441,32 @@ function frame(now) {
   setDates(params.get("dates"), false);
   let names = [];
   try {
-    names = (await fetchJSON("data/index.json", { cache: "no-cache" })).datasets;
+    names = (await fetchJSON("/data/index.json", { cache: "no-cache" })).datasets;
   } catch {
     if (!params.get("data")) fail("No data/index.json: run scripts/export_web.py first.");
   }
-  const name = params.get("data") || names[names.length - 1];
-  if (name && !names.includes(name)) names.push(name);
+  const route = routeName(names);
+  const name = route.name;
+  if (!name) fail("No data to show.");
+  if (!names.includes(name)) names.push(name);  // ?data= naming a local export the index doesn't list
   state.names = names;
+  if (route.unlisted) {  // a day or region with no data: say so, and show the latest instead
+    history.replaceState(null, "", address(route.path, params, location.hash));
+  }
   fillMenus();
   showDay(name);
   if (FILTERS.some((k) => params.get(k))) togglePanel($("toggle-filters"), $("filters"), true);
   resize();
   requestAnimationFrame(frame);
-  // start mid-morning, when the sky is filling up; a link with a time (?t=1435) opens paused there instead
+  // start mid-morning, when the sky is filling up; a link with a time (#1435, or the old ?t=1435) opens paused there
   state.T = 5 * 3600;
-  linkTime = parseClock(params.get("t"));
+  linkTime = parseHash().time || parseClock(params.get("t"));
+  if (params.has("t")) {
+    params.delete("t");
+    writeQuery(params);
+  }
   const paused = !!linkTime;
-  await loadDataset(name);
+  await loadDataset(name, route.rewrite ? "replace" : "keep");
+  if (route.unlisted) $("status").textContent = "No data for that day; showing the latest";
   setPlaying(!paused);
 })().catch((e) => fail(String(e.message || e)));

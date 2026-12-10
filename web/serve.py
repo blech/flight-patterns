@@ -7,15 +7,24 @@ Listens on every interface, IPv6 and IPv4, so localhost works whichever it resol
 """
 import functools
 import http.server
+import re
 import socket
 import sys
 from pathlib import Path
+
+# the player's day addresses, /<region>/<date>, are all index.html (as web/_redirects has Netlify do)
+ROUTE = re.compile(r"^/(us|europe|world)(/[^?#]*)?(?:[?#].*)?$")
 
 
 class NoCache(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def send_head(self):
+        if ROUTE.match(self.path) and not Path(self.translate_path(self.path)).is_file():
+            self.path = "/index.html"
+        return super().send_head()
 
 
 class DualStack(http.server.ThreadingHTTPServer):

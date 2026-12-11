@@ -4,12 +4,9 @@ from datetime import date
 
 import pytest
 
-BASE = "https://github.com/adsblol/globe_history_2026/releases/download"
-
-
-def url(day, kind, part):
+def url(day, kind, part, year=None):
     tag = f"v{day:%Y.%m.%d}-planes-readsb-{kind}-0"
-    return f"{BASE}/{tag}/{tag}.tar.{part}"
+    return f"https://github.com/adsblol/globe_history_{year or day.year}/releases/download/{tag}/{tag}.tar.{part}"
 
 
 def fake_probe(sizes):
@@ -30,6 +27,20 @@ def test_release_staging_bigger():
     d = date(2026, 11, 16)
     tag, _, size = release(d, probe=fake_probe({url(d, "prod", "aa"): 1000, url(d, "staging", "aa"): 1200}))
     assert tag.endswith("staging-0") and size == 1200
+
+
+def test_release_new_years_eve_in_next_repo():
+    from releases import release
+    d = date(2025, 12, 31)  # adsb.lol publishes it in globe_history_2026
+    tag, urls, size = release(d, probe=fake_probe({url(d, "prod", "aa", 2026): 1000}))
+    assert tag == "v2025.12.31-planes-readsb-prod-0" and "globe_history_2026" in urls[0] and size == 1000
+
+
+def test_release_prefers_own_year():
+    from releases import release
+    d = date(2025, 12, 29)  # in both repos
+    _, urls, _ = release(d, probe=fake_probe({url(d, "prod", "aa"): 1000, url(d, "prod", "aa", 2026): 1000}))
+    assert "globe_history_2025" in urls[0]
 
 
 def test_release_missing():

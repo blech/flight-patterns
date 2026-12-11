@@ -38,7 +38,8 @@ All email the address given to `deploy.sh`, at most once an hour each:
 - **error:** the dispatcher couldn't check or start a run (expired token, GitHub down, workflow renamed).
 - **scheduled call failing:** Cloud Scheduler couldn't call the function.
 - **no checks:** nothing logged for 13 hours (the schedule paused or deleted).
-- **updates late:** yesterday not released by 12:00 UTC, or two failed runs and the dispatcher gave up.
+- **updates late:** yesterday not released by 12:00 UTC, two failed runs and the dispatcher gave up, or
+  dispatches for two hours with no run starting.
 
 ## Logs
 

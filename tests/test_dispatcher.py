@@ -21,8 +21,8 @@ def asset(updated: str, state: str = "uploaded") -> dict:
     return {"state": state, "updated_at": stamp(updated)}
 
 
-def rel(assets: list[dict]) -> dict:
-    return {"tag_name": "v2026.12.09-planes-readsb-prod-0", "assets": assets}
+def rel(assets: list[dict], kind: str = "prod") -> dict:
+    return {"tag_name": f"v2026.12.09-planes-readsb-{kind}-0", "assets": assets}
 
 
 def run(created, status: str = "completed", conclusion: str | None = "success", updated=None) -> dict:
@@ -31,7 +31,7 @@ def run(created, status: str = "completed", conclusion: str | None = "success", 
 
 
 READY = rel([asset("03:40"), asset("03:41:24")])           # complete, T = 03:41:24Z
-STAGING_READY = rel([asset("03:30")])
+STAGING_READY = rel([asset("03:30")], kind="staging")
 PROD_UPLOADING = rel([asset("03:40"), asset("03:41", state="new")])
 NOW = utc("04:00")
 AFTER = "03:45"
@@ -73,8 +73,26 @@ def test_decide_waits_then_dispatches():
     assert (d.action, d.state) == ("dispatch", "dispatch")
 
 
-def test_decide_uses_staging_when_prod_is_incomplete():  # Review Focus 2
-    assert decide(DAY, [PROD_UPLOADING, STAGING_READY], [], NOW).action == "dispatch"
+def test_decide_waits_for_prod_while_it_uploads_even_if_staging_is_ready():  # Review Focus 2; final review
+    # the workflow streams prod unless staging is much bigger (releases.py), and stops at prod's first missing
+    # part: dispatching on staging alone would publish a short day
+    d = decide(DAY, [PROD_UPLOADING, STAGING_READY], [], NOW)
+    assert (d.action, d.state) == ("stop", "uploading")
+
+
+def test_decide_uses_staging_only_without_prod():
+    d = decide(DAY, [STAGING_READY], [run("03:35", conclusion="failure")], NOW)
+    assert d.action == "dispatch" and "03:30:00Z" in d.message   # T is staging's
+    d = decide(DAY, [READY, STAGING_READY], [run("03:35", conclusion="failure")], NOW)
+    assert "03:41:24Z" in d.message                               # with prod, prod's T
+
+
+def test_decide_warns_when_a_dispatch_has_had_no_run_for_two_hours():  # final review
+    # GitHub accepting dispatches that never start a run would otherwise loop quietly all morning
+    d = decide(DAY, [READY], [], utc("05:00"))
+    assert (d.action, d.severity, d.late) == ("dispatch", "INFO", False)
+    d = decide(DAY, [READY], [], utc("05:45"))
+    assert (d.action, d.severity, d.late) == ("dispatch", "WARNING", True)
 
 
 def test_decide_counts_only_runs_since_the_release():
@@ -274,3 +292,10 @@ def test_missing_token_is_an_error(monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     assert main.dispatch_update(None)[1] == 500
     assert _lines(capsys)[-1]["severity"] == "ERROR"
+
+
+def test_tick_lists_runs_from_the_same_release_time_as_decide(fake):  # final review
+    fake.release("v2026.12.09-planes-readsb-prod-0", PROD_UPLOADING)
+    fake.release("v2026.12.09-planes-readsb-staging-0", STAGING_READY)
+    assert tick(GitHub("t", fake.open), NOW).state == "uploading"
+    assert not any("/actions/" in u for u in fake.requested)  # nothing ready by decide's rule

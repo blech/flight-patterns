@@ -13,6 +13,7 @@ MAX_FAILED = 2                  # runs concluded failure or timed_out before giv
 MAX_RUNS = 5                    # runs of any kind (cancelled ones too) before giving up on D
 LATE_AT = time(12, 0)           # D still not released at this time (UTC) on D + 1: warn
 TICK = timedelta(minutes=15)    # the Scheduler's interval
+STUCK = timedelta(hours=2)      # dispatching this long after T with no run since: warn
 
 RUNNING = {"queued", "in_progress", "waiting", "requested", "pending"}
 FAILED = {"failure", "timed_out"}
@@ -57,16 +58,27 @@ def _late_tick(day: date, now: datetime) -> bool:
     return start <= now < start + TICK
 
 
+def release_time(releases: list[dict], now: datetime) -> datetime | None:
+    """T for D, from the releases of it that exist, or None while none counts as complete.
+
+    With a prod release, only prod counts: the workflow streams prod unless staging is much bigger
+    (scripts/releases.py) and stops at prod's first missing part, so dispatching on a complete staging while
+    prod uploads would publish a short day. Staging counts only when there is no prod.
+    """
+    prod = [r for r in releases if "-prod-" in r.get("tag_name", "")]
+    ready = [t for state, t in (release_ready(r, now) for r in (prod or releases)) if state == "ready"]
+    return min(ready) if ready else None
+
+
 def decide(day: date, releases: list[dict], runs: list[dict], now: datetime) -> Decision:
     """What to do this tick, from the releases of D that exist and Update data's runs."""
-    ready = [t for state, t in (release_ready(r, now) for r in releases) if state == "ready"]
-    if not ready:
+    t = release_time(releases, now)
+    if t is None:
         state = "uploading" if releases else "waiting"
         late = _late_tick(day, now)
         note = "; adsb.lol is late" if late else ""
         return Decision("stop", state, "WARNING" if late else "INFO", late, f"{day}: {state}{note}")
 
-    t = min(ready)
     since = [r for r in runs if _time(r["created_at"]) >= t]
     head = f"{day}: released {t:%H:%M:%SZ}, {len(since)} run(s) since"
     if any(r["status"] in RUNNING for r in since):
@@ -80,4 +92,8 @@ def decide(day: date, releases: list[dict], runs: list[dict], now: datetime) -> 
         fresh = now - newest < TICK
         return Decision("stop", "giving up", "WARNING" if fresh else "INFO", fresh,
                         f"{head}, {failed} failed; giving up")
+    if not since and now - t >= STUCK:
+        # released two hours ago and still no run: GitHub may be accepting dispatches that start nothing
+        return Decision("dispatch", "dispatch", "WARNING", True,
+                        f"{head}; dispatch, but no run has started in {(now - t) // timedelta(minutes=1)} min")
     return Decision("dispatch", "dispatch", "INFO", False, f"{head}, {failed} failed; dispatch")

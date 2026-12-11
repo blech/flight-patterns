@@ -66,8 +66,10 @@ Let D be yesterday in UTC (the day adsb.lol publishes next).
    minutes before the parts finish uploading (12-09: published 03:38:44Z, `.tar.ab` done 03:41:24Z), and a run
    started in between would stream a short archive, since `releases.release()` stops at the first missing part.
    So: every asset has `state: uploaded`, at least one asset exists, and the newest asset's `updated_at` is at
-   least 10 minutes old; otherwise stop ("D still uploading"). T, below, is that newest `updated_at`. If both
-   prod and staging are complete, take the earlier T. This costs at most one extra tick.
+   least 10 minutes old; otherwise stop ("D still uploading"). T, below, is that newest `updated_at`. This costs at most one extra tick.
+   **When a prod release exists, only prod counts; staging only when there is no prod** (final review): the
+   workflow streams prod unless staging is much bigger (`releases.py`) and stops at prod's first missing part,
+   so dispatching on a complete staging while prod still uploads would publish a short day, never redone.
 2. **Has a run already started since it appeared?** List Update data's runs created at or after T:
    `GET /repos/blech/flight-patterns/actions/workflows/update-data.yml/runs?created=>=T`.
    Any run, however started (dispatcher, manual, a scheduler that comes back to life), counts.
@@ -78,7 +80,9 @@ Let D be yesterday in UTC (the day adsb.lol publishes next).
      share the concurrency group `update-web`, and GitHub keeps one pending run per group, so a push to `main`
      can cancel a dispatched run that was waiting. They are dispatched again, but at most 5 runs of any kind
      are started after T (a cap against loops whatever the cause): at 5, stop ("giving up on D").
-   - Otherwise: start one.
+   - Otherwise: start one. If T is two hours old or more and no run has been seen since, the dispatch also
+     logs a WARNING with the late marker (final review): GitHub accepting dispatches that never start a run
+     would otherwise go round quietly all morning.
 3. **Start a run:** `POST /repos/blech/flight-patterns/actions/workflows/update-data.yml/dispatches` with
    `{"ref": "main"}` and no inputs (the usual run).
 
@@ -99,7 +103,8 @@ lookback.
 - **The schedule:** a Cloud Scheduler job, `*/15 0-12 * * *` in UTC (00:00 to 12:45Z), calling the function with
   an OIDC token from a second service account that may invoke it. The window covers adsb.lol's usual 03:00–05:00Z,
   retries, and the 12:00Z late warning (owner's decision; checking all day was cheap but bought nothing). A
-  release after 12:45Z is dispatched at 00:00Z the next day.
+  release after 12:45Z is not dispatched for itself: the next tick looks at the next day, and that day's run
+  picks D up through `update_web.py`'s 7-day lookback (the late warning will have fired at 12:00Z).
 - **The token:** a GitHub fine-grained personal access token, resource owner `blech`, repository access limited
   to `blech/flight-patterns`, permission Actions: read and write (Metadata: read comes with it). Fine-grained
   tokens can read public repositories such as adsb.lol's. It lives in Secret Manager as

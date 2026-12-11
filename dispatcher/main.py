@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from logic import Decision, decide, release_ready, release_tags
+from logic import Decision, decide, release_tags, release_time
 
 try:
     import functions_framework
@@ -83,10 +83,10 @@ def tick(gh: GitHub, now: datetime) -> Decision:
     day = now.date() - timedelta(days=1)
     releases = [r for r in (gh.get(f"/repos/{repo}/releases/tags/{tag}") for repo, tag in release_tags(day))
                 if r is not None]
-    ready = [t for state, t in (release_ready(r, now) for r in releases) if state == "ready"]
+    t = release_time(releases, now)
     runs = []
-    if ready:
-        since = urllib.parse.quote(">=" + min(ready).strftime("%Y-%m-%dT%H:%M:%SZ"), safe="")
+    if t is not None:
+        since = urllib.parse.quote(">=" + t.strftime("%Y-%m-%dT%H:%M:%SZ"), safe="")
         listing = gh.get(f"{WORKFLOW}/runs?created={since}&per_page=100")
         if listing is None:
             raise DispatchError(f"{WORKFLOW} not found: was update-data.yml renamed?")

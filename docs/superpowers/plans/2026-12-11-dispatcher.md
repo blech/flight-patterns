@@ -26,7 +26,7 @@
 ## Review Focus
 
 1. A release whose JSON has no `assets` key or an empty list (just created, nothing uploaded): "uploading" or "waiting", never a crash or a dispatch. (Task 1 test.)
-2. Prod incomplete but staging complete, or prod missing and staging present: use whichever is complete; with both complete, the earlier T. (Task 1 test.)
+2. Prod incomplete but staging complete: wait for prod (final review; it was "use whichever is complete", which could publish a short day); prod missing and staging present: use staging. (Task 1 test.)
 3. 31 December: the release is in next year's repo; the lookup must try `globe_history_{Y+1}` and not report "waiting" for ever. (Task 1 test.)
 4. The workflow file missing or renamed (404 on the runs list): an ERROR (alert 1), not a quiet "waiting". (Task 2 test.)
 5. "Giving up" must email once, not every 15 minutes until midnight: it is a WARNING only on the tick where the newest run that counted finished within the last 15 minutes; otherwise INFO. (Task 1 test.)

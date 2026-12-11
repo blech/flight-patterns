@@ -121,3 +121,156 @@ def test_decide_warns_once_when_adsblol_is_late():
 def test_decide_message_names_the_day_and_state():
     d = decide(DAY, [READY], [], NOW)
     assert "2026-12-09" in d.message and "dispatch" in d.message
+
+
+# --- GitHub calls and the entry point (dispatcher/main.py) ---
+
+import io
+import json
+import urllib.error
+
+import pytest
+
+import main
+from main import DispatchError, GitHub, tick
+
+RUNS = "/repos/blech/flight-patterns/actions/workflows/update-data.yml/runs"
+
+
+class FakeGitHub:
+    """Stands in for urllib.request.urlopen: answers by path, records what was asked."""
+
+    def __init__(self):
+        self.routes: dict[str, tuple[int, object]] = {}
+        self.requested: list[str] = []
+        self.posted: list[tuple[str, dict]] = []
+        self.failures: list[int] = []   # statuses to answer, once each, before the routes
+        self.always: int | None = None
+
+    def release(self, tag, body, repo="adsblol/globe_history_2026"):
+        self.routes[f"/repos/{repo}/releases/tags/{tag}"] = (200, body)
+
+    def runs(self, runs):
+        self.routes[RUNS] = (200, {"total_count": len(runs), "workflow_runs": runs})
+
+    def runs_status(self, status):
+        self.routes[RUNS] = (status, {"message": "Not Found"})
+
+    def fail_all(self, status):
+        self.always = status
+
+    def fail_once(self, status):
+        self.failures.append(status)
+
+    def open(self, request, timeout=None):
+        url = request.full_url
+        assert url.startswith("https://api.github.com/")
+        path = url[len("https://api.github.com"):]
+        self.requested.append(path)
+        assert request.get_header("Authorization") == "Bearer t"
+        status, body = self.always, {}
+        if status is None and self.failures:
+            status = self.failures.pop(0)
+        if status is None:
+            if request.get_method() == "POST":
+                self.posted.append((path, json.loads(request.data)))
+                status, body = 204, None
+            else:
+                status, body = self.routes.get(path.split("?")[0], (404, {"message": "Not Found"}))
+        if status >= 400:
+            raise urllib.error.HTTPError(url, status, "error", {}, io.BytesIO(json.dumps(body).encode()))
+        response = io.BytesIO(b"" if body is None else json.dumps(body).encode())
+        response.status = status
+        return response
+
+
+@pytest.fixture
+def fake():
+    return FakeGitHub()
+
+
+def test_tick_dispatches_when_ready_and_no_runs(fake):
+    fake.release("v2026.12.09-planes-readsb-prod-0", READY)
+    fake.runs([])
+    d = tick(GitHub("t", fake.open), NOW)
+    assert d.state == "dispatch"
+    assert fake.posted == [("/repos/blech/flight-patterns/actions/workflows/update-data.yml/dispatches",
+                            {"ref": "main"})]
+    (runs_url,) = [u for u in fake.requested if u.startswith(RUNS)]
+    assert "created=%3E%3D2026-12-10T03%3A41%3A24Z" in runs_url  # runs since T only
+
+
+def test_tick_does_not_dispatch_while_a_run_is_going(fake):
+    fake.release("v2026.12.09-planes-readsb-prod-0", READY)
+    fake.runs([run(AFTER, status="in_progress", conclusion=None)])
+    assert tick(GitHub("t", fake.open), NOW).state == "running"
+    assert fake.posted == []
+
+
+def test_tick_does_not_list_runs_while_waiting(fake):
+    assert tick(GitHub("t", fake.open), NOW).state == "waiting"
+    assert not any("/actions/" in u for u in fake.requested)
+    assert fake.posted == []
+
+
+def test_missing_workflow_is_an_error(fake):  # Review Focus 4
+    fake.release("v2026.12.09-planes-readsb-prod-0", READY)
+    fake.runs_status(404)
+    with pytest.raises(DispatchError):
+        tick(GitHub("t", fake.open), NOW)
+
+
+def test_auth_failure_is_an_error(fake):
+    fake.fail_all(401)
+    with pytest.raises(DispatchError):
+        GitHub("t", fake.open).get("/x")
+
+
+def test_server_errors_are_retried_once(fake):
+    fake.routes["/x"] = (200, {"ok": True})
+    fake.fail_once(502)
+    assert GitHub("t", fake.open).get("/x") == {"ok": True}
+    fake.fail_once(502)
+    fake.fail_once(503)
+    with pytest.raises(DispatchError):
+        GitHub("t", fake.open).get("/x")
+
+
+def _lines(capsys):
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+def test_entry_point_answers_500_and_logs_error(monkeypatch, capsys, fake):
+    fake.fail_all(401)
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(main, "_opener", fake.open)
+    monkeypatch.setattr(main, "_now", lambda: NOW)
+    body, code = main.dispatch_update(None)
+    (line,) = _lines(capsys)
+    assert code == 500 and line["severity"] == "ERROR" and line["marker"] == "fp-dispatch-tick"
+
+
+def test_entry_point_logs_one_info_line_a_tick(monkeypatch, capsys, fake):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(main, "_opener", fake.open)
+    monkeypatch.setattr(main, "_now", lambda: NOW)
+    body, code = main.dispatch_update(None)
+    (line,) = _lines(capsys)
+    assert code == 200 and line["severity"] == "INFO" and line["marker"] == "fp-dispatch-tick"
+    assert "waiting" in body and "2026-12-09" in line["message"]
+
+
+def test_late_decision_carries_the_late_marker(monkeypatch, capsys, fake):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(main, "_opener", fake.open)
+    monkeypatch.setattr(main, "_now", lambda: utc("12:03"))
+    assert main.dispatch_update(None)[1] == 200
+    lines = _lines(capsys)
+    assert {line["marker"] for line in lines} == {"fp-dispatch-tick", "fp-dispatch-late"}
+    assert [line["severity"] for line in lines if line["marker"] == "fp-dispatch-late"] == ["WARNING"]
+
+
+def test_missing_token_is_an_error(monkeypatch, capsys):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    assert main.dispatch_update(None)[1] == 500
+    assert _lines(capsys)[-1]["severity"] == "ERROR"

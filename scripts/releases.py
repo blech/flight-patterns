@@ -1,7 +1,9 @@
 """adsb.lol daily releases on GitHub: find a day's archive and stream its trace files without storing it.
 
 Each day is published as a tar of readsb's globe_history folder, split into parts (.tar.aa, .tar.ab, …), in
-github.com/adsblol/globe_history_YYYY, usually about three hours after the UTC day ends. Ported from plane-view's
+github.com/adsblol/globe_history_YYYY, usually about three hours after the UTC day ends. YYYY is the year of
+publication, not of the data: 31 December is only in the next year's repo (and the last few days of December in
+both), so late-December days fall back to it. Ported from plane-view's
 sources/archive.py: download links are probed directly (no GitHub API, which allows 60 requests an hour), and
 staging is used only when clearly bigger than prod (prod was down that day).
 """
@@ -37,10 +39,19 @@ def probe(url: str) -> int:
 
 def release(day: date, probe: Callable[[str], int] = probe) -> tuple[str, list[str], int] | None:
     """(tag, part URLs in order, total bytes) for a day, or None if nothing is published."""
+    years = [day.year] + ([day.year + 1] if day.month == 12 and day.day >= 20 else [])
+    for year in years:
+        found = _release_in(day, year, probe)
+        if found is not None:
+            return found
+    return None
+
+
+def _release_in(day: date, year: int, probe: Callable[[str], int]) -> tuple[str, list[str], int] | None:
     best = None
     for kind in ("prod", "staging"):
         tag = f"v{day:%Y.%m.%d}-planes-readsb-{kind}-0"
-        base = f"https://github.com/adsblol/globe_history_{day.year}/releases/download/{tag}/{tag}.tar"
+        base = f"https://github.com/adsblol/globe_history_{year}/releases/download/{tag}/{tag}.tar"
         urls, size = [], 0
         for suffix in PARTS:
             n = probe(f"{base}.{suffix}")

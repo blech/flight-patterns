@@ -1,0 +1,25 @@
+{
+  "displayName": "Flight Patterns dispatcher: error",
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "The dispatcher logged an error",
+      "conditionMatchedLog": {
+        "filter": "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"flight-patterns-dispatcher\" AND severity>=ERROR"
+      }
+    }
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": {
+      "period": "3600s"
+    },
+    "autoClose": "86400s"
+  },
+  "notificationChannels": [
+    "__CHANNEL__"
+  ],
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "The dispatcher couldn't check or start the update, so the site will stop updating. Most likely the GitHub token has expired: see dispatcher/README.md (Rotating the token). The log entry says what failed."
+  }
+}

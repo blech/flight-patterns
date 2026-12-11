@@ -1,0 +1,25 @@
+{
+  "displayName": "Flight Patterns dispatcher: updates late",
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "adsb.lol late, or the dispatcher gave up",
+      "conditionMatchedLog": {
+        "filter": "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"flight-patterns-dispatcher\" AND jsonPayload.marker=\"fp-dispatch-late\""
+      }
+    }
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": {
+      "period": "3600s"
+    },
+    "autoClose": "86400s"
+  },
+  "notificationChannels": [
+    "__CHANNEL__"
+  ],
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "Either adsb.lol hadn't released yesterday's data by 12:00 UTC, or Update data failed twice and the dispatcher gave up for the day. The log line says which. The next day's run catches up on missed days (it looks back a week)."
+  }
+}

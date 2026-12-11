@@ -1,0 +1,30 @@
+{
+  "displayName": "Flight Patterns dispatcher: no checks",
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "No dispatcher checks for 13 hours",
+      "conditionAbsent": {
+        "filter": "metric.type=\"logging.googleapis.com/user/fp_dispatch_ticks\" AND resource.type=\"cloud_run_revision\"",
+        "duration": "46800s",
+        "aggregations": [
+          {
+            "alignmentPeriod": "3600s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM"
+          }
+        ]
+      }
+    }
+  ],
+  "alertStrategy": {
+    "autoClose": "86400s"
+  },
+  "notificationChannels": [
+    "__CHANNEL__"
+  ],
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "The dispatcher hasn't run for 13 hours (it runs every 15 minutes, 00:00 to 12:45 UTC). The Cloud Scheduler job flight-patterns-dispatch may be paused or deleted: run dispatcher/deploy.sh again."
+  }
+}

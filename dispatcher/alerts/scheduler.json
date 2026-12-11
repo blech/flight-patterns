@@ -1,0 +1,25 @@
+{
+  "displayName": "Flight Patterns dispatcher: scheduled call failing",
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "Cloud Scheduler's call failed",
+      "conditionMatchedLog": {
+        "filter": "resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"flight-patterns-dispatch\" AND severity>=ERROR"
+      }
+    }
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": {
+      "period": "3600s"
+    },
+    "autoClose": "86400s"
+  },
+  "notificationChannels": [
+    "__CHANNEL__"
+  ],
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "Cloud Scheduler couldn't call the dispatcher, or the call failed. Check the job flight-patterns-dispatch (us-west1) and the function's permissions; dispatcher/deploy.sh sets them up again."
+  }
+}

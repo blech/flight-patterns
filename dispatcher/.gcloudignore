@@ -1,0 +1,6 @@
+# only the function is uploaded
+deploy.sh
+alerts/
+README.md
+.gcloudignore
+__pycache__/

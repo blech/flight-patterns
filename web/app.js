@@ -666,7 +666,7 @@ function setCurrent(d, how = "replace") {
 
 // ---------------------------------------------------------------- day menus: exports are named <date>-<region>
 
-const REGIONS = { us: "United States", europe: "Europe", neasia: "Northeast Asia", world: "World" };
+const REGIONS = { us: "United States", europe: "Europe", neasia: "Japan & Korea", world: "World" };
 const SHORT = { us: "US" };  // in the region menu
 const split = (name) => [name.slice(0, 10), name.slice(11)];
 

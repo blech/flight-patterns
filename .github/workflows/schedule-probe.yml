@@ -1,0 +1,14 @@
+# Temporary: does this repository run any schedule at all? Prints the time and nothing else.
+# Delete once it has run (update-data.yml's schedule had never fired).
+name: Schedule probe
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: date -u

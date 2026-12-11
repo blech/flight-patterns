@@ -189,3 +189,55 @@ def test_export_batch_reads_one_day_at_a_time_when_asked(monkeypatch):
     assert cmd[-2:] == ["-j", "1"]
     (cmd,) = _flights_cmds(monkeypatch)
     assert "-j" not in cmd
+
+
+def test_utc_days_east_and_west_of_greenwich():
+    from update_web import utc_days
+    d = date(2026, 12, 8)
+    assert utc_days("us", d) == [d, date(2026, 12, 9)]
+    assert utc_days("europe", d) == [d, date(2026, 12, 9)]
+    assert utc_days("europe", date(2026, 7, 8)) == [date(2026, 7, 8), date(2026, 7, 9)]   # BST: 02:00 UTC
+    assert utc_days("neasia", d) == [date(2026, 12, 7), d]                               # 03:00 JST = 18:00 UTC
+
+
+def test_region_time_zones_match_the_views():
+    from flightgeo import VIEWS
+    from update_web import REGION_TZ, REGIONS
+    assert all(REGION_TZ[r] == VIEWS[r]["tz"] for r in REGIONS)
+
+
+def test_to_export_japan_reads_the_utc_day_before():
+    # UTC files to 12-09: local 12-09 (18:00 UTC 12-08 to 18:00 UTC 12-09) is whole; 12-10 starts in 12-09: partial
+    from update_web import to_export
+    converted = days("2026-12-06", "2026-12-09")
+    assert to_export(converted, set(), set(), "neasia") == \
+        full(days("2026-12-07", "2026-12-09")) + [(date(2026, 12, 10), True)]
+    assert to_export(converted, days("2026-12-07", "2026-12-09"), {date(2026, 12, 10)}, "neasia") == []
+
+
+def test_plan_live_japan_backfill_and_nightly():
+    from update_web import plan_live
+    rng = (date(2026, 12, 7), date(2026, 12, 9))
+    assert plan_live({}, {}, date(2026, 12, 9), ["neasia"], rng, 14, False)["neasia"] == \
+        full(days("2026-12-07", "2026-12-09"))
+    p = plan_live({"neasia": days("2026-12-07", "2026-12-09")}, {}, date(2026, 12, 10), ["neasia"], None, 14, False)
+    assert p["neasia"] == [(date(2026, 12, 10), False), (date(2026, 12, 11), True)]
+
+
+def test_batches_japan_span_the_utc_days_before():
+    from update_web import batches
+    converted = days("2026-12-01", "2026-12-09")
+    ((run, span),) = batches(full(days("2026-12-07", "2026-12-09")), converted, 7, "neasia")
+    assert span == sorted(days("2026-12-05", "2026-12-09"))
+
+
+def test_export_batch_japan_folders(monkeypatch):
+    import types
+    import update_web
+    cmds = []
+    monkeypatch.setattr(update_web, "run", lambda cmd, dry: cmds.append(cmd) or True)
+    update_web.export_batch("neasia", [(date(2026, 12, 9), False), (date(2026, 12, 10), True)],
+                            sorted(days("2026-12-07", "2026-12-09")), types.SimpleNamespace(dry_run=True), [])
+    whole, part = [c for c in cmds if "scripts/export_web.py" in c]
+    assert [a for a in whole if a.startswith("parquet/")] == ["parquet/2026-12-08-neasia", "parquet/2026-12-09-neasia"]
+    assert [a for a in part if a.startswith("parquet/")] == ["parquet/2026-12-09-neasia"] and "--partial" in part

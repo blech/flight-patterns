@@ -211,6 +211,11 @@ def test_check_complete_allows_short_partial_days_and_hashed_names():
     short = {f"/data/p-us/chunk-{i:02d}-0123456789.bin.gz": str(i) for i in range(9)}
     with pytest.raises(SystemExit, match="p-us"):   # a short listing of a partial day is still short
         check_complete(short, ["p-us"], {"p-us"})
+    # Japan's partial day is 03:00 to 09:00 JST: exactly six hours
+    jp = {f"/data/2026-12-10-neasia/chunk-{i:02d}-0123456789.bin.gz": str(i) for i in range(6)}
+    check_complete(jp, ["2026-12-10-neasia"], {"2026-12-10-neasia"})
+    with pytest.raises(SystemExit, match="neasia"):
+        check_complete(dict(list(jp.items())[:5]), ["2026-12-10-neasia"], {"2026-12-10-neasia"})
     whole = {f"/data/c-us/chunk-{i:02d}-0123456789.bin.gz": str(i) for i in range(24)}
     check_complete(whole, ["c-us"], set())
 

@@ -16,11 +16,12 @@ Usage:
 Steps, each a run of the existing scripts:
   1. traces_to_parquet.py --stream-new: every UTC day published after the newest one in parquet/ (about three
      hours after the day ends), for every region.
-  2. Which local days to export: a local day from 03:00 runs into the next UTC file, so a day D of a region is
-     exported whole to web/data/D-<region> once parquet/ holds both D and D+1 and it has no whole export yet. The
-     newest UTC day D is exported partial (export_web.py --partial: up to 00:00 UTC, meta.partial) if it has no
-     export at all, and again whole on the run that finds D+1. So the site shows the day up to about five hours
-     ago, not a day and a half.
+  2. Which local days to export: a local day from 03:00 spans two UTC files (utc_days): D and D+1 in the US and
+     Europe, D-1 and D in Japan (03:00 JST is 18:00 UTC the day before). A day of a region is exported whole to
+     web/data/D-<region> once parquet/ holds both and it has no whole export yet. The local day that starts in the
+     newest UTC file and runs past it is exported partial (export_web.py --partial: up to 00:00 UTC, meta.partial)
+     if it has no export at all, and again whole on the run that finds the next UTC file. So the site shows the day
+     up to about five hours ago, not a day and a half.
   3. flights.py over those days plus one either side (so flights cut at midnight join), in batches of at most
      --batch days to bound memory, to analysis/flights-<region>-<first>-to-<last>.parquet (reused if present).
   4. export_web.py for each day, which also refreshes web/data/index.json.
@@ -49,12 +50,26 @@ import subprocess
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as dtime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 REGIONS = ["us", "europe", "neasia"]
 DAY = timedelta(days=1)
 LOOKBACK = timedelta(days=7)  # --live retries unpublished days this far before the newest published one
+# each region's local time zone, as flightgeo.VIEWS (not imported: it needs pandas), and export_web's --day-start
+REGION_TZ = {"us": "America/New_York", "europe": "Europe/London", "neasia": "Asia/Tokyo"}
+DAY_START = dtime(3, 0)
+
+
+def utc_days(region: str, d: date) -> list[date]:
+    """The UTC days (adsb.lol files) that local day d of a region covers, from DAY_START to DAY_START: [d, d+1]
+    west of Greenwich and in the UK, [d-1, d] in Japan."""
+    tz = ZoneInfo(REGION_TZ.get(region, "UTC"))
+    start = datetime.combine(d, DAY_START, tzinfo=tz).astimezone(timezone.utc).date()
+    last = (datetime.combine(d + DAY, DAY_START, tzinfo=tz) - timedelta(seconds=1)).astimezone(timezone.utc).date()
+    return [start + k * DAY for k in range((last - start).days + 1)]
 
 
 def dated_dirs(folder: Path, region: str, marker: str | None = None) -> set[date]:
@@ -68,19 +83,32 @@ def dated_dirs(folder: Path, region: str, marker: str | None = None) -> set[date
 Due = tuple[date, bool]  # a local day to export, and whether to export it partial (up to 00:00 UTC)
 
 
-def due(cand: list[date], newest: date) -> list[Due]:
-    """cand as exports: whole where the next UTC day (newest at most) is in, partial for newest itself."""
-    return [(d, d == newest) for d in cand if d <= newest]
+def due(cand: list[date], newest: date, region: str = "us") -> list[Due]:
+    """cand as exports: whole where every UTC day it covers is out (newest at most), partial where it starts in
+    newest and runs past it."""
+    out = []
+    for d in cand:
+        u = utc_days(region, d)
+        if u[-1] <= newest:
+            out.append((d, False))
+        elif u[0] <= newest:
+            out.append((d, True))
+    return out
 
 
-def to_export(converted: set[date], complete: set[date], partial: set[date]) -> list[Due]:
-    """Local days to export: whole where both UTC files are converted and no whole export exists yet; partial for
-    the newest converted day if it has no export at all."""
+def to_export(converted: set[date], complete: set[date], partial: set[date], region: str = "us") -> list[Due]:
+    """Local days to export: whole where its UTC files are converted and no whole export exists yet; partial for
+    the day that starts in the newest converted UTC day, if it has no export at all."""
     if not converted:
         return []
     newest = max(converted)
-    cand = [d for d in sorted(converted) if d not in complete and (d + DAY in converted or d == newest)]
-    return [x for x in due(cand, newest) if not (x[1] and x[0] in partial)]
+    cand = sorted({c + k * DAY for c in converted for k in (0, 1)} - complete)
+    out = []
+    for d, p in due(cand, newest, region):
+        u = utc_days(region, d)
+        if all(x in converted for x in (u[:1] if p else u)) and not (p and d in partial):
+            out.append((d, p))
+    return out
 
 
 def exported_days(folder: Path, region: str) -> tuple[set[date], set[date]]:
@@ -93,9 +121,17 @@ def exported_days(folder: Path, region: str) -> tuple[set[date], set[date]]:
     return complete, partial
 
 
-def batches(days: list[Due], converted: set[date], size: int) -> list[tuple[list[Due], list[date]]]:
+def needed(region: str, run: list[Due]) -> list[date]:
+    """The UTC days a run of local days needs for its flights table: the ones they cover and the day before (so
+    flights cut at midnight join), earliest first."""
+    first = utc_days(region, run[0][0])[0] - DAY
+    last = utc_days(region, run[-1][0])[-1]
+    return [first + k * DAY for k in range((last - first).days + 1)]
+
+
+def batches(days: list[Due], converted: set[date], size: int, region: str = "us") -> list[tuple[list[Due], list[date]]]:
     """Split export days into runs of consecutive days (at most size), each with the converted days its flights
-    table needs: the run plus one day either side, where converted."""
+    table needs: the UTC days the run covers and one either side (needed), where converted."""
     runs: list[list[Due]] = []
     for x in days:
         if runs and x[0] - runs[-1][-1][0] == DAY and len(runs[-1]) < size:
@@ -104,8 +140,7 @@ def batches(days: list[Due], converted: set[date], size: int) -> list[tuple[list
             runs.append([x])
     out = []
     for run in runs:
-        span = [run[0][0] - DAY + k * DAY for k in range(len(run) + 2)]
-        out.append((run, [d for d in span if d in converted]))
+        out.append((run, [d for d in needed(region, run) if d in converted]))
     return out
 
 
@@ -136,12 +171,13 @@ def plan_live(published: dict[str, set[date]], partial: dict[str, set[date]], ne
             cand = [first + k * DAY for k in range((last - first).days + 1)]
         elif pub:
             # from a week before the newest published day (but not before the first), so a day that failed
-            # while later ones went up is tried again
+            # while later ones went up is tried again; up to the day after the newest UTC day, which is the
+            # partial day east of Greenwich
             start = max(min(pub), max(pub) - LOOKBACK)
-            cand = [start + k * DAY for k in range((newest_utc - start).days + 1)]
+            cand = [start + k * DAY for k in range((newest_utc - start).days + 2)]
         else:
             cand = []
-        todo = due(cand, newest_utc)
+        todo = due(cand, newest_utc, region)
         if not force:
             todo = [(d, p) for d, p in todo if d not in complete and not (p and d in pub)]
         out[region] = todo[:max_days]
@@ -177,7 +213,8 @@ def export_batch(region: str, run_days: list[Due], span: list[date], opts, faile
             return False
     exported = False
     for d, partial in run_days:
-        folders = [f"parquet/{d}-{region}"] + ([] if partial else [f"parquet/{d + DAY}-{region}"])
+        u = utc_days(region, d)
+        folders = [f"parquet/{x}-{region}" for x in (u[:1] if partial else u)]
         ok = run(["uv", "run", "scripts/export_web.py", *folders, "--view", region, "--day", str(d),
                   *(["--partial"] if partial else []), "--flights", str(table.relative_to(ROOT)),
                   "-o", f"web/data/{d}-{region}", *extra], opts.dry_run)
@@ -199,14 +236,14 @@ def laptop_run(opts, regions: list[str], failed: list[str]) -> bool:
     exported_any = False
     for region in regions:
         converted = dated_dirs(parquet, region)
-        days = to_export(converted, *exported_days(data, region))
+        days = to_export(converted, *exported_days(data, region), region)
         if not days:
             newest = max(converted, default=None)
             print(f"{region}: nothing to export (converted up to {newest}, exported partial until the next)",
                   file=sys.stderr)
             continue
         print(f"{region}: exporting {describe(days)}", file=sys.stderr)
-        for run_days, span in batches(days, converted, opts.batch):
+        for run_days, span in batches(days, converted, opts.batch, region):
             exported_any |= export_batch(region, run_days, span, opts, failed)
     return exported_any
 
@@ -234,9 +271,9 @@ def live_run(opts, regions: list[str], failed: list[str]) -> bool:
             print(f"{region}: {why}", file=sys.stderr)
             continue
         print(f"{region}: exporting {describe(days)}", file=sys.stderr)
-        # the UTC days each batch needs: its days and one either side, all released by now
-        needed = {d + k * DAY for d, _ in days for k in (-1, 0, 1)}
-        bs = batches(days, {d for d in needed if d <= newest}, opts.batch)
+        # the UTC days each batch needs: the ones its days cover and one either side, all released by now
+        want = {x for d in days for x in needed(region, [d])}
+        bs = batches(days, {d for d in want if d <= newest}, opts.batch, region)
         for i, (run_days, span) in enumerate(bs):
             existed = {d for d in span if (parquet / f"{d}-{region}").exists()}
             if not run(["uv", "run", "scripts/traces_to_parquet.py", "--stream", f"{span[0]}..{span[-1]}",

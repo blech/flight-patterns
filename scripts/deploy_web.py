@@ -104,8 +104,14 @@ def check_kept(live_names: list[str], names: list[str], remove: set[str]) -> Non
 
 
 CHUNKS = range(23, 26)  # hourly chunks in a local day: 23 or 25 when the clocks change
-# a partial day stops at 00:00 UTC: 16 hours in the US (17 in summer), 21 in Europe (22 in summer)
+# a partial day stops at 00:00 UTC: 16 hours in the US (17 in summer), 21 in Europe (22 in summer); 6 in Japan
+# (03:00 to 09:00 JST, no summer time), by the region at the end of the export's name
 PARTIAL_CHUNKS = range(15, 24)
+PARTIAL_CHUNKS_BY_REGION = {"neasia": range(6, 7)}
+
+
+def partial_chunks(name: str) -> range:
+    return PARTIAL_CHUNKS_BY_REGION.get(name.rsplit("-", 1)[-1], PARTIAL_CHUNKS)
 CHUNK_RX = re.compile(r"^/data/([^/]+)/chunk-\d+(?:-[0-9a-f]+)?\.bin\.gz$")
 
 
@@ -117,7 +123,7 @@ def check_complete(files: dict[str, str], names: list[str], partial: set[str]) -
         if (m := CHUNK_RX.match(p)) and m.group(1) in counts:
             counts[m.group(1)] += 1
     short = [f"{n} ({c} chunks)" for n, c in sorted(counts.items())
-             if c not in (PARTIAL_CHUNKS if n in partial else CHUNKS)]
+             if c not in (partial_chunks(n) if n in partial else CHUNKS)]
     if short:
         raise SystemExit(f"stopping: these exports are incomplete: {', '.join(short)}")
 

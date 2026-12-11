@@ -46,6 +46,7 @@ import urllib.request
 from pathlib import Path
 
 import livesite
+import region_config
 
 ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.netlify.com/api/v1"
@@ -106,13 +107,16 @@ def check_kept(live_names: list[str], names: list[str], remove: set[str]) -> Non
 
 CHUNKS = range(23, 26)  # hourly chunks in a local day: 23 or 25 when the clocks change
 # a partial day stops at 00:00 UTC: 16 hours in the US (17 in summer), 21 in Europe (22 in summer); 6 in Japan
-# (03:00 to 09:00 JST, no summer time), by the region at the end of the export's name
-PARTIAL_CHUNKS = range(15, 24)
-PARTIAL_CHUNKS_BY_REGION = {"neasia": range(6, 7)}
+# (03:00 to 09:00 JST, no summer time), from the time zone of the region at the end of the export's name
+PARTIAL_CHUNKS = range(15, 24)  # a region regions.json doesn't list
 
 
 def partial_chunks(name: str) -> range:
-    return PARTIAL_CHUNKS_BY_REGION.get(name.rsplit("-", 1)[-1], PARTIAL_CHUNKS)
+    region = name.rsplit("-", 1)[-1]
+    if region not in region_config.REGIONS:
+        return PARTIAL_CHUNKS
+    year = int(name[:4]) if name[:4].isdigit() else None
+    return region_config.partial_hours(region, year)
 CHUNK_RX = re.compile(r"^/data/([^/]+)/chunk-\d+(?:-[0-9a-f]+)?\.bin\.gz$")
 
 

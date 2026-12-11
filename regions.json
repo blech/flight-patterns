@@ -1,0 +1,39 @@
+{
+  "us": {
+    "name": "United States",
+    "short": "US",
+    "clip": [-135.0, 15.0, -55.0, 60.0],
+    "view": [-127.0, 22.0, -64.0, 51.0],
+    "proj": "EPSG:5070",
+    "tz": "America/New_York",
+    "airports": "t100",
+    "daily": true
+  },
+  "europe": {
+    "name": "Europe",
+    "clip": [-30.0, 30.0, 45.0, 72.0],
+    "view": [-15.0, 34.0, 35.0, 64.0],
+    "proj": "EPSG:3035",
+    "tz": "Europe/London",
+    "airports": "t_avia",
+    "daily": true
+  },
+  "neasia": {
+    "name": "Japan & Korea",
+    "clip": [118.0, 20.0, 155.0, 50.0],
+    "view": [123.0, 24.0, 146.0, 46.0],
+    "proj": "+proj=laea +lat_0=35 +lon_0=134.5 +datum=WGS84 +units=m",
+    "tz": "Asia/Tokyo",
+    "airports": "neasia",
+    "daily": true
+  },
+  "world": {
+    "name": "World",
+    "clip": null,
+    "view": [-180.0, -60.0, 180.0, 80.0],
+    "proj": "EPSG:8857",
+    "tz": "UTC",
+    "airports": null,
+    "daily": false
+  }
+}

@@ -51,17 +51,17 @@ import subprocess
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
-from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import region_config
+
 ROOT = Path(__file__).resolve().parent.parent
-REGIONS = ["us", "europe", "neasia"]
+REGIONS = region_config.DAILY  # regions.json's daily regions
 DAY = timedelta(days=1)
 LOOKBACK = timedelta(days=7)  # --live retries unpublished days this far before the newest published one
-# each region's local time zone, as flightgeo.VIEWS (not imported: it needs pandas), and export_web's --day-start
-REGION_TZ = {"us": "America/New_York", "europe": "Europe/London", "neasia": "Asia/Tokyo"}
-DAY_START = dtime(3, 0)
+REGION_TZ = {name: region_config.tz(name) for name in REGIONS}  # each region's local time zone
+DAY_START = region_config.DAY_START  # export_web's --day-start
 
 
 def utc_days(region: str, d: date) -> list[date]:

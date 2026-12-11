@@ -268,6 +268,6 @@ def test_build_index_lists_partial_days(tmp_path):
     from deploy_web import build
     web = tmp_path / "web"
     _local_day(web, "p-us", 16, partial=True)
-    live = {**_day("c-us"), **_day("q-us", chunks=21)}
+    live = {**_day("c-us"), **_day("q-us", chunks=17)}  # a summer partial day: 03:00 EDT to 00:00 UTC
     files, blobs, names = build(web, live, ["c-us", "q-us"], {"q-us"}, set())
     assert json.loads(blobs["/data/index.json"]) == {"datasets": ["c-us", "p-us", "q-us"], "partial": ["p-us", "q-us"]}

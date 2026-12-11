@@ -666,12 +666,12 @@ function setCurrent(d, how = "replace") {
 
 // ---------------------------------------------------------------- day menus: exports are named <date>-<region>
 
-const REGIONS = { us: "United States", europe: "Europe", neasia: "Japan & Korea", world: "World" };
-const SHORT = { us: "US" };  // in the region menu
+// regions.json (the file the scripts read), in menu order: name, and an optional short name for the region menu
+let REGIONS = {};
 const split = (name) => [name.slice(0, 10), name.slice(11)];
 
 function regionLabel(r) {
-  return REGIONS[r] || r;
+  return (REGIONS[r] && REGIONS[r].name) || r;
 }
 
 // a day as the Dates setting writes it; text: true always writes it out (screen readers)
@@ -686,7 +686,7 @@ function fillMenus() {
   const order = Object.keys(REGIONS);
   const rank = (r) => (order.includes(r) ? order.indexOf(r) : order.length);
   const regions = [...new Set(state.names.map((n) => split(n)[1]))].sort((a, b) => rank(a) - rank(b));
-  $("region").innerHTML = regions.map((r) => `<option value="${r}">${SHORT[r] || regionLabel(r)}</option>`).join("");
+  $("region").innerHTML = regions.map((r) => `<option value="${r}">${(REGIONS[r] && REGIONS[r].short) || regionLabel(r)}</option>`).join("");
 }
 
 const DATE_TITLE = "Day (local time, from 03:00)";
@@ -1439,6 +1439,8 @@ function frame(now) {
   });
   setEnd(params.get("end") || (params.get("continuous") === "1" ? "next" : "loop"), false);
   setDates(params.get("dates"), false);
+  // without it, the menus fall back to the regions' slugs
+  const regions = fetchJSON("/regions.json").then((r) => { REGIONS = r; }, () => {});
   let names = [];
   try {
     names = (await fetchJSON("/data/index.json", { cache: "no-cache" })).datasets;
@@ -1453,6 +1455,7 @@ function frame(now) {
   if (route.unlisted) {  // a day or region with no data: say so, and show the latest instead
     history.replaceState(null, "", address(route.path, params, location.hash));
   }
+  await regions;
   fillMenus();
   showDay(name);
   if (FILTERS.some((k) => params.get(k))) togglePanel($("toggle-filters"), $("filters"), true);

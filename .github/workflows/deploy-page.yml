@@ -7,7 +7,7 @@ name: Deploy page
 on:
   push:
     branches: [main]
-    paths: ["web/**", "scripts/deploy_web.py", "scripts/livesite.py"]
+    paths: ["web/**", "fonts/**", "regions.json", "scripts/deploy_web.py", "scripts/livesite.py", "scripts/region_config.py"]
   workflow_dispatch:
 
 # shared with update-data.yml: each deploy merges with the live file list it read at the start,

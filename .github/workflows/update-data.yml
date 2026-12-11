@@ -1,15 +1,12 @@
 # Export every newly complete day (or the `days` given) and deploy it with the page.
 # See docs/superpowers/specs/2026-12-09-scheduled-update-design.md. deploy-page.yml deploys the page on a push.
+# Started by hand, or by the dispatcher (dispatcher/, on Google Cloud) once adsb.lol has released a day:
+# GitHub's own scheduler never started any workflow in this repository.
 # Needs the repo environment "production" with secret NETLIFY_AUTH_TOKEN (a Netlify personal access token)
 # and variable NETLIFY_SITE_ID.
 name: Update data
 
 on:
-  schedule:
-    # off the hour: GitHub delays or drops scheduled runs at busy times, the start of each hour worst
-    - cron: "23 5 * * *"   # adsb.lol releases a UTC day about three hours after it ends
-    - cron: "47 11 * * *"  # again, for a late release
-    - cron: "52 16 * * *"  # and once more, in case both earlier runs were dropped
   workflow_dispatch:
     inputs:
       days:

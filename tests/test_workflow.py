@@ -24,10 +24,10 @@ def test_the_old_combined_workflow_is_gone():
     assert not (WORKFLOWS / "update.yml").exists()
 
 
-def test_data_workflow_runs_on_schedule_or_by_hand_only():
+def test_data_workflow_runs_by_hand_only():
+    # started by hand or by the dispatcher (dispatcher/), through the same workflow_dispatch
     wf, on = _load(DATA)
-    assert set(on) == {"schedule", "workflow_dispatch"}
-    assert sorted(c["cron"] for c in on["schedule"]) == ["23 5 * * *", "47 11 * * *", "52 16 * * *"]  # off the hour
+    assert set(on) == {"workflow_dispatch"}
     assert set(on["workflow_dispatch"]["inputs"]) == {"days", "regions"}
 
 
@@ -76,13 +76,9 @@ def test_scripts_exist_and_settings_are_passed():
     assert _job(DATA)["timeout-minutes"] == 300
 
 
-def test_schedule_probe_only_prints():
-    # temporary: shows whether this repository runs any schedule at all; it needs no secrets and deploys nothing
-    probe = WORKFLOWS / "schedule-probe.yml"
-    if not probe.exists():
-        return
-    wf, on = _load(probe)
-    assert set(on) == {"schedule"}
-    job = _job(probe)
-    assert "environment" not in job and "env" not in job
-    assert all("uses" not in s for s in job["steps"])
+def test_no_workflow_is_scheduled():
+    # GitHub's scheduler never started any workflow here (not even a probe every 15 minutes); the
+    # dispatcher starts Update data instead, so a schedule that came back to life would double the runs
+    for path in WORKFLOWS.glob("*.yml"):
+        _, on = _load(path)
+        assert "schedule" not in on, path.name

@@ -191,6 +191,23 @@ def test_export_batch_reads_one_day_at_a_time_when_asked(monkeypatch):
     assert "-j" not in cmd
 
 
+def test_export_batch_returns_what_it_wrote(monkeypatch):
+    import types
+    import update_web
+    monkeypatch.setattr(update_web, "run", lambda cmd, dry: "web/data/2026-12-08-us" not in cmd)  # that export fails
+    failed = []
+    got = update_web.export_batch("us", [(date(2026, 12, 7), False), (date(2026, 12, 8), True)],
+                                  sorted(days("2026-12-06", "2026-12-08")), types.SimpleNamespace(dry_run=False), failed)
+    assert got == ["2026-12-07-us"] and failed == ["2026-12-08-us"]
+
+
+def test_deploy_sends_only_this_runs_exports():
+    from update_web import deploy_cmd
+    assert deploy_cmd("prod", ["2026-12-09-neasia", "basemap-neasia.json.gz"]) == \
+        ["uv", "run", "scripts/deploy_web.py", "--prod", "--only", "2026-12-09-neasia", "--only", "basemap-neasia.json.gz"]
+    assert deploy_cmd("draft", []) == ["uv", "run", "scripts/deploy_web.py", "--no-data"]
+
+
 def test_utc_days_east_and_west_of_greenwich():
     from update_web import utc_days
     d = date(2026, 12, 8)

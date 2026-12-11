@@ -25,7 +25,8 @@ Steps, each a run of the existing scripts:
   3. flights.py over those days plus one either side (so flights cut at midnight join), in batches of at most
      --batch days to bound memory, to analysis/flights-<region>-<first>-to-<last>.parquet (reused if present).
   4. export_web.py for each day, which also refreshes web/data/index.json.
-  5. With --deploy, scripts/deploy_web.py (draft, or prod): a partial deploy that keeps every published day.
+  5. With --deploy, scripts/deploy_web.py (draft, or prod): a partial deploy that keeps every published day and
+     sends only what this run exported (--only), so older exports in web/data never replace published days.
 A day that fails to fetch or export is reported at the end (exit status 1); the rest still go ahead.
 The holding-pattern analysis is not part of this.
 
@@ -201,17 +202,20 @@ def run(cmd: list[str], dry: bool) -> bool:
 
 
 def export_batch(region: str, run_days: list[Due], span: list[date], opts, failed: list[str],
-                 extra: tuple[str, ...] = (), flights_extra: tuple[str, ...] = ()) -> bool:
+                 extra: tuple[str, ...] = (), flights_extra: tuple[str, ...] = ()) -> list[str]:
     """flights.py over span (with flights_extra), then export_web.py (with extra) for each day of run_days, a
-    partial one from its own UTC day only; True if any day was exported."""
+    partial one from its own UTC day only; the names of the data written (exports, and the region's basemap if
+    this batch made it)."""
+    basemap = f"basemap-{region}.json.gz"
+    had_basemap = (ROOT / "web" / "data" / basemap).exists()
     table = ROOT / "analysis" / f"flights-{region}-{span[0]}-to-{span[-1]}.parquet"
     if not table.exists() or opts.dry_run:
         ok = run(["uv", "run", "scripts/flights.py", *[f"parquet/{d}-{region}" for d in span],
                   "-o", str(table.relative_to(ROOT)), *flights_extra], opts.dry_run)
         if not ok:
             failed += [f"{d}-{region} (flights)" for d, _ in run_days]
-            return False
-    exported = False
+            return []
+    exported: list[str] = []
     for d, partial in run_days:
         u = utc_days(region, d)
         folders = [f"parquet/{x}-{region}" for x in (u[:1] if partial else u)]
@@ -219,13 +223,15 @@ def export_batch(region: str, run_days: list[Due], span: list[date], opts, faile
                   *(["--partial"] if partial else []), "--flights", str(table.relative_to(ROOT)),
                   "-o", f"web/data/{d}-{region}", *extra], opts.dry_run)
         if ok:
-            exported = True
+            exported.append(f"{d}-{region}")
         else:
             failed.append(f"{d}-{region}")
+    if exported and not had_basemap and (ROOT / "web" / "data" / basemap).exists():
+        exported.append(basemap)
     return exported
 
 
-def laptop_run(opts, regions: list[str], failed: list[str]) -> bool:
+def laptop_run(opts, regions: list[str], failed: list[str]) -> list[str]:
     parquet, data = ROOT / "parquet", ROOT / "web/data"
     if not opts.no_fetch:
         cmd = ["uv", "run", "scripts/traces_to_parquet.py", "--stream-new"]
@@ -233,7 +239,7 @@ def laptop_run(opts, regions: list[str], failed: list[str]) -> bool:
             cmd += ["--region", r]
         if not run(cmd, opts.dry_run):
             failed.append("fetch (see above)")
-    exported_any = False
+    exported: list[str] = []
     for region in regions:
         converted = dated_dirs(parquet, region)
         days = to_export(converted, *exported_days(data, region), region)
@@ -244,11 +250,11 @@ def laptop_run(opts, regions: list[str], failed: list[str]) -> bool:
             continue
         print(f"{region}: exporting {describe(days)}", file=sys.stderr)
         for run_days, span in batches(days, converted, opts.batch, region):
-            exported_any |= export_batch(region, run_days, span, opts, failed)
-    return exported_any
+            exported += export_batch(region, run_days, span, opts, failed)
+    return exported
 
 
-def live_run(opts, regions: list[str], failed: list[str]) -> bool:
+def live_run(opts, regions: list[str], failed: list[str]) -> list[str]:
     import livesite
     import releases
     names, partial_names = livesite.live_listing()
@@ -256,14 +262,14 @@ def live_run(opts, regions: list[str], failed: list[str]) -> bool:
     newest = releases.newest_published(datetime.now(timezone.utc).date())
     if newest is None:
         failed.append("no adsb.lol release found")
-        return False
+        return []
     days_range = None
     if opts.days:
         listed = releases.parse_days(opts.days)
         days_range = (min(listed), max(listed))
     plan = plan_live(published, partial, newest, regions, days_range, opts.max_days, opts.force)
     parquet = ROOT / "parquet"
-    exported_any = False
+    exported: list[str] = []
     for region, days in plan.items():
         if not days:
             why = ("nothing published yet; back-fill with --days" if region not in published and not days_range
@@ -282,12 +288,18 @@ def live_run(opts, regions: list[str], failed: list[str]) -> bool:
                 continue
             # one day at a time: flights.py holds a whole US day at once (~10 GB in Linux), so its default of
             # reading four at once overflows the runner's 16 GB, which then shuts down
-            exported_any |= export_batch(region, run_days, span, opts, failed, ("--no-basemap",), ("-j", "1"))
+            exported += export_batch(region, run_days, span, opts, failed, ("--no-basemap",), ("-j", "1"))
             for d in prune(span, bs[i + 1][1] if i + 1 < len(bs) else [], existed):
                 print(f"  removing parquet/{d}-{region}", file=sys.stderr)
                 if not opts.dry_run:
                     shutil.rmtree(parquet / f"{d}-{region}", ignore_errors=True)
-    return exported_any
+    return exported
+
+
+def deploy_cmd(target: str, exported: list[str]) -> list[str]:
+    """deploy_web.py sending this run's exports and nothing else from web/data (the page alone if there are none)."""
+    only = [a for name in exported for a in ("--only", name)] or ["--no-data"]
+    return ["uv", "run", "scripts/deploy_web.py", *(["--prod"] if target == "prod" else []), *only]
 
 
 def main(argv=None) -> None:
@@ -308,12 +320,13 @@ def main(argv=None) -> None:
         ap.error("--days and --force go with --live")
     regions = opts.region or REGIONS
     failed: list[str] = []
-    exported_any = (live_run if opts.live else laptop_run)(opts, regions, failed)
+    exported = (live_run if opts.live else laptop_run)(opts, regions, failed)
 
     # a laptop run deploys unless everything failed (one with nothing new still picks up page changes);
-    # a live run only when it exported something (page changes deploy on their own)
-    if opts.deploy and (exported_any or (not opts.live and not failed)):
-        if not run(["uv", "run", "scripts/deploy_web.py"] + (["--prod"] if opts.deploy == "prod" else []), opts.dry_run):
+    # a live run only when it exported something (page changes deploy on their own). Either sends only this
+    # run's exports: a laptop's web/data can hold old exports of days the Action has since published again.
+    if opts.deploy and (exported or (not opts.live and not failed)):
+        if not run(deploy_cmd(opts.deploy, exported), opts.dry_run):
             failed.append("deploy")
     if failed:
         print(f"FAILED: {', '.join(failed)}", file=sys.stderr)

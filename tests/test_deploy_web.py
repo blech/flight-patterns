@@ -140,6 +140,19 @@ def test_build_only_sends_the_named_data(tmp_path):
     assert files["/index.html"] == hashlib.sha1(b"page").hexdigest()
 
 
+def test_build_with_no_data_sends_the_page_alone(tmp_path):
+    from deploy_web import build
+    web = tmp_path / "web"
+    (web / "data" / "a-us").mkdir(parents=True)
+    (web / "index.html").write_text("page")
+    (web / "data" / "a-us" / "meta.json").write_text("{}")
+    for i in range(24):
+        (web / "data" / "a-us" / f"chunk-{i:02d}.bin.gz").write_bytes(b"stale")
+    files, blobs, names = build(web, _day("a-us"), ["a-us"], set(), set(), only=set())
+    assert names == ["a-us"] and files["/data/a-us/chunk-00.bin.gz"] == "a-us0"
+    assert set(blobs) == {"/index.html", "/data/index.json"}
+
+
 def test_build_only_stops_on_a_name_with_no_local_file(tmp_path):
     from deploy_web import build
     (tmp_path / "web").mkdir()

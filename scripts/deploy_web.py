@@ -12,6 +12,7 @@ Usage:
     uv run scripts/deploy_web.py --prod --remove 2026-11-12-us     # take a day down (repeatable)
     # send only these local data files or days, nothing else from web/data (a new region's basemap, one day)
     uv run scripts/deploy_web.py --prod --only basemap-neasia.json.gz
+    uv run scripts/deploy_web.py --prod --no-data  # the page alone; every published day as it is
 
 How: Netlify deploys are whole-site snapshots described by a map of path -> SHA-1, and Netlify asks only for the
 files it doesn't already hold. This script builds that map from
@@ -268,15 +269,18 @@ def main(argv=None) -> None:
     ap.add_argument("--only", action="append", metavar="NAME",
                     help="send only this local data file or export (e.g. basemap-neasia.json.gz, 2026-12-01-us); "
                          "repeatable; the rest of web/data is ignored")
+    ap.add_argument("--no-data", action="store_true", help="send the page alone: ignore all of web/data")
     ap.add_argument("--dry-run", action="store_true", help="say what would change, deploy nothing")
     ap.add_argument("--web", type=Path, default=ROOT / "web", help="the folder to deploy (default web/)")
     opts = ap.parse_args(argv)
+    if opts.no_data and opts.only:
+        ap.error("--no-data and --only don't go together")
     remove = set(opts.remove)
     client = Netlify(*credentials())
     live = client.live_files()
     live_names, live_partial = livesite.live_listing()
     files, blobs, names = build(opts.web, live, live_names, live_partial, remove,
-                                set(opts.only) if opts.only else None)
+                                set() if opts.no_data else set(opts.only) if opts.only else None)
     have = set(live.values())
     new = sorted(set(names) - set(live_names))
     gone = sorted(set(live_names) - set(names))

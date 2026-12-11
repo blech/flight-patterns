@@ -9,15 +9,11 @@ import numpy as np
 import pandas as pd
 from pyproj import Transformer
 
+import region_config
+
 # view: (west, south, east, north) of the framed area; proj: target CRS; tz: default clock/day time zone.
-VIEWS = {
-    "us": {"bbox": (-127.0, 22.0, -64.0, 51.0), "proj": "EPSG:5070", "tz": "America/New_York"},  # CONUS Albers
-    "europe": {"bbox": (-15.0, 34.0, 35.0, 64.0), "proj": "EPSG:3035", "tz": "Europe/London"},  # ETRS89 LAEA
-    # Japan and South Korea, one time zone (UTC+9); Lambert azimuthal equal-area centred on the box
-    "neasia": {"bbox": (123.0, 24.0, 146.0, 46.0), "proj": "+proj=laea +lat_0=35 +lon_0=134.5 +datum=WGS84 +units=m",
-               "tz": "Asia/Tokyo"},
-    "world": {"bbox": (-180.0, -60.0, 180.0, 80.0), "proj": "EPSG:8857", "tz": "UTC"},  # Equal Earth
-}
+# From regions.json (us: CONUS Albers, europe: ETRS89 LAEA, neasia: LAEA centred on the box, world: Equal Earth).
+VIEWS = {name: {"bbox": r["view"], "proj": r["proj"], "tz": r["tz"]} for name, r in region_config.REGIONS.items()}
 
 
 def parse_time(s: str | None) -> float | None:

@@ -6,14 +6,17 @@ Listens on every interface, IPv6 and IPv4, so localhost works whichever it resol
     python3 web/serve.py 9000
 """
 import functools
+import json
 import http.server
 import re
 import socket
 import sys
 from pathlib import Path
 
-# the player's day addresses, /<region>/<date>, are all index.html (as web/_redirects has Netlify do)
-ROUTE = re.compile(r"^/(us|europe|neasia|world)(/[^?#]*)?(?:[?#].*)?$")
+# the player's day addresses, /<region>/<date>, are all index.html (as web/_redirects has Netlify do), for every
+# region in regions.json
+REGIONS = json.loads((Path(__file__).resolve().parent / "regions.json").read_text())
+ROUTE = re.compile(rf"^/({'|'.join(map(re.escape, REGIONS))})(/[^?#]*)?(?:[?#].*)?$")
 
 
 class NoCache(http.server.SimpleHTTPRequestHandler):

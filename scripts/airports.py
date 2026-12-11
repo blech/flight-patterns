@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+import region_config
+
 ROOT = Path(__file__).resolve().parent.parent
 T100_SOURCE = ROOT.parent / "t100" / "t100.db"
 T_AVIA_SOURCE = ROOT.parent / "t100" / "t_avia.db"
@@ -34,10 +36,10 @@ T100_DB = _pick(T100_SOURCE, T100_SNAPSHOT)
 T_AVIA_DB = _pick(T_AVIA_SOURCE, T_AVIA_SNAPSHOT)
 NEASIA_CSV = ROOT / "ref" / "neasia-airports.csv"
 
-# Same boxes as traces_to_parquet.py REGIONS (west, south, east, north).
-REGION_BBOX = {"us": (-135.0, 15.0, -55.0, 60.0), "europe": (-30.0, 30.0, 45.0, 72.0),
-               "neasia": (118.0, 20.0, 155.0, 50.0)}
-FREIGHT_REGIONS = ("us", "neasia")  # regions with a freight ranking (major_airports(by="freight"))
+# the clip boxes (west, south, east, north) of the regions with an airport ranking, from regions.json
+REGION_BBOX = region_config.ranked()
+RANKING = {name: region_config.REGIONS[name]["airports"] for name in REGION_BBOX}  # t100, t_avia or neasia
+FREIGHT_REGIONS = tuple(r for r in REGION_BBOX if RANKING[r] in region_config.FREIGHT_RANKINGS)  # by="freight"
 US_YEAR, EUROPE_YEAR = 2025, 2024  # newest full year in each database (t_avia's 2025 is UK only)
 
 
@@ -142,13 +144,14 @@ def major_airports(region: str, t100_db: Path = T100_DB, t_avia_db: Path = T_AVI
     instead (Europe has passengers only); Airport.passengers then holds the freight figure."""
     of = _openflights(t100_db)
     w, s, e, nn = REGION_BBOX[region]
-    if region == "us":
+    ranking = RANKING[region]
+    if ranking == "t100":
         ranked = _busiest_us(t100_db, by)
-    elif region == "neasia":
+    elif ranking == "neasia":
         ranked = _busiest_neasia(by)
     else:
         ranked = _busiest_europe(t_avia_db)
-    extra = _t_avia_coords(t_avia_db) if region == "europe" else {}
+    extra = _t_avia_coords(t_avia_db) if ranking == "t_avia" else {}
     out: list[Airport] = []
     missing = []
     for code, pax in ranked:
@@ -170,7 +173,7 @@ def major_airports(region: str, t100_db: Path = T100_DB, t_avia_db: Path = T_AVI
         print(f"warning: no coordinates or time zone for {', '.join(missing[:10])}"
               f"{' …' if len(missing) > 10 else ''}; skipped", file=sys.stderr)
 
-    if region == "us":
+    if ranking == "t100":  # BTS city markets
         markets = _us_markets(t100_db)
         for a in out:
             a.area, a.area_name = markets.get(a.code, (a.code, of[a.code][1]))

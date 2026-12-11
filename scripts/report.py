@@ -31,11 +31,12 @@ import render_movie
 import render_still
 from basemap import AERO_PATH, RUNWAY_CACHE
 from style import FONT
+import region_config
 from airports import airport_info, major_airports
 from flightgeo import VIEWS, bbox_view, exposure_scale
 
 AIRLINERS = ["A3", "A4", "A5"]
-REGION_TITLES = {"us": "US", "europe": "Europe", "neasia": "Northeast Asia"}
+REGION_TITLES = {name: r.get("short") or r["name"] for name, r in region_config.REGIONS.items()}
 
 
 def render_key(ev) -> str:

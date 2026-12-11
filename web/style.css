@@ -223,6 +223,18 @@ header h1 {
 #legend-ticks span { position: absolute; top: 2px; transform: translateX(-50%); }
 #legend-ticks span:first-child { transform: none; }
 #legend-title { color: #777; margin-top: 2px; }
+/* the wind key sits where the altitude key does, or above it when both show */
+#wind-key { bottom: 46px; left: 18px; width: 260px; font-size: 11px; pointer-events: auto; }
+#legend:not([hidden]) ~ #wind-key { bottom: 92px; }
+#wind-key[hidden], #wind-key [hidden] { display: none; }
+#wind-key.hidden { visibility: hidden; }
+#wind-bar { height: 8px; border-radius: 2px; }
+#wind-ticks { position: relative; height: 14px; }
+#wind-ticks span { position: absolute; top: 2px; transform: translateX(-50%); }
+#wind-ticks span:first-child { transform: none; }
+#wind-ticks span:last-child { transform: translateX(-100%); }
+#wind-key .legend-note { color: #777; margin-top: 2px; }
+#wind-key a { color: #888; }
 
 /* ------------------------------------------------------------ shortcuts dialog */
 
@@ -275,6 +287,8 @@ kbd {
   #planes, #clock { font-size: 15px; bottom: 40px; }
   #credit { white-space: normal; width: 92vw; text-align: center; }
   #legend { bottom: 66px; width: 200px; }
+  #wind-key { bottom: 66px; width: 200px; }
+  #legend:not([hidden]) ~ #wind-key { bottom: 112px; }
 }
 
 /* ------------------------------------------------------------ about page */

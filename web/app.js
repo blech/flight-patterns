@@ -31,6 +31,14 @@ const RUNWAY_ZOOM = 6;  // runways fade in from half this zoom to it
 const LABEL_ZOOM = 3;   // likewise the airport codes
 const LABEL_PX = 12;    // CSS pixels
 const PRELOAD_S = 3 * 3600;  // "next day" at the end: start loading the next day this long (in data time) before the end
+// Wind (meta.wind, from export_wind.py): speed shaded under the trails from WIND_KT[0] to WIND_KT[1], with isotachs
+// (lines of equal speed) at ISOTACHS, and arrows on the label canvas, ARROW_PX apart, a full step long at ARROW_KT
+const WIND_KT = [60, 180];
+const ISOTACHS = [100, 150];
+const WIND_TINT = [0.09, 0.2, 0.34];
+const ARROW_PX = 56;
+const ARROW_KT = 160;
+const ARROW_MIN_KT = 40;
 
 // Flightradar24's trail colours ("Why does the aircraft's trail change colour?", support.fr24.com): the colour
 // from each altitude up, in feet; white below 300 ft. Interpolated between bands here, since a pixel shows the
@@ -63,7 +71,7 @@ const state = {
   dates: "text",  // "text" (Fri, 20 Nov 2026; 2:35 PM) or "iso" (2026-11-20; 14:35)
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
   center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", end: "loop",
-  basemap: null, coast: true, runways: "major", grid: false,
+  basemap: null, coast: true, runways: "major", grid: false, wind: false,
 };
 
 function fail(msg) {
@@ -157,7 +165,30 @@ uniform float u_gain;
 uniform bool u_altMode;
 uniform bool u_filter;
 uniform sampler2D u_alt;
+uniform bool u_windOn;
+uniform mediump sampler3D u_wind;  // x, y components (projected axes), 1.0 = u_windScale knots
+uniform vec4 u_windBox;    // x0, y0, width, height of the wind grid, metres
+uniform float u_windR;     // texture depth coordinate of the current time (linear filtering blends the hours)
+uniform float u_windScale;
+uniform vec2 u_center;     // metres
+uniform float u_ppm;       // device pixels per metre
+uniform vec2 u_size;       // canvas, device pixels
 out vec4 o;
+// wind speed as a tint that rises from ${WIND_KT[0]} to ${WIND_KT[1]} kt, plus thin isotachs
+vec3 windColour() {
+  vec2 m = u_center + (gl_FragCoord.xy - 0.5 * u_size) / u_ppm;
+  vec2 uv = (m - u_windBox.xy) / u_windBox.zw;
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
+  float kt = length(texture(u_wind, vec3(uv, u_windR)).rg) * u_windScale;
+  const vec3 tint = vec3(${WIND_TINT.join(", ")});
+  vec3 c = tint * smoothstep(${WIND_KT[0].toFixed(1)}, ${WIND_KT[1].toFixed(1)}, kt);
+  float fw = max(fwidth(kt), 1e-3);
+  for (int i = 0; i < ${ISOTACHS.length}; i++) {
+    float k = float[](${ISOTACHS.map((k) => k.toFixed(1)).join(", ")})[i];
+    c += tint * 0.8 * (1.0 - smoothstep(0.5, 1.5, abs(kt - k) / fw));
+  }
+  return c;
+}
 vec3 lut(sampler2D t, float v) {
   float x = 1.0 - exp(-v * u_exposure);
   return texelFetch(t, ivec2(min(int(x * 255.0), 255), 0), 0).rgb;
@@ -173,13 +204,17 @@ vec3 altColour(float b, float w, float gain) {
 }
 void main() {
   vec4 a = texelFetch(u_acc, ivec2(gl_FragCoord.xy), 0);
+  vec3 c;
   if (!u_altMode) {
-    o = vec4(max(lut(u_base, a.r) * u_dim, lut(u_hl, a.g * u_gain)), 1.0);
+    c = max(lut(u_base, a.r) * u_dim, lut(u_hl, a.g * u_gain));
   } else if (!u_filter) {
-    o = vec4(altColour(a.b, a.r, 2.0), 1.0);
+    c = altColour(a.b, a.r, 2.0);
   } else {
-    o = vec4(max(lut(u_base, a.r) * u_dim, altColour(a.b, a.g, u_gain)), 1.0);
+    c = max(lut(u_base, a.r) * u_dim, altColour(a.b, a.g, u_gain));
   }
+  // the wind sits under the trails: dim, and composited with MAX like the basemap
+  if (u_windOn) c = max(c, windColour());
+  o = vec4(c, 1.0);
 }`);
 
 const lines = program(`#version 300 es
@@ -438,7 +473,10 @@ function drawLabels() {
   const W = canvas.width, H = canvas.height;
   const f = fadeIn(LABEL_ZOOM);
   const bm = state.basemap;
-  const key = [W, H, state.center[0], state.center[1], state.zoom, state.runways, state.grid, !!bm].join();
+  // with the wind on, the arrows move on every two minutes of data time
+  const wind = state.wind && state.day && state.day.wind;
+  const windStep = wind ? Math.floor((state.meta.start + state.T) / 120) : -1;
+  const key = [W, H, state.center[0], state.center[1], state.zoom, state.runways, state.grid, !!bm, windStep].join();
   if (key === labelKey) return;
   labelKey = key;
   if (labelCanvas.width !== W || labelCanvas.height !== H) {
@@ -446,6 +484,7 @@ function drawLabels() {
     labelCanvas.height = H;
   }
   lctx.clearRect(0, 0, W, H);
+  if (wind) drawWind(W, H, wind);
   if (bm && state.grid) drawGrid(W, H);
   if (!bm || state.runways === "off" || f <= 0) return;
   const s = pxPerMetre();
@@ -507,6 +546,46 @@ function drawGrid(W, H) {
     }
   }
   lctx.stroke();
+  lctx.restore();
+}
+
+// Arrows the way the wind blows, on a grid fixed to the map (its step doubles or halves with zoom, so arrows stay
+// put while panning), each a full step long at ARROW_KT and fading out towards ARROW_MIN_KT.
+function drawWind(W, H, w) {
+  const dpr = window.devicePixelRatio || 1;
+  const s = pxPerMetre();
+  const stepM = 2 ** Math.round(Math.log2((ARROW_PX * dpr) / s));  // metres, a power of two
+  const step = stepM * s;
+  const t = state.meta.start + state.T;
+  const [cx, cy] = state.center;
+  const xa = Math.floor((cx - W / 2 / s) / stepM), xb = Math.ceil((cx + W / 2 / s) / stepM);
+  const ya = Math.floor((cy - H / 2 / s) / stepM), yb = Math.ceil((cy + H / 2 / s) / stepM);
+  const [bx0, by0, bx1, by1] = w.box;
+  lctx.save();
+  lctx.lineWidth = Math.max(1, dpr);
+  lctx.lineCap = "round";
+  lctx.strokeStyle = "#7c9cbf";
+  for (let gy = ya; gy <= yb; gy++) {
+    for (let gx = xa; gx <= xb; gx++) {
+      const x = (gx + 0.5) * stepM, y = (gy + 0.5) * stepM;
+      if (x < bx0 || x > bx1 || y < by0 || y > by1) continue;
+      const [wx, wy] = windAt(w, x, y, t);
+      const kt = Math.hypot(wx, wy);
+      if (kt < ARROW_MIN_KT * 0.75) continue;
+      const len = Math.min(kt / ARROW_KT, 1.2) * step * 0.8;
+      const ux = wx / kt, uy = -wy / kt;  // screen y runs down
+      const u = W / 2 + (x - cx) * s, v = H / 2 - (y - cy) * s;
+      const hx = u + ux * len / 2, hy = v + uy * len / 2, head = Math.min(len * 0.35, 5 * dpr);
+      lctx.globalAlpha = 0.4 * Math.min(1, Math.max(0, (kt - ARROW_MIN_KT * 0.75) / (ARROW_MIN_KT * 0.5)));
+      lctx.beginPath();
+      lctx.moveTo(u - ux * len / 2, v - uy * len / 2);
+      lctx.lineTo(hx, hy);
+      lctx.moveTo(hx - head * (ux - 0.5 * uy), hy - head * (uy + 0.5 * ux));
+      lctx.lineTo(hx, hy);
+      lctx.lineTo(hx - head * (ux + 0.5 * uy), hy - head * (uy - 0.5 * ux));
+      lctx.stroke();
+    }
+  }
   lctx.restore();
 }
 
@@ -579,6 +658,44 @@ function uploadChunk(meta, info, buf) {
   return { t0: info.t0 - meta.start, vao, count: k, buffers: [vbo, fbuf, ibo], cpu };
 }
 
+// meta.wind's int8 cube (hours x ny x nx x [x, y]) as a 3D texture, so the GPU blends neighbouring cells and hours;
+// the bytes stay on the CPU for the arrows (windAt)
+function uploadWind(w, buf) {
+  const data = new Int8Array(buf);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RG8_SNORM, w.nx, w.ny, w.hours, 0, gl.RG, gl.BYTE, data);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, p, gl.LINEAR);
+  for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) {
+    gl.texParameteri(gl.TEXTURE_3D, p, gl.CLAMP_TO_EDGE);
+  }
+  gl.bindTexture(gl.TEXTURE_3D, null);
+  return { ...w, tex, data };
+}
+
+// wind at projected (x, y) and UTC time t, in knots along the projection's axes: trilinear, like the texture
+function windAt(w, x, y, t) {
+  const [x0, y0, x1, y1] = w.box;
+  const fx = Math.min(Math.max(((x - x0) / (x1 - x0)) * w.nx - 0.5, 0), w.nx - 1);
+  const fy = Math.min(Math.max(((y - y0) / (y1 - y0)) * w.ny - 0.5, 0), w.ny - 1);
+  const ft = Math.min(Math.max((t - w.t0) / w.step, 0), w.hours - 1);
+  const i = Math.min(Math.floor(fx), w.nx - 2), j = Math.min(Math.floor(fy), w.ny - 2);
+  const k = Math.min(Math.floor(ft), w.hours - 2);
+  const a = fx - i, b = fy - j, c = ft - k;
+  const out = [0, 0];
+  for (const [dk, wk] of [[0, 1 - c], [1, c]]) {
+    for (const [dj, wj] of [[0, 1 - b], [1, b]]) {
+      for (const [di, wi] of [[0, 1 - a], [1, a]]) {
+        const n = (((k + dk) * w.ny + j + dj) * w.nx + i + di) * 2, f = wk * wj * wi;
+        out[0] += w.data[n] * f;
+        out[1] += w.data[n + 1] * f;
+      }
+    }
+  }
+  return [(out[0] / 127) * w.scale, (out[1] / 127) * w.scale];
+}
+
 function dropDay(d) {
   d.dropped = true;
   if (d.pending) return;  // a preload placeholder: its loadDay drops the real day when it resolves
@@ -589,6 +706,8 @@ function dropDay(d) {
   }
   d.chunks = [];
   gl.deleteTexture(d.selTex);
+  if (d.wind) gl.deleteTexture(d.wind.tex);
+  d.wind = null;
 }
 
 // Load one export: meta and flights first (resolves once they are in), then its chunks in the background, nearest
@@ -604,6 +723,14 @@ async function loadDay(name, T, quiet) {
   d.T = T;
   Object.assign(d, { meta, flights, chunks: new Array(meta.chunks.length).fill(null) });
   selectFlights(d);
+  if (meta.wind) {
+    fetchGz(base + meta.wind.file).then((buf) => {
+      if (d.dropped) return;
+      d.wind = uploadWind(meta.wind, buf);
+      if (d === state.day) showWindKey();
+      labelKey = "";
+    }).catch((e) => console.warn(name, "wind:", e));
+  }
   const order = meta.chunks.map((c, i) => i)
     .sort((a, b) => Math.abs(meta.chunks[a].t0 - meta.start - T) - Math.abs(meta.chunks[b].t0 - meta.start - T));
   let done = 0;
@@ -635,6 +762,7 @@ function setCurrent(d) {
   writeQuery(params);
   fillDatalists();
   showSelection();
+  showWindKey();
   loadBasemap(d.meta.view || "us");
 }
 
@@ -1040,23 +1168,42 @@ $("colour").addEventListener("change", (e) => setColour(e.target.value));
 
 // basemap layers, in the URL as coast=0, runways=off|all and grid=1 (the defaults are left out); map=0, from
 // before the layers were separate, turns off the coastline and runways
-function setMapLayers({ coast = state.coast, runways = state.runways, grid = state.grid } = {}) {
+function setMapLayers({ coast = state.coast, runways = state.runways, grid = state.grid, wind = state.wind } = {}) {
   state.coast = coast;
   state.runways = RUNWAY_MODES.includes(runways) ? runways : "major";
   state.grid = grid;
+  state.wind = wind;
   $("coast").checked = state.coast;
   $("runways").value = state.runways;
   $("grid").checked = state.grid;
+  $("wind").checked = state.wind;
   const params = new URLSearchParams(location.search);
   params.delete("map");
   state.coast ? params.delete("coast") : params.set("coast", "0");
   state.runways === "major" ? params.delete("runways") : params.set("runways", state.runways);
   state.grid ? params.set("grid", "1") : params.delete("grid");
+  state.wind ? params.set("wind", "1") : params.delete("wind");
   writeQuery(params);
+  showWindKey();
 }
 $("coast").addEventListener("change", (e) => setMapLayers({ coast: e.target.checked }));
 $("runways").addEventListener("change", (e) => setMapLayers({ runways: e.target.value }));
 $("grid").addEventListener("change", (e) => setMapLayers({ grid: e.target.checked }));
+$("wind").addEventListener("change", (e) => setMapLayers({ wind: e.target.checked }));
+
+// the wind key shows with the layer on and the current day's wind loaded; a day without wind says so
+function showWindKey() {
+  const m = state.meta;
+  $("wind-key").hidden = !state.wind || !m;
+  $("wind-none").hidden = !m || !!m.wind;
+  $("wind-scale").hidden = !m || !m.wind;
+}
+(function windKey() {
+  const [a, b] = WIND_KT, rgb = WIND_TINT.map((c) => Math.round(c * 255)).join(",");
+  $("wind-bar").style.background = `linear-gradient(to right, #000, rgb(${rgb}))`;
+  $("wind-ticks").innerHTML = [a, ...ISOTACHS, b]
+    .map((k) => `<span style="left:${(100 * (k - a)) / (b - a)}%">${k}</span>`).join("");
+})();
 
 // At the end of a day: loop it, stop, or play on into the next day of the region (stopping after the last).
 // A partial day always stops: its end is only where the released data stops. In the URL as ?end=stop|next (the
@@ -1127,7 +1274,7 @@ function toast(msg) {
 function setHidden(on) {
   if (on) $("days").hidePopover();  // the top layer ignores #ui's visibility
   ui.classList.toggle("hidden", on);
-  $("legend").classList.toggle("hidden", on);  // a class, since the hidden attribute follows the colour mode
+  for (const id of ["legend", "wind-key"]) $(id).classList.toggle("hidden", on);  // a class: hidden follows the mode
   if (on) toast(matchMedia("(hover: hover)").matches ? "Press H to show the controls" : "Tap to show the controls");
 }
 $("hide").addEventListener("click", () => setHidden(true));
@@ -1328,6 +1475,20 @@ function draw() {
   gl.activeTexture(gl.TEXTURE3);
   gl.bindTexture(gl.TEXTURE_2D, altLut);
   gl.uniform1i(tone.u.u_alt, 3);
+  const w = state.wind && state.day ? state.day.wind : null;
+  gl.uniform1i(tone.u.u_windOn, w ? 1 : 0);
+  gl.activeTexture(gl.TEXTURE4);
+  gl.bindTexture(gl.TEXTURE_3D, w ? w.tex : null);
+  gl.uniform1i(tone.u.u_wind, 4);
+  if (w) {
+    const [bx0, by0, bx1, by1] = w.box;
+    gl.uniform4f(tone.u.u_windBox, bx0, by0, bx1 - bx0, by1 - by0);
+    gl.uniform1f(tone.u.u_windR, ((m.start + state.T - w.t0) / w.step + 0.5) / w.hours);
+    gl.uniform1f(tone.u.u_windScale, w.scale);
+    gl.uniform2f(tone.u.u_center, state.center[0], state.center[1]);
+    gl.uniform1f(tone.u.u_ppm, s);
+    gl.uniform2f(tone.u.u_size, W, H);
+  }
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   drawBasemap(W, H, s);
 }
@@ -1368,7 +1529,7 @@ function frame(now) {
   const noMap = params.get("map") === "0";
   setMapLayers({
     coast: !noMap && params.get("coast") !== "0", runways: noMap ? "off" : params.get("runways") || "major",
-    grid: params.get("grid") === "1",
+    grid: params.get("grid") === "1", wind: params.get("wind") === "1",
   });
   setEnd(params.get("end") || (params.get("continuous") === "1" ? "next" : "loop"), false);
   setDates(params.get("dates"), false);

@@ -1,0 +1,135 @@
+# Identify a trace: design
+
+2026-12-12. Status: draft, awaiting approval.
+
+## Why
+
+Watching the player, you see a flight do something odd: several loops, then back the way it came. The question is
+"what was that?", and today the page can't answer it, although every export already carries each flight's callsign.
+Clicking a trace should name the flight and show everything it did, which is often enough to tell a training sortie
+from a return to the departure airport or an ordinary hold.
+
+## Goals
+
+- Click or tap on or near a trail: the flight is selected, its whole path is drawn, and a card says what it is.
+- Where trails are crowded, reaching the right flight takes one more click, not repeated attempts.
+- Works on every day already published, with no change to the exports.
+
+## Non-goals (this version)
+
+- Finding a flight by callsign or flight number, and a link to a selected flight. A paused link already shares the
+  moment and the view.
+- Flight numbers. The data has the callsign the aircraft broadcast (`VIR19Z` for VS19); the card shows that as is.
+- Saying why a flight looped, or counting its loops. The card gives facts; the reader judges.
+- Labels on many planes. Registration and 24-bit address, which the exports don't carry.
+
+## Anti-goals
+
+- Filters, playback or the URL changing because something was clicked (pausing excepted).
+- Stating more than the data knows: an unknown airport is shown as unknown.
+
+## Measurements
+
+2026-12-10, one moment (14 h into the local day), a 1400 x 800 window. Share of clicks placed on a visible
+15-minute trail, by number of flights whose trail passes within 12 px (sampled, 400 clicks per row):
+
+| Zoom | US: 1 flight | 2-8 | 9-20 | over 20 | Europe: 1 flight | 2-8 | 9-20 | over 20 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 3% | 21% | 42% | 34% | 5% | 36% | 36% | 23% |
+| 4 | 17% | 65% | 12% | 6% | 19% | 66% | 14% | 1% |
+| 16 | 41% | 54% | 4% | 1% | 46% | 52% | 2% | 0% |
+| 64 | 61% | 38% | 2% | 0% | 72% | 28% | 0% | 0% |
+
+Flights share routes, so zooming thins the crowd but doesn't remove it: neighbours are the normal case. A pick scans
+about 120,000 vertices (US), the same kind of scan `planesInView` makes four times a second.
+
+## Approaches
+
+1. **Search positions on the CPU and draw the path as its own layer (chosen).** Finds every flight near the click, so
+   the neighbours can be offered; the full path shows whatever the trail length; filters are untouched. The most new
+   code.
+2. **Select by setting a one-flight filter.** Least code, but it replaces the filter in use and shows only the
+   15-minute trail, shorter than some holds (19-25 minutes among airline returns).
+3. **A GPU pass that writes flight numbers and reads back the pixel.** Fast, but gives only the top flight at a pixel,
+   which is weakest where it matters, and the path layer would still be needed.
+
+For crowded spots, a "which one?" list before selecting was considered; the measurements show it would appear on most
+clicks. Instead the best match is selected at once and the others are listed in the card.
+
+## Behaviour
+
+**Clicking.** A press that moves under 6 px (the existing `moved` test) and isn't part of a pinch is a click. It acts
+after 250 ms unless a second click comes, since double-click already zooms back out. It finds the flights whose visible
+trail (last 15 minutes, up to the plane) passes within 12 px, or 20 px for touch. Matches are ordered by distance in
+CSS pixels plus a penalty of up to 8 px for the age of the nearest point, so planes and fresh trail win over old trail.
+With a filter on, only flights that match it count. The candidates are fixed at the click.
+
+- A hit selects the best match and pauses playback. Play carries on with the flight still selected.
+- A click on nothing clears the selection, and leaves playback alone.
+- With the controls hidden, a click only brings them back, as now.
+
+**Hovering** (mouse only, not while dragging). Over a trail the cursor becomes a pointer and a small label gives the
+best match's callsign, with `+3` if there are others. Checked at most ten times a second.
+
+**The path.** Every position of the flight in the day: solid up to the current time, fainter for what is still to
+come, dashed across gaps in coverage, with a ring on the plane. In single-colour mode it is light blue, so it stands
+apart from the green-grey traffic and the amber of a filter; in altitude mode it takes the altitude colours. Other
+traffic is dimmed to `BASE_DIM`; a filter's flights stay amber.
+
+**The card.** Bottom right, above the clock; full width above the clock and counter on a narrow screen.
+
+```
+DAL1421 · B738                      ×
+LAX → LAX  same airport
+6,800 ft now · highest 38,000 ft
+Seen 2:02 PM – 4:20 PM · 2h 18m
+[Follow]
+Also here: 3
+  SWA2458  MCO → BNA  B738
+  UAL1610  DEN → ?    A319
+  SKW3448  SEA → BLI  E75L
+```
+
+- An unknown airport is `?`, with the title "Not seen: outside the region, or out of coverage". The exports don't say
+  which. An empty callsign is "No callsign".
+- "Seen", not "flew": the path stops at the region's edge and at the day's ends. Times follow the Dates setting.
+  Altitudes are to the nearest 200 ft, from thinned points; 0 means unknown or on the ground and is ignored.
+- Before take-off or after landing in the day, the "now" part is left out. While chunks are still loading the card
+  says so, and fills in as they arrive.
+- "Also here" lists the next 8 matches, then "+12 more: zoom in to separate them". Pointing at or focusing a row
+  previews its path; choosing it selects it and keeps the list, so you can go through them.
+- `×` or Escape clears (Escape's present job, showing hidden controls, comes after). `H` hides the card but keeps the
+  path, for a clean picture.
+
+**Follow.** Keeps the view centred on the plane and zooms in to 6 if it is further out. Zooming then works about the
+plane. Dragging, double-click, the button again or clearing stops it. Outside the flight's times the view stays at
+the path's nearest end. The hash is written when playback pauses, not on every frame.
+
+**Changing day.** Choosing another day or region clears the selection. Playing on into the next day keeps it until the
+old day is dropped (one trail length), as flight rows mean nothing in another export.
+
+## Building it
+
+- `web/pick.js`, new: the parts with no page or WebGL in them. Find candidates near a point; gather one flight's path
+  (its legs across all chunks, without the vertices copied over chunk boundaries); position at a time; summary for the
+  card. `app.js` imports it. `uploadChunk` also keeps `legFlight` and `alt` on the CPU (views on the same buffer,
+  no extra memory).
+- A new 2D canvas, `#path`, between `#map` and `#labels`, redrawn when the selection, time or view changes. Canvas
+  gives 2 px lines, dashes and per-segment colour, which WebGL lines don't.
+- A selection is a day object plus a row in its flights table. `draw()` dims other traffic when there is one; the tone
+  shader's unfiltered altitude branch ignores `u_dim` today and must apply it.
+- Exports without a flights table, and legs that belong to no flight, aren't clickable.
+- Shortcuts dialog and About page: add clicking a trace. About also says callsign, not flight number, and that the
+  shown aircraft include military transports (the filter is a weight class). `CLAUDE.md`: a line on the feature.
+
+## Testing
+
+- `tests/pick.test.mjs` with Node's built-in runner, called from a pytest wrapper that skips without `node`: distance
+  to a segment cut by the trail window, age ordering, filter respected, one entry per flight across legs and chunks,
+  path without duplicate vertices, gaps, altitude 0 ignored.
+- In a browser, on 2026-12-10 US and Europe: click, double-click, drag, "Also here", follow, altitude mode, a filter
+  on, hidden controls, a narrow screen, and the join into the next day. Playback should stay smooth while hovering.
+
+## Left to the builder
+
+Exact blue, line weights, card spacing, and the pick radius if 12 px feels wrong in use.

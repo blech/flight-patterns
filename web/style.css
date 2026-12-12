@@ -97,7 +97,7 @@ header h1 {
 .bar[hidden] { display: none; }
 .tools { display: flex; gap: 6px; }
 
-#ui input, #ui select, #ui button, #ui .button {
+#ui input, #ui select, #ui button, #ui .button, #card button {
   background: #141417;
   color: #ddd;
   border: 1px solid #36363b;
@@ -105,8 +105,8 @@ header h1 {
   font: inherit;
   padding: 3px 7px;
 }
-#ui button, #ui .button { cursor: pointer; text-decoration: none; }
-#ui button:hover, #ui .button:hover { border-color: #55555c; }
+#ui button, #ui .button, #card button { cursor: pointer; text-decoration: none; }
+#ui button:hover, #ui .button:hover, #card button:hover { border-color: #55555c; }
 #ui button[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
 #play { min-width: 2.4em; }
 #ui input[name] { text-transform: uppercase; }
@@ -224,6 +224,47 @@ header h1 {
 #legend-ticks span:first-child { transform: none; }
 #legend-title { color: #777; margin-top: 2px; }
 
+/* ------------------------------------------------------------ the selected flight's card */
+
+/* outside #ui, so it doesn't fade with the controls while playing */
+#card {
+  position: fixed;
+  right: 18px;
+  bottom: 46px;
+  box-sizing: border-box;
+  min-width: 250px;
+  max-width: calc(100vw - 36px);
+  padding: 7px 10px 9px;
+  background: var(--overlay);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+#card[hidden] { display: none; }
+#card.hidden { visibility: hidden; }
+#card .code { font-family: "B612 Mono", monospace; }
+#card .code[title]:not([title=""]) { cursor: help; }
+#card .head { display: flex; justify-content: space-between; align-items: center; gap: 14px; color: #eee; }
+#card .close { border-color: transparent; background: none; font-size: 16px; line-height: 1; margin-right: -6px; }
+#card #card-loading { color: var(--muted); }
+#card .actions { display: flex; gap: 6px; }
+#card .actions:has(button:not([hidden])) { margin-top: 5px; }
+#card .actions button[hidden] { display: none; }
+#card button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#card .list { display: grid; grid-template-columns: repeat(4, auto); max-height: 216px; overflow-y: auto; margin-top: 5px; }
+#card .list button {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  column-gap: 12px;
+  height: 27px;
+  align-items: center;
+  text-align: left;
+  border-color: transparent;
+  background: none;
+}
+#card .list button:hover, #card .list button:focus-visible { background: #1c1c20; border-color: #55555c; outline: none; }
+#card .list button[aria-current] { color: #7cc7ff; }
+
 /* ------------------------------------------------------------ shortcuts dialog */
 
 #keys {
@@ -275,6 +316,8 @@ kbd {
   #planes, #clock { font-size: 15px; bottom: 40px; }
   #credit { white-space: normal; width: 92vw; text-align: center; }
   #legend { bottom: 66px; width: 200px; }
+  #card { left: 6px; right: 6px; bottom: 66px; max-width: none; }
+  body:has(#legend:not([hidden])) #card { bottom: 112px; }  /* above the altitude key */
 }
 
 /* ------------------------------------------------------------ about page */

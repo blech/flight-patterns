@@ -14,7 +14,7 @@
 // Clicking a trail selects its flight (pick.js finds it on the CPU): its whole path is drawn on a 2D canvas between the
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
-import { timeText } from "./card.js";
+import { altText, flightInfo, seenText, timeText } from "./card.js";
 import { candidates, flightPath, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
@@ -1162,7 +1162,78 @@ function forgetDay(d) {
   showCard();
 }
 
-function showCard() {}
+// ---- its card: what the flight is, or (Others here) everything the click found
+
+function el(tag, props = {}, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+}
+const code = (text, title = "") => el("span", { className: "code", textContent: text, title });
+const airport = (c) => code(c, c === "?" ? "Not seen: outside the region, or out of coverage" : "");
+const route = (f) => [airport(f.from), " → ", airport(f.to)];
+const callsign = (f) => (f.callsign ? code(f.callsign) : "No callsign");
+
+// build the card from state.sel; updateCard keeps its changing lines in step
+function showCard() {
+  const card = $("card"), { sel } = state;
+  card.hidden = !sel;
+  card.replaceChildren();
+  if (!sel) return;
+  if (sel.matches.length < 2) sel.view = "flight";
+  const close = el("button", { type: "button", className: "close", textContent: "×", title: "Clear (Esc)",
+    onclick: clearSelection });
+  close.setAttribute("aria-label", "Clear the selected flight");
+  const turn = (view) => () => {
+    sel.view = view;
+    state.preview = null;
+    showCard();
+    card.querySelector(view === "others" ? ".back" : ".others").focus();
+  };
+  if (sel.view === "others") {
+    card.append(el("div", { className: "head" },
+      el("button", { type: "button", className: "back", textContent: "‹ Back", onclick: turn("flight") }), close));
+    const list = el("div", { className: "list" });
+    for (const m of sel.matches) {
+      const f = flightInfo(m.day.flights, m.row);
+      const current = m.day === sel.day && m.row === sel.row;
+      const show = () => { state.preview = held(m); }, unshow = () => { state.preview = null; };
+      const row = el("button", { type: "button", onpointerenter: show, onfocus: show, onpointerleave: unshow, onblur: unshow,
+        onclick: () => {
+          select(m, sel.matches);
+          card.querySelector(".others").focus();
+        } },
+      el("span", {}, callsign(f)), el("span", {}, ...route(f)), el("span", { textContent: f.type }),
+      el("span", { textContent: current ? "(selected)" : "" }));
+      if (current) row.setAttribute("aria-current", "true");
+      list.append(row);
+    }
+    card.append(list);
+    return;
+  }
+  const f = flightInfo(sel.day.flights, sel.row);
+  card.append(
+    el("div", { className: "head" }, el("span", {}, callsign(f), f.type ? `, ${f.type}` : ""), close),
+    el("div", {}, ...route(f)), el("div", { id: "card-alt" }), el("div", { id: "card-seen" }),
+    el("div", { id: "card-loading", textContent: "Still loading this day…" }),
+    el("div", { className: "actions" },
+      el("button", { type: "button", id: "follow", textContent: "Follow", hidden: true }),
+      el("button", { type: "button", className: "others", textContent: "Others here", hidden: sel.matches.length < 2,
+        onclick: turn("others") })));
+  updateCard();
+}
+
+// every frame: the lines that change with the time, and as the day's data arrives
+function updateCard() {
+  const { sel } = state;
+  if (!sel || sel.view !== "flight") return;
+  const { meta } = sel.day, { path } = sel;
+  const at = positionAt(path, dayT(sel.day));
+  const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  set("card-alt", altText(at && at.alt, path.highest));
+  set("card-seen", seenText((meta.start + path.start) * 1000, (meta.start + path.end) * 1000, meta.tz, state.dates));
+  $("card-loading").hidden = sel.day.settled;
+}
 
 let pathKey = "";
 
@@ -1323,6 +1394,7 @@ function setDates(mode, write = true) {
   state.dates = mode === "iso" ? "iso" : "text";
   $("dates").value = state.dates;
   if (state.day) showDay(state.day.name);
+  showCard();
   if (!write) return;
   const params = new URLSearchParams(location.search);
   state.dates === "iso" ? params.set("dates", "iso") : params.delete("dates");
@@ -1369,11 +1441,12 @@ function toast(msg) {
   toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2500);
 }
 
-// H hides the controls and the altitude key; the counter, clock and credit stay
+// H hides the controls, the altitude key and the flight card (not its path); the counter, clock and credit stay
 function setHidden(on) {
   if (on) $("days").hidePopover();  // the top layer ignores #ui's visibility
   ui.classList.toggle("hidden", on);
   $("legend").classList.toggle("hidden", on);  // a class, since the hidden attribute follows the colour mode
+  $("card").classList.toggle("hidden", on);
   if (on) toast(matchMedia("(hover: hover)").matches ? "Press H to show the controls" : "Tap to show the controls");
 }
 $("hide").addEventListener("click", () => setHidden(true));
@@ -1431,7 +1504,7 @@ window.addEventListener("keydown", (e) => {
   } else if (e.code === "KeyH") {
     setHidden(!ui.classList.contains("hidden"));
   } else if (e.code === "Escape") {
-    setHidden(false);
+    state.sel ? clearSelection() : setHidden(false);
   } else if (e.code === "Space") {
     e.preventDefault();
     togglePlay();
@@ -1598,6 +1671,7 @@ function frame(now) {
     state.T = Math.min(Math.max(state.T, 0), state.meta.end - state.meta.start);
     draw();
     drawPath();
+    updateCard();
     drawLabels();
     overlays();
   }

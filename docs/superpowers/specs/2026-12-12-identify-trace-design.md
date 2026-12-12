@@ -54,7 +54,7 @@ about 120,000 vertices (US), the same kind of scan `planesInView` makes four tim
    which is weakest where it matters, and the path layer would still be needed.
 
 For crowded spots, a "which one?" list before selecting was considered; the measurements show it would appear on most
-clicks. Instead the best match is selected at once and the others are listed in the card.
+clicks. Instead the best match is selected at once, and the others are one button away in a second view of the card.
 
 ## Behaviour
 
@@ -76,28 +76,42 @@ come, dashed across gaps in coverage, with a ring on the plane. In single-colour
 apart from the green-grey traffic and the amber of a filter; in altitude mode it takes the altitude colours. Other
 traffic is dimmed to `BASE_DIM`; a filter's flights stay amber.
 
-**The card.** Bottom right, above the clock; full width above the clock and counter on a narrow screen.
+**The card.** Bottom right, above the clock; full width above the clock and counter on a narrow screen. It has two
+views, one at a time, so it stays small however crowded the spot. Flight:
 
 ```
-DAL1421 · B738                      ×
-LAX → LAX  same airport
-6,800 ft now · highest 38,000 ft
-Seen 2:02 PM – 4:20 PM · 2h 18m
-[Follow]
-Also here: 3
-  SWA2458  MCO → BNA  B738
-  UAL1610  DEN → ?    A319
-  SKW3448  SEA → BLI  E75L
+DAL1421, B738                          ×
+LAX → LAX
+6,800 ft now, highest 38,000 ft
+Seen 2:02 PM to 4:20 PM EST, 2h 18m
+[Follow]  [Others here]
 ```
 
-- An unknown airport is `?`, with the title "Not seen: outside the region, or out of coverage". The exports don't say
-  which. An empty callsign is "No callsign".
-- "Seen", not "flew": the path stops at the region's edge and at the day's ends. Times follow the Dates setting.
-  Altitudes are to the nearest 200 ft, from thinned points; 0 means unknown or on the ground and is ignored.
-- Before take-off or after landing in the day, the "now" part is left out. While chunks are still loading the card
-  says so, and fills in as they arrive.
-- "Also here" lists the next 8 matches, then "+12 more: zoom in to separate them". Pointing at or focusing a row
-  previews its path; choosing it selects it and keeps the list, so you can go through them.
+Others here:
+
+```
+‹ Back                                 ×
+DAL1421  LAX → LAX  B738   (selected)
+SWA2458  MCO → BNA  B738
+UAL1610  DEN → ?    A319
+SKW3448  SEA → BLI  E75L
+```
+
+- Clauses are joined with commas, never a middle dot. Callsigns and airport codes are in B612 Mono (the B612 cut the
+  page already loads); everything else, the type code included, is in the page's default face.
+- The route is just the two codes, also when they are the same. An unknown airport is `?`, with the title "Not seen:
+  outside the region, or out of coverage". The exports don't say which. An empty callsign is "No callsign".
+- "Seen", not "flew": the path stops at the region's edge and at the day's ends.
+- Times are map time, the same zone as the on-screen clock, not the airports' own, and follow the Dates setting:
+  `Seen 2:02 PM to 4:20 PM EST, 2h 18m`, or in ISO `Seen 19:02Z to 21:20Z, 2h 18m`, written as the clock writes them.
+  They share the clock's formatting code.
+- Altitudes are to the nearest 200 ft, from thinned points; 0 means unknown or on the ground and is ignored. Outside
+  the flight's times the "now" part is left out. While chunks are still loading the card says so, and fills in as
+  they arrive.
+- "Others here" appears only when the click had other matches. Its view lists every match in pick order, the selected
+  one marked, scrolling past about eight rows. Pointing at or focusing a row previews its path; choosing one selects
+  it and returns to the flight view. The list stays as it was at the click until the next click on the map, so you
+  can go back and try another.
 - `×` or Escape clears (Escape's present job, showing hidden controls, comes after). `H` hides the card but keeps the
   path, for a clean picture.
 
@@ -122,12 +136,20 @@ old day is dropped (one trail length), as flight rows mean nothing in another ex
 - Shortcuts dialog and About page: add clicking a trace. About also says callsign, not flight number, and that the
   shown aircraft include military transports (the filter is a weight class). `CLAUDE.md`: a line on the feature.
 
+## Cross-region flights
+
+Separate work is under way to match aircraft across regions (early estimate: it improves about 5% of flights). The
+card reads `origin` and `dest` from the export's flights table, so if that work fills those columns the card shows the
+new airports with no change here. Days already published need exporting again to gain them. "Seen" times and the path
+still cover only the region on screen. Airports may then lie outside the region; nothing here assumes otherwise.
+
 ## Testing
 
 - `tests/pick.test.mjs` with Node's built-in runner, called from a pytest wrapper that skips without `node`: distance
   to a segment cut by the trail window, age ordering, filter respected, one entry per flight across legs and chunks,
   path without duplicate vertices, gaps, altitude 0 ignored.
-- In a browser, on 2026-12-10 US and Europe: click, double-click, drag, "Also here", follow, altitude mode, a filter
+- In a browser, on 2026-12-10 US and Europe: click, double-click, drag, "Others here", follow, altitude mode,
+  both Dates settings, a filter
   on, hidden controls, a narrow screen, and the join into the next day. Playback should stay smooth while hovering.
 
 ## Left to the builder

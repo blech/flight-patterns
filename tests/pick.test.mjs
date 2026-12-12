@@ -1,0 +1,89 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { candidates, flightPath, positionAt } from "../web/pick.js";
+
+// quant is 0..65535 m, so a stored unit is a metre. legs: [flight row, [[t, x, y, alt200], ...]]
+function chunk(t0, legs) {
+  const v = legs.flatMap(([, p]) => p);
+  let n = 0;
+  const legStart = Uint32Array.from(legs, ([, p]) => (n += p.length) - p.length);
+  return { t0, cpu: {
+    legStart, legFlight: Int32Array.from(legs, ([f]) => f),
+    t: Int16Array.from(v, (p) => p[0] - t0), x: Uint16Array.from(v, (p) => p[1]),
+    y: Uint16Array.from(v, (p) => p[2]), alt: Uint8Array.from(v, (p) => p[3] ?? 50),
+  } };
+}
+const day = (...chunks) => ({ meta: { quant: [0, 0, 65535, 65535], chunk_s: 3600, max_seg_s: 3600 }, chunks });
+const opts = { mPerPx: 10, radiusPx: 12, trail: 900 };
+const rows = (c) => c.map((m) => m.row);
+
+test("distance is to the line between vertices, within the radius", () => {
+  const d = day(chunk(0, [[7, [[0, 0, 1000], [900, 9000, 1000]]]]));
+  const [m] = candidates(d, 900, [4500, 1050], opts);
+  assert.equal(m.row, 7);
+  assert.equal(m.day, d);
+  assert.ok(Math.abs(m.px - 5) < 1e-6);
+  assert.ok(Math.abs(m.age - 450) < 1e-6);
+  assert.ok(Math.abs(m.score - 9) < 1e-6);
+  assert.deepEqual(candidates(d, 900, [4500, 1130], opts), []);
+});
+
+test("only the trail counts: not the path ahead, nor older than the trail", () => {
+  const d = day(chunk(0, [[7, [[0, 0, 1000], [3000, 30000, 1000]]]]));
+  assert.equal(candidates(d, 1500, [15000, 1000], opts).length, 1);
+  assert.equal(candidates(d, 1500, [16000, 1000], opts).length, 0);
+  assert.equal(candidates(d, 1500, [5000, 1000], opts).length, 0);
+});
+
+test("fresh trail beats old trail at the same distance", () => {
+  const d = day(chunk(0, [[1, [[0, 5000, 1000], [900, 5000, 9000]]], [2, [[0, 5020, 9000], [900, 5020, 1000]]]]));
+  assert.deepEqual(rows(candidates(d, 900, [5010, 1100], opts)), [2, 1]);
+});
+
+test("one entry per flight across legs and chunks; filtered and unmatched legs left out", () => {
+  const d = day(
+    chunk(0, [[1, [[3000, 0, 1000], [3500, 5000, 1000]]], [-1, [[3000, 0, 1000], [3500, 5000, 1000]]]]),
+    chunk(3600, [[1, [[3500, 5000, 1000], [3700, 7000, 1000]]], [2, [[3500, 5000, 1000], [3700, 7000, 1000]]]]));
+  assert.deepEqual(rows(candidates(d, 3700, [5000, 1000], opts)).sort(), [1, 2]);
+  assert.deepEqual(rows(candidates(d, 3700, [5000, 1000], { ...opts, accept: (r) => r === 2 })), [2]);
+});
+
+test("repeated times and one-vertex legs give no NaN", () => {
+  const d = day(chunk(0, [[1, [[100, 5000, 1000], [100, 5000, 1000], [200, 6000, 1000]]], [2, [[150, 5000, 1000]]]]));
+  const found = candidates(d, 200, [5000, 1000], opts);
+  assert.ok(rows(found).includes(1));
+  for (const m of found) assert.ok(Number.isFinite(m.score));
+  const p = positionAt(flightPath(d, 1), 100);
+  assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+});
+
+test("a path joins at chunk boundaries without repeating the copied vertex", () => {
+  const d = day(chunk(0, [[1, [[3000, 0, 0, 10], [3500, 5000, 0, 190]]]]),
+    chunk(3600, [[1, [[3500, 5000, 0, 190], [3700, 7000, 0, 0]]]]));
+  const p = flightPath(d, 1);
+  assert.equal(p.pieces.length, 1);
+  assert.deepEqual(p.pieces[0].t, [3000, 3500, 3700]);
+  assert.deepEqual([p.start, p.end, p.highest], [3000, 3700, 38000]);
+});
+
+test("chunks not loaded yet are skipped; an absent flight is null", () => {
+  const d = day(null, chunk(3600, [[1, [[3700, 0, 0], [3800, 1000, 0]]]]), null);
+  assert.equal(flightPath(d, 1).start, 3700);
+  assert.equal(flightPath(d, 9), null);
+  assert.equal(candidates(d, 3800, [1000, 0], opts).length, 1);
+});
+
+test("position: interpolated, across a gap, and null outside the flight", () => {
+  const d = day(chunk(0, [[1, [[1000, 4000, 0, 100], [1100, 5000, 0, 0]]], [1, [[0, 0, 0, 100], [100, 1000, 0, 120]]]]));
+  const p = flightPath(d, 1);
+  assert.deepEqual(p.pieces.map((q) => q.t[0]), [0, 1000]);
+  assert.deepEqual(positionAt(p, 50), { x: 500, y: 0, alt: 22000, gap: false });
+  assert.deepEqual(positionAt(p, 550), { x: 2500, y: 0, alt: null, gap: true });
+  assert.equal(positionAt(p, 1050).alt, null);   // one end unknown (0)
+  assert.equal(positionAt(p, 1101), null);
+  assert.equal(positionAt(p, -1), null);
+});
+
+test("no altitude at all: highest is null", () => {
+  assert.equal(flightPath(day(chunk(0, [[1, [[0, 0, 0, 0], [9, 9, 0, 0]]]])), 1).highest, null);
+});

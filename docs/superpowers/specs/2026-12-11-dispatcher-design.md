@@ -59,17 +59,19 @@ The owner picked Google Cloud.
 Let D be yesterday in UTC (the day adsb.lol publishes next).
 
 1. **Is D released?** Look up D's release in adsb.lol's GitHub repository through the API:
-   `GET /repos/adsblol/globe_history_{Y}/releases/tags/v{D:%Y.%m.%d}-planes-readsb-{prod|staging}-0`.
+   `GET /repos/adsblol/globe_history_{Y}/releases/tags/v{D:%Y.%m.%d}-planes-readsb-prod-0`.
    Y is D's year; for days from 20 December, also try Y+1 (31 December is only in the next year's repo), the same
-   rule as `scripts/releases.py`. Try `prod` and `staging`. If none exists: stop ("waiting for D").
+   rule as `scripts/releases.py`. Prod only. If none exists: stop ("waiting for D").
    **A release counts only once its files are all up** (builder check, my call): `published_at` comes a few
    minutes before the parts finish uploading (12-09: published 03:38:44Z, `.tar.ab` done 03:41:24Z), and a run
    started in between would stream a short archive, since `releases.release()` stops at the first missing part.
    So: every asset has `state: uploaded`, at least one asset exists, and the newest asset's `updated_at` is at
    least 10 minutes old; otherwise stop ("D still uploading"). T, below, is that newest `updated_at`. This costs at most one extra tick.
-   **When a prod release exists, only prod counts; staging only when there is no prod** (final review): the
-   workflow streams prod unless staging is much bigger (`releases.py`) and stops at prod's first missing part,
-   so dispatching on a complete staging while prod still uploads would publish a short day, never redone.
+   **Staging is ignored** (amended 2026-12-12). The first version used staging when there was no prod; at
+   00:03Z on 2026-12-12 staging copies of three days appeared at 0.3-1.1 GB beside ~3.6 GB prods, and the
+   dispatcher started a run on the 1.1 GB copy of 12-11 (cancelled before it deployed). A prod that doesn't
+   come trips the 12:00Z late warning. Separately, `scripts/releases.py` now refuses any release, prod or
+   staging, under 60% of the median prod size of the week before (`scripts/release_sizes.py` shows the sizes).
 2. **Has a run already started since it appeared?** List Update data's runs created at or after T:
    `GET /repos/blech/flight-patterns/actions/workflows/update-data.yml/runs?created=>=T`.
    Any run, however started (dispatcher, manual, a scheduler that comes back to life), counts.

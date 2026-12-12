@@ -5,7 +5,8 @@ UTC day, because GitHub's own scheduler never started any workflow in this repos
 the Google Cloud project `eternal-autumn-110420` (`us-west1`), called by Cloud Scheduler every 15 minutes from
 00:00 to 12:45 UTC. Design: `docs/superpowers/specs/2026-12-11-dispatcher-design.md`.
 
-Each call: is yesterday's release complete (every file uploaded, the newest quiet for 10 minutes)? Has an
+Each call: is yesterday's prod release complete (every file uploaded, the newest quiet for 10 minutes)?
+Staging is ignored: its copies have come out at a third of prod's size or less. Has an
 Update data run started since? If not, start one. Two failed runs, or five runs of any kind, and it gives up
 on that day (the next day's run looks back a week anyway).
 

@@ -39,10 +39,10 @@ AFTER2 = "04:30"
 AFTER2_END = utc("05:00")
 
 
-def test_release_tags_try_prod_then_staging():
-    assert release_tags(date(2026, 12, 9))[:2] == [
-        ("adsblol/globe_history_2026", "v2026.12.09-planes-readsb-prod-0"),
-        ("adsblol/globe_history_2026", "v2026.12.09-planes-readsb-staging-0")]
+def test_release_tags_are_prod_only():
+    # staging copies have come out at a third of prod's size or less (2026-12-12: 0.3-1.1 GB beside ~3.6 GB),
+    # so the dispatcher waits for prod; the 12:00Z late warning covers a prod that doesn't come
+    assert release_tags(date(2026, 12, 9)) == [("adsblol/globe_history_2026", "v2026.12.09-planes-readsb-prod-0")]
 
 
 def test_release_tags_match_releases_py():
@@ -51,7 +51,7 @@ def test_release_tags_match_releases_py():
     seen = []
     releases.release(date(2026, 12, 31), probe=lambda url: seen.append(url) or 0)
     tags = {(u.split("/")[3] + "/" + u.split("/")[4], u.split("/")[7]) for u in seen}
-    assert tags == set(release_tags(date(2026, 12, 31)))
+    assert {t for t in tags if "-prod-" in t[1]} == set(release_tags(date(2026, 12, 31)))
     assert ("adsblol/globe_history_2027", "v2026.12.31-planes-readsb-prod-0") in tags  # Review Focus 3
 
 
@@ -80,11 +80,12 @@ def test_decide_waits_for_prod_while_it_uploads_even_if_staging_is_ready():  # R
     assert (d.action, d.state) == ("stop", "uploading")
 
 
-def test_decide_uses_staging_only_without_prod():
-    d = decide(DAY, [STAGING_READY], [run("03:35", conclusion="failure")], NOW)
-    assert d.action == "dispatch" and "03:30:00Z" in d.message   # T is staging's
+def test_decide_ignores_staging():
+    # 2026-12-12 00:03Z: a 1.1 GB staging copy of 12-11 and no prod; the dispatcher started a thin run
+    d = decide(DAY, [STAGING_READY], [], NOW)
+    assert (d.action, d.state) == ("stop", "waiting")
     d = decide(DAY, [READY, STAGING_READY], [run("03:35", conclusion="failure")], NOW)
-    assert "03:41:24Z" in d.message                               # with prod, prod's T
+    assert d.action == "dispatch" and "03:41:24Z" in d.message  # prod's T
 
 
 def test_decide_warns_when_a_dispatch_has_had_no_run_for_two_hours():  # final review

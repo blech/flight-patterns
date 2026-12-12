@@ -29,10 +29,13 @@ class Decision:
 
 
 def release_tags(day: date) -> list[tuple[str, str]]:
-    """(repo, tag) pairs to look up, in order; the same rule as scripts/releases.py."""
+    """(repo, tag) of D's prod release, in each repo it may be in (the year rule of scripts/releases.py).
+
+    Prod only: staging copies have come out at a third of prod's size or less (2026-12-12: 0.3-1.1 GB beside
+    ~3.6 GB), so a run started on one would publish a thin day. A prod that doesn't come trips the late warning.
+    """
     years = [day.year] + ([day.year + 1] if day.month == 12 and day.day >= 20 else [])
-    return [(f"adsblol/globe_history_{year}", f"v{day:%Y.%m.%d}-planes-readsb-{kind}-0")
-            for year in years for kind in ("prod", "staging")]
+    return [(f"adsblol/globe_history_{year}", f"v{day:%Y.%m.%d}-planes-readsb-prod-0") for year in years]
 
 
 def _time(s: str) -> datetime:
@@ -59,14 +62,9 @@ def _late_tick(day: date, now: datetime) -> bool:
 
 
 def release_time(releases: list[dict], now: datetime) -> datetime | None:
-    """T for D, from the releases of it that exist, or None while none counts as complete.
-
-    With a prod release, only prod counts: the workflow streams prod unless staging is much bigger
-    (scripts/releases.py) and stops at prod's first missing part, so dispatching on a complete staging while
-    prod uploads would publish a short day. Staging counts only when there is no prod.
-    """
+    """T for D, from its prod releases, or None while none is complete. Staging is ignored (release_tags)."""
     prod = [r for r in releases if "-prod-" in r.get("tag_name", "")]
-    ready = [t for state, t in (release_ready(r, now) for r in (prod or releases)) if state == "ready"]
+    ready = [t for state, t in (release_ready(r, now) for r in prod) if state == "ready"]
     return min(ready) if ready else None
 
 
@@ -74,7 +72,7 @@ def decide(day: date, releases: list[dict], runs: list[dict], now: datetime) -> 
     """What to do this tick, from the releases of D that exist and Update data's runs."""
     t = release_time(releases, now)
     if t is None:
-        state = "uploading" if releases else "waiting"
+        state = "uploading" if any("-prod-" in r.get("tag_name", "") for r in releases) else "waiting"
         late = _late_tick(day, now)
         note = "; adsb.lol is late" if late else ""
         return Decision("stop", state, "WARNING" if late else "INFO", late, f"{day}: {state}{note}")

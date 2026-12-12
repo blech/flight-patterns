@@ -38,6 +38,8 @@ const LABEL_PX = 12;    // CSS pixels
 const CLICK_PX = 6;      // a press that moves less than this is a click
 const CLICK_MS = 250;   // how long a click waits, in case a second one makes it a double-click
 const PICK_PX = { mouse: 12, touch: 20 };  // how far from a trail a click still finds it (CSS px)
+const HOVER_MS = 100;   // how often the flight under the mouse is looked up, at most
+const FOLLOW_ZOOM = 6;  // following a flight zooms in to at least this
 const PATH_COLOUR = "#7cc7ff";
 const PRELOAD_S = 3 * 3600;  // "next day" at the end: start loading the next day this long (in data time) before the end
 
@@ -940,6 +942,7 @@ function fitView(reset) {
   if (reset) {
     state.center = [(x0 + x1) / 2, (y0 + y1) / 2];
     state.zoom = 1;
+    stopFollow();
     noteView();
   }
 }
@@ -954,10 +957,13 @@ function screenToWorld(sx, sy) {
   return [state.center[0] + (sx * dpr - canvas.width / 2) / s, state.center[1] - (sy * dpr - canvas.height / 2) / s];
 }
 
-function clampCenter() {
+function boundCenter() {
   const [x0, y0, x1, y1] = state.meta.extent;
   state.center[0] = Math.min(Math.max(state.center[0], x0), x1);
   state.center[1] = Math.min(Math.max(state.center[1], y0), y1);
+}
+function clampCenter() {
+  boundCenter();
   noteView();
 }
 
@@ -1002,6 +1008,7 @@ function parseHash() {
 function readHash() {
   const v = parseHash().view;
   if (!v || !state.meta) return;
+  stopFollow();
   state.zoom = Math.min(MAX_ZOOM, Math.max(1, v[0]));
   state.center = [v[1] * 1000, v[2] * 1000];
   clampCenter();
@@ -1076,6 +1083,7 @@ canvas.addEventListener("pointermove", (e) => {
     state.center[0] += anchor[0] - now[0];
     state.center[1] += anchor[1] - now[1];
   } else if (pointers.size === 1) {
+    if (moved >= CLICK_PX && !pinched) stopFollow();  // a drag, not the last finger of a pinch
     const dpr = window.devicePixelRatio || 1;
     const s = pxPerMetre();
     state.center[0] -= (dx * dpr) / s;
@@ -1136,12 +1144,14 @@ function clickMap(sx, sy, pointerType) {
 const held = ({ day, row }) => ({ day, row, path: flightPath(day, row), have: day.have });
 
 function select(match, matches) {
+  stopFollow();
   state.sel = { ...held(match), matches, view: "flight", follow: false };
   state.preview = null;
   showCard();
 }
 
 function clearSelection() {
+  stopFollow();
   state.sel = state.preview = null;
   showCard();
 }
@@ -1160,6 +1170,60 @@ function forgetDay(d) {
   if (state.sel.day === d) return clearSelection();
   state.sel.matches = state.sel.matches.filter((m) => m.day !== d);
   showCard();
+}
+
+// ---- following it: the view stays centred on the plane, or at the path's nearer end outside its times
+
+function toggleFollow() {
+  const { sel } = state;
+  if (sel.follow) return stopFollow();
+  sel.follow = true;
+  state.zoom = Math.max(state.zoom, FOLLOW_ZOOM);
+  $("follow").setAttribute("aria-pressed", "true");
+  noteView();
+}
+
+function stopFollow() {
+  const { sel } = state;
+  if (!sel || !sel.follow) return;
+  sel.follow = false;
+  if ($("follow")) $("follow").setAttribute("aria-pressed", "false");
+  noteView();  // not while it moved: the hash would change every frame
+}
+
+function follow() {
+  const { sel } = state;
+  if (!sel || !sel.follow) return;
+  const at = positionAt(sel.path, Math.min(Math.max(dayT(sel.day), sel.path.start), sel.path.end));
+  state.center = [at.x, at.y];
+  boundCenter();
+}
+
+// ---- the callsign of what a click would select, beside the mouse
+
+let mouse = null;  // over the map with no button down: {x, y}
+let hover = { at: -Infinity, key: "" };
+function trackMouse(e) {
+  mouse = e.pointerType === "mouse" && e.type !== "pointerleave" && !e.buttons ? { x: e.offsetX, y: e.offsetY } : null;
+}
+for (const ev of ["pointermove", "pointerdown", "pointerup", "pointerleave"]) canvas.addEventListener(ev, trackMouse);
+
+function checkHover(now) {
+  const on = mouse && !ui.classList.contains("hidden");
+  const key = on ? [mouse.x, mouse.y, state.T, ...state.center, state.zoom, JSON.stringify(filterSpec),
+    ...state.days.map((d) => d.name + d.have)].join() : "";
+  if (key === hover.key || (on && now - hover.at < HOVER_MS)) return;
+  hover = { at: now, key };
+  const matches = on ? pickAt(mouse.x, mouse.y, PICK_PX.mouse) : [];
+  const tip = $("hover");
+  canvas.classList.toggle("pickable", matches.length > 0);
+  tip.hidden = !matches.length;
+  if (!matches.length) return;
+  tip.replaceChildren(callsign(flightInfo(matches[0].day.flights, matches[0].row)),
+    matches.length > 1 ? ` +${matches.length - 1}` : "");
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = `${mouse.x + 14 + w > innerWidth ? mouse.x - 14 - w : mouse.x + 14}px`;
+  tip.style.top = `${mouse.y + 14 + h > innerHeight ? mouse.y - 14 - h : mouse.y + 14}px`;
 }
 
 // ---- its card: what the flight is, or (Others here) everything the click found
@@ -1217,9 +1281,11 @@ function showCard() {
     el("div", {}, ...route(f)), el("div", { id: "card-alt" }), el("div", { id: "card-seen" }),
     el("div", { id: "card-loading", textContent: "Still loading this day…" }),
     el("div", { className: "actions" },
-      el("button", { type: "button", id: "follow", textContent: "Follow", hidden: true }),
+      el("button", { type: "button", id: "follow", textContent: "Follow", title: "Keep the plane in the middle",
+        onclick: toggleFollow }),
       el("button", { type: "button", className: "others", textContent: "Others here", hidden: sel.matches.length < 2,
         onclick: turn("others") })));
+  $("follow").setAttribute("aria-pressed", String(sel.follow));
   updateCard();
 }
 
@@ -1669,9 +1735,11 @@ function frame(now) {
       }
     }
     state.T = Math.min(Math.max(state.T, 0), state.meta.end - state.meta.start);
+    follow();
     draw();
     drawPath();
     updateCard();
+    checkHover(now);
     drawLabels();
     overlays();
   }

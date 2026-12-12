@@ -25,6 +25,7 @@ html, body {
   height: 100%;
 }
 #map { cursor: grab; touch-action: none; }
+#map.pickable { cursor: pointer; }
 #map.dragging { cursor: grabbing; }
 #path, #labels { pointer-events: none; }
 
@@ -241,13 +242,15 @@ header h1 {
 }
 #card[hidden] { display: none; }
 #card.hidden { visibility: hidden; }
-#card .code { font-family: "B612 Mono", monospace; }
+#hover { color: #eee; background: var(--overlay); padding: 1px 5px; white-space: nowrap; }
+#hover[hidden] { display: none; }
+#card .code, #hover .code { font-family: "B612 Mono", monospace; }
 #card .code[title]:not([title=""]) { cursor: help; }
 #card .head { display: flex; justify-content: space-between; align-items: center; gap: 14px; color: #eee; }
 #card .close { border-color: transparent; background: none; font-size: 16px; line-height: 1; margin-right: -6px; }
 #card #card-loading { color: var(--muted); }
 #card .actions { display: flex; gap: 6px; }
-#card .actions:has(button:not([hidden])) { margin-top: 5px; }
+#card .actions { margin-top: 5px; }
 #card .actions button[hidden] { display: none; }
 #card button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 #card .list { display: grid; grid-template-columns: repeat(4, auto); max-height: 216px; overflow-y: auto; margin-top: 5px; }

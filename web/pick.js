@@ -49,6 +49,14 @@ export function candidates(day, T, [px, py], { mPerPx, radiusPx, trail, agePx = 
   return [...best.values()].sort((a, b) => a.score - b.score);
 }
 
+// Whether a click that found these clears the selection rather than choosing: the best match is the selected flight, or
+// the click is at the same place as the one that led to it (it may have been picked from the list there).
+export function clears(matches, sel, samePlace) {
+  if (!sel) return false;
+  const i = matches.findIndex((m) => m.day === sel.day && m.row === sel.row);
+  return i === 0 || (i > 0 && samePlace);
+}
+
 // Everything the day holds of one flight, or null: pieces in time order, each unbroken (the space between two is a
 // gap in coverage), with altitudes in feet (0: unknown or on the ground). A leg's runs in successive chunks share a
 // vertex, the later one's first being a copy, and that is how they are joined.

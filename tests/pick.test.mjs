@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { candidates, flightPath, positionAt } from "../web/pick.js";
+import { candidates, clears, flightPath, positionAt } from "../web/pick.js";
 
 // quant is 0..65535 m, so a stored unit is a metre. legs: [flight row, [[t, x, y, alt200], ...]]
 function chunk(t0, legs) {
@@ -86,4 +86,16 @@ test("position: interpolated, across a gap, and null outside the flight", () => 
 
 test("no altitude at all: highest is null", () => {
   assert.equal(flightPath(day(chunk(0, [[1, [[0, 0, 0, 0], [9, 9, 0, 0]]]])), 1).highest, null);
+});
+
+test("a second click clears: on the selected flight, or where it was picked from the list", () => {
+  const d = {}, other = {}, m = (row, day = d) => ({ day, row });
+  const sel = { day: d, row: 2 };
+  assert.equal(clears([m(2), m(1)], sel, false), true);      // the best match is the selected one
+  assert.equal(clears([m(1), m(2)], sel, false), false);     // a neighbour is nearer: select that
+  assert.equal(clears([m(1), m(2)], sel, true), true);       // the same spot, B chosen from the list
+  assert.equal(clears([m(1)], sel, true), false);            // same spot, but the flight has moved on
+  assert.equal(clears([m(2, other)], sel, false), false);    // the same row of another day
+  assert.equal(clears([m(2)], null, true), false);
+  assert.equal(clears([], sel, true), false);
 });

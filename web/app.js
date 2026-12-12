@@ -15,7 +15,7 @@
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
 import { altText, flightInfo, seenText, timeText } from "./card.js";
-import { candidates, flightPath, positionAt } from "./pick.js";
+import { candidates, clears, flightPath, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -78,7 +78,7 @@ const state = {
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
   center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", end: "loop",
   basemap: null, coast: true, runways: "major", grid: false,
-  // the clicked flight: {day, row, path, have, matches (all the click found), view ("flight" or "others"), follow};
+  // the clicked flight: {day, row, path, have, matches (all the click found), at (where, in metres), view ("flight" or "others"), follow};
   // and one pointed at in the card's list: {day, row, path, have}
   sel: null, preview: null,
 };
@@ -1134,11 +1134,16 @@ function clickMap(sx, sy, pointerType) {
   before.at = now;
   if (click) clearTimeout(click.timer);
   const matches = pickAt(sx, sy, PICK_PX[pointerType] || PICK_PX.mouse);
-  if (matches.length) setPlaying(false);
+  // a second click on the selected flight clears it, and, like a click on nothing, leaves playback alone
+  const at = screenToWorld(sx, sy), { sel } = state;
+  const clear = clears(matches, sel, !!sel && Math.hypot(at[0] - sel.at[0], at[1] - sel.at[1]) * pxPerMetre() <
+    CLICK_PX * (window.devicePixelRatio || 1));
+  if (matches.length && !clear) setPlaying(false);
   const c = click = { matches, timer: 0 };
   c.timer = setTimeout(() => {
     click = null;
-    c.matches.length ? select(c.matches[0], c.matches) : clearSelection();  // forgetDay may have taken some out
+    // forgetDay may have taken some out
+    c.matches.length && !clear ? select(c.matches[0], c.matches, at) : clearSelection();
   }, CLICK_MS);
 }
 
@@ -1159,9 +1164,9 @@ function undoClicks() {
 
 const held = ({ day, row }) => ({ day, row, path: flightPath(day, row), have: day.have });
 
-function select(match, matches) {
+function select(match, matches, at) {
   stopFollow();
-  state.sel = { ...held(match), matches, view: "flight", follow: false };
+  state.sel = { ...held(match), matches, at, view: "flight", follow: false };
   state.preview = null;
   showCard();
 }
@@ -1280,7 +1285,7 @@ function showCard() {
       const show = () => { state.preview = held(m); }, unshow = () => { state.preview = null; };
       const row = el("button", { type: "button", onpointerenter: show, onfocus: show, onpointerleave: unshow, onblur: unshow,
         onclick: () => {
-          select(m, sel.matches);
+          select(m, sel.matches, sel.at);
           card.querySelector(".others").focus();
         } },
       el("span", {}, callsign(f)), el("span", {}, ...route(f)), el("span", { textContent: f.type }),

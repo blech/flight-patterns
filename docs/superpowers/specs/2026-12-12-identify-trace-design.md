@@ -65,7 +65,8 @@ CSS pixels plus a penalty of up to 8 px for the age of the nearest point, so pla
 With a filter on, only flights that match it count. The candidates are fixed at the click.
 
 - A hit selects the best match and pauses playback. Play carries on with the flight still selected.
-- A click on nothing clears the selection, and leaves playback alone.
+- A click on nothing clears the selection, and leaves playback alone. So does a second click on the selected flight
+  (empty map is hard to find in busy areas), or on the same spot if the flight was picked from Others here.
 - With the controls hidden, a click only brings them back, as now.
 
 **Hovering** (mouse only, not while dragging). Over a trail the cursor becomes a pointer and a small label gives the

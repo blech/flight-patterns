@@ -12,6 +12,8 @@
 // into the next export of the same region, preloading it before the end and keeping the previous day loaded for one
 // trail length, so trails run across the join; it stops at the last day available.
 
+import { timeText } from "./card.js";
+
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
 const EXPOSURE = 0.6;   // render_movie.py's default, tuned at 960 px wide
@@ -693,10 +695,7 @@ const DATE_TITLE = "Day (local time, from 03:00)";
 
 // " · to 7:00 PM": where a partial day's data stops (00:00 UTC), in the clock's style (ISO: always UTC)
 function partialNote(meta) {
-  const end = new Date(meta.end * 1000);
-  const t = state.dates === "iso" ? end.toISOString().slice(11, 16) + "Z"
-    : end.toLocaleTimeString("en-US", { timeZone: meta.tz, hour: "numeric", minute: "2-digit" });
-  return ` · to ${t}`;
+  return ` · to ${timeText(meta.end * 1000, meta.tz, state.dates)}`;
 }
 
 // the day button, its neighbours and the grid of days for name's region, and the page title

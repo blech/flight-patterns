@@ -6,10 +6,16 @@ publication, not of the data: 31 December is only in the next year's repo (and t
 both), so late-December days fall back to it. Ported from plane-view's
 sources/archive.py: download links are probed directly (no GitHub API, which allows 60 requests an hour), and
 staging is used only when clearly bigger than prod (prod was down that day).
+
+A release under MIN_SHARE of the usual prod size (the median of the week before, typical_size) counts as not
+published, prod or staging: on 2026-12-12 staging copies of three days appeared at 0.3-1.1 GB beside ~3.6 GB
+prods, and an export from one would publish a thin day for good. report() and scripts/release_sizes.py show it.
 """
 from __future__ import annotations
 
+import statistics
 import subprocess
+import sys
 import tarfile
 import time
 from datetime import date, timedelta
@@ -17,6 +23,8 @@ from typing import Callable, Iterator
 
 UA = "flightpatterns"
 PARTS = ("aa", "ab", "ac", "ad", "ae", "af")
+MIN_SHARE = 0.6   # a release under this share of the usual prod size is treated as cut short
+HISTORY = 7       # days before, whose prod sizes make the usual size
 
 
 def probe(url: str) -> int:
@@ -37,39 +45,102 @@ def probe(url: str) -> int:
     raise ConnectionError(f"GitHub did not answer for {url.rsplit('/', 1)[-1]} (HTTP {code})")
 
 
-def release(day: date, probe: Callable[[str], int] = probe) -> tuple[str, list[str], int] | None:
-    """(tag, part URLs in order, total bytes) for a day, or None if nothing is published."""
-    years = [day.year] + ([day.year + 1] if day.month == 12 and day.day >= 20 else [])
-    for year in years:
-        found = _release_in(day, year, probe)
+def _memo(probe: Callable[[str], int]) -> Callable[[str], int]:
+    """probe, remembering answers for one lookup (the size check probes the week before too)."""
+    seen: dict[str, int] = {}
+
+    def cached(url: str) -> int:
+        if url not in seen:
+            seen[url] = probe(url)
+        return seen[url]
+    cached.memo = True  # type: ignore[attr-defined]
+    return cached
+
+
+def _years(day: date) -> list[int]:
+    return [day.year] + ([day.year + 1] if day.month == 12 and day.day >= 20 else [])
+
+
+def _kind(day: date, year: int, kind: str, probe: Callable[[str], int]) -> tuple[str, list[str], int] | None:
+    """(tag, part URLs, total bytes) of one kind of release in one year's repo, or None."""
+    tag = f"v{day:%Y.%m.%d}-planes-readsb-{kind}-0"
+    base = f"https://github.com/adsblol/globe_history_{year}/releases/download/{tag}/{tag}.tar"
+    urls, size = [], 0
+    for suffix in PARTS:
+        n = probe(f"{base}.{suffix}")
+        if not n:
+            break
+        urls.append(f"{base}.{suffix}")
+        size += n
+    if not urls:
+        n = probe(base)
+        if n:
+            urls, size = [base], n
+    return (tag, urls, size) if urls else None
+
+
+def _found(day: date, kind: str, probe: Callable[[str], int]) -> tuple[str, list[str], int] | None:
+    for year in _years(day):
+        found = _kind(day, year, kind, probe)
         if found is not None:
             return found
     return None
 
 
-def _release_in(day: date, year: int, probe: Callable[[str], int]) -> tuple[str, list[str], int] | None:
-    best = None
-    for kind in ("prod", "staging"):
-        tag = f"v{day:%Y.%m.%d}-planes-readsb-{kind}-0"
-        base = f"https://github.com/adsblol/globe_history_{year}/releases/download/{tag}/{tag}.tar"
-        urls, size = [], 0
-        for suffix in PARTS:
-            n = probe(f"{base}.{suffix}")
-            if not n:
-                break
-            urls.append(f"{base}.{suffix}")
-            size += n
-        if not urls:
-            n = probe(base)
-            if n:
-                urls, size = [base], n
-        if urls and (best is None or size > best[2] * 1.15):
-            best = (tag, urls, size)
-    return best
+def _choose(day: date, probe: Callable[[str], int]) -> tuple[str, list[str], int] | None:
+    """Prod, or staging when clearly bigger (prod was down that day); the first year's repo that has either."""
+    for year in _years(day):
+        best = None
+        for kind in ("prod", "staging"):
+            found = _kind(day, year, kind, probe)
+            if found and (best is None or found[2] > best[2] * 1.15):
+                best = found
+        if best is not None:
+            return best
+    return None
+
+
+def typical_size(day: date, probe: Callable[[str], int] = probe, back: int = HISTORY) -> int | None:
+    """Median prod size of the `back` days before day; None with fewer than three of them published."""
+    probe = probe if getattr(probe, "memo", False) else _memo(probe)
+    sizes = [f[2] for k in range(1, back + 1) if (f := _found(day - timedelta(days=k), "prod", probe))]
+    return int(statistics.median(sizes)) if len(sizes) >= 3 else None
+
+
+def release(day: date, probe: Callable[[str], int] = probe,
+            allow_small: bool = False) -> tuple[str, list[str], int] | None:
+    """(tag, part URLs in order, total bytes) for a day, or None if nothing is published, or (unless
+    allow_small) what is published is under MIN_SHARE of the usual prod size: most likely cut short."""
+    probe = probe if getattr(probe, "memo", False) else _memo(probe)
+    found = _choose(day, probe)
+    if found is None or allow_small:
+        return found
+    usual = typical_size(day, probe)
+    if usual is not None and found[2] < MIN_SHARE * usual:
+        kind = "staging" if "-staging-" in found[0] else "prod"
+        print(f"{day}: {kind} is {found[2] / 1e9:.2f} GB, under {MIN_SHARE:.0%} of the usual "
+              f"{usual / 1e9:.2f} GB; treating it as not published (scripts/release_sizes.py)",
+              file=sys.stderr, flush=True)
+        return None
+    return found
+
+
+def report(day: date, probe: Callable[[str], int] = probe) -> dict:
+    """Both kinds' sizes for a day, the usual size, what release() would choose, and whether it refuses."""
+    probe = probe if getattr(probe, "memo", False) else _memo(probe)
+    prod, staging = _found(day, "prod", probe), _found(day, "staging", probe)
+    chosen = _choose(day, probe)
+    usual = typical_size(day, probe)
+    refused = chosen is not None and usual is not None and chosen[2] < MIN_SHARE * usual
+    return {"day": day, "prod": prod[2] if prod else 0, "prod_parts": len(prod[1]) if prod else 0,
+            "staging": staging[2] if staging else 0, "staging_parts": len(staging[1]) if staging else 0,
+            "typical": usual, "chosen": None if chosen is None or refused else chosen[0],
+            "size": chosen[2] if chosen else 0, "refused": refused}
 
 
 def newest_published(today: date, probe: Callable[[str], int] = probe, back: int = 7) -> date | None:
-    """The most recent day with a release, looking back from yesterday."""
+    """The most recent day with a release (of a believable size), looking back from yesterday."""
+    probe = probe if getattr(probe, "memo", False) else _memo(probe)
     for k in range(1, back + 1):
         d = today - timedelta(days=k)
         if release(d, probe) is not None:

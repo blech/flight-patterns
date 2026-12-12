@@ -53,12 +53,17 @@ def fake_stream(tmp_path, n_extra=0, fail_after=None):
     return stream
 
 
+ASKED: list[bool] = []  # allow_small, per releases.release call
+
+
 @pytest.fixture
 def stream_env(tmp_path, monkeypatch):
     import releases
     published = {date(2026, 11, d) for d in (15, 16, 17)}
+    ASKED.clear()
     monkeypatch.setattr(releases, "release",
-                        lambda d, probe=None: (f"v{d}", [f"https://x/{d}.tar.aa"], 100) if d in published else None)
+                        lambda d, probe=None, allow_small=False: ASKED.append(allow_small) or
+                        ((f"v{d}", [f"https://x/{d}.tar.aa"], 100) if d in published else None))
     monkeypatch.setattr(releases, "newest_published", lambda today, probe=None, back=7: max(published))
     monkeypatch.setattr(releases, "stream_traces", fake_stream(tmp_path))
     return tmp_path
@@ -75,6 +80,14 @@ def test_stream_writes_both_regions(stream_env):
     assert set(read(stream_env / "pq/2026-11-16-us").icao) == {"a0000a"}
     assert set(read(stream_env / "pq/2026-11-16-europe").icao) == {"40000b"}
     assert not list((stream_env / "pq").glob("*.tmp-*"))
+
+
+def test_stream_refuses_small_releases_unless_allowed(stream_env):
+    # releases.release treats a release far under the usual size as not published; --allow-small overrides
+    from traces_to_parquet import main
+    main(["--stream", "2026-11-16", *stream_args(stream_env)])
+    main(["--stream", "2026-11-16", "--force", "--allow-small", *stream_args(stream_env)])
+    assert ASKED == [False, True]
 
 
 def test_stream_cut_short_leaves_nothing(stream_env, monkeypatch):

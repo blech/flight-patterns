@@ -114,3 +114,79 @@ def test_stream_full_size_passes(tmp_path):
     urls = make_tar_parts(tmp_path, names)
     full = sum((tmp_path / f"x.tar.{p}").stat().st_size for p in ("aa", "ab"))
     assert len(list(stream_traces(urls, expected_size=full))) == 5
+
+
+# --- size check: a release much smaller than the usual prod is treated as not published ---
+
+from datetime import timedelta
+
+D = date(2026, 12, 11)
+
+
+def history(sizes=None, size=3_600_000_000, days=7, before=D):
+    """Prod releases of `size` bytes (two parts) on the `days` days before `before`."""
+    sizes = dict(sizes or {})
+    for k in range(1, days + 1):
+        d = before - timedelta(days=k)
+        sizes[url(d, "prod", "aa")] = size * 2 // 3
+        sizes[url(d, "prod", "ab")] = size - size * 2 // 3
+    return sizes
+
+
+def test_typical_size_is_the_median_prod_of_the_week_before():
+    from releases import typical_size
+    sizes = history()
+    sizes[url(D - timedelta(days=1), "prod", "aa")] = 10  # one odd day doesn't move the median
+    assert typical_size(D, probe=fake_probe(sizes)) == 3_600_000_000
+
+
+def test_typical_size_needs_three_days_of_history():
+    from releases import typical_size
+    assert typical_size(D, probe=fake_probe(history(days=2))) is None
+
+
+def test_small_staging_without_prod_is_not_published(capsys):
+    # 2026-12-11: staging 1.1 GB appeared at 00:03Z, prod (usually ~3.6 GB) not yet
+    from releases import release
+    sizes = history({url(D, "staging", "aa"): 1_100_000_000})
+    assert release(D, probe=fake_probe(sizes)) is None
+    err = capsys.readouterr().err
+    assert "2026-12-11" in err and "staging" in err and "1.10 GB" in err and "3.60 GB" in err
+
+
+def test_normal_sized_staging_without_prod_is_used():
+    from releases import release
+    sizes = history({url(D, "staging", "aa"): 3_500_000_000})
+    tag, _, size = release(D, probe=fake_probe(sizes))
+    assert tag.endswith("staging-0") and size == 3_500_000_000
+
+
+def test_small_prod_is_refused_unless_allowed():
+    from releases import release
+    sizes = history({url(D, "prod", "aa"): 1_000_000_000})
+    assert release(D, probe=fake_probe(sizes)) is None
+    tag, _, _ = release(D, probe=fake_probe(sizes), allow_small=True)
+    assert tag.endswith("prod-0")
+
+
+def test_a_light_weekend_day_passes():
+    from releases import release
+    sizes = history({url(D, "prod", "aa"): int(3_600_000_000 * 0.7)})  # Saturdays run ~15% light
+    assert release(D, probe=fake_probe(sizes)) is not None
+
+
+def test_newest_published_skips_a_refused_day():
+    from releases import newest_published
+    sizes = history()  # prod up to 2026-12-10, a week of it
+    sizes[url(D, "staging", "aa")] = 1_100_000_000
+    assert newest_published(D + timedelta(days=1), probe=fake_probe(sizes)) == D - timedelta(days=1)
+
+
+def test_report_shows_both_kinds_and_the_verdict():
+    from releases import report
+    sizes = history({url(D, "staging", "aa"): 1_100_000_000})
+    row = report(D, probe=fake_probe(sizes))
+    assert row == {"day": D, "prod": 0, "prod_parts": 0, "staging": 1_100_000_000, "staging_parts": 1,
+                   "typical": 3_600_000_000, "chosen": None, "size": 1_100_000_000, "refused": True}
+    row = report(D - timedelta(days=1), probe=fake_probe(sizes))
+    assert row["chosen"] == "v2026.12.10-planes-readsb-prod-0" and row["refused"] is False

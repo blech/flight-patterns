@@ -304,9 +304,9 @@ def remove_stale(final: Path) -> None:
 
 def stream_day(day: date, targets, pattern: str, opts, log) -> None:
     """Convert one published day into its region folders, whole or not at all. Raises on failure."""
-    rel = releases.release(day)
+    rel = releases.release(day, allow_small=getattr(opts, "allow_small", False))
     if rel is None:
-        raise LookupError(f"{day}: not published")
+        raise LookupError(f"{day}: not published, or far smaller than usual (scripts/release_sizes.py)")
     tag, urls, size = rel
     log(f"{day}: {tag}, {size / 2**30:.2f} GiB in {len(urls)} part(s)")
     finals = day_dirs(pattern, day, targets)
@@ -477,6 +477,9 @@ def main(argv=None) -> None:
     ap.add_argument("--min-traces", type=int, default=10000,
                     help="stream mode: fewer traces than this means the archive was cut short (default 10000)")
     ap.add_argument("--retry-pause", type=float, default=30, help="stream mode: seconds between attempts (default 30)")
+    ap.add_argument("--allow-small", action="store_true",
+                    help="stream mode: take a release even if it is far smaller than the usual prod size "
+                         "(releases.MIN_SHARE; see scripts/release_sizes.py)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--region", choices=sorted(REGIONS), action="append",
                    help="preset bounding box (default: us); repeat to write several regions in one pass")

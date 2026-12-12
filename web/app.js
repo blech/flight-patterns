@@ -11,8 +11,11 @@
 // Days: each loaded export is a "day" (meta, flights, chunks, its own selection texture). "Play the next day" plays on
 // into the next export of the same region, preloading it before the end and keeping the previous day loaded for one
 // trail length, so trails run across the join; it stops at the last day available.
+// Clicking a trail selects its flight (pick.js finds it on the CPU): its whole path is drawn on a 2D canvas between the
+// map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
 import { timeText } from "./card.js";
+import { candidates, flightPath, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -32,6 +35,10 @@ const CROSS_PX = 4;     // half the size of a grid cross
 const RUNWAY_ZOOM = 6;  // runways fade in from half this zoom to it
 const LABEL_ZOOM = 3;   // likewise the airport codes
 const LABEL_PX = 12;    // CSS pixels
+const CLICK_PX = 6;      // a press that moves less than this is a click
+const CLICK_MS = 250;   // how long a click waits, in case a second one makes it a double-click
+const PICK_PX = { mouse: 12, touch: 20 };  // how far from a trail a click still finds it (CSS px)
+const PATH_COLOUR = "#7cc7ff";
 const PRELOAD_S = 3 * 3600;  // "next day" at the end: start loading the next day this long (in data time) before the end
 
 // Flightradar24's trail colours ("Why does the aircraft's trail change colour?", support.fr24.com): the colour
@@ -58,6 +65,8 @@ const $ = (id) => document.getElementById(id);
 const canvas = $("map");
 const labelCanvas = $("labels");
 const lctx = labelCanvas.getContext("2d");
+const pathCanvas = $("path");
+const pctx = pathCanvas.getContext("2d");
 const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false });
 
 const state = {
@@ -66,6 +75,9 @@ const state = {
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
   center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", end: "loop",
   basemap: null, coast: true, runways: "major", grid: false,
+  // the clicked flight: {day, row, path, have, matches (all the click found), view ("flight" or "others"), follow};
+  // and one pointed at in the card's list: {day, row, path, have}
+  sel: null, preview: null,
 };
 
 function fail(msg) {
@@ -178,7 +190,7 @@ void main() {
   if (!u_altMode) {
     o = vec4(max(lut(u_base, a.r) * u_dim, lut(u_hl, a.g * u_gain)), 1.0);
   } else if (!u_filter) {
-    o = vec4(altColour(a.b, a.r, 2.0), 1.0);
+    o = vec4(altColour(a.b, a.r, 2.0) * u_dim, 1.0);
   } else {
     o = vec4(max(lut(u_base, a.r) * u_dim, altColour(a.b, a.g, u_gain)), 1.0);
   }
@@ -217,18 +229,19 @@ function lutTexture(colors) {
   return t;
 }
 
-function altTexture(stops) {
-  const rgb = stops.map(([, c]) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)));
+// the colour for an altitude in feet, [r, g, b], interpolated between FR24's bands
+const FR24_RGB = FR24.map(([, c]) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)));
+function altRgb(ft) {
+  let k = FR24.findIndex(([a]) => a > ft) - 1;
+  if (k < 0) k = FR24.length - 1;  // above the last band
+  const next = Math.min(k + 1, FR24.length - 1);
+  const f = next === k ? 0 : (ft - FR24[k][0]) / (FR24[next][0] - FR24[k][0]);
+  return FR24_RGB[k].map((c, i) => Math.round(c + (FR24_RGB[next][i] - c) * f));
+}
+
+function altTexture() {
   const data = new Uint8Array(512 * 4);
-  for (let i = 0; i < 512; i++) {
-    const ft = (i / 511) * ALT_MAX_KFT * 1000;
-    let k = stops.findIndex(([a]) => a > ft) - 1;
-    if (k < 0) k = stops.length - 1;  // above the last band
-    const next = Math.min(k + 1, stops.length - 1);
-    const f = next === k ? 0 : (ft - stops[k][0]) / (stops[next][0] - stops[k][0]);
-    for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.round(rgb[k][c] + (rgb[next][c] - rgb[k][c]) * f);
-    data[i * 4 + 3] = 255;
-  }
+  for (let i = 0; i < 512; i++) data.set([...altRgb((i / 511) * ALT_MAX_KFT * 1000), 255], i * 4);
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 512, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
@@ -237,7 +250,7 @@ function altTexture(stops) {
   return t;
 }
 
-const altLut = altTexture(FR24);
+const altLut = altTexture();
 const baseLut = lutTexture(PALETTES.koblin);
 const hlLut = lutTexture(PALETTES.amber);
 
@@ -373,6 +386,7 @@ function selectFlights(d) {
     if (typeSet && !typeSet.has(type[i])) continue;
     mask[i] = 1;
   }
+  d.mask = mask;  // for clicks, which find only flights the filter lets through
   uploadSelection(d.selTex, mask);
 }
 
@@ -601,10 +615,10 @@ function uploadChunk(meta, info, buf) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  // kept on the CPU too, for counting the aircraft in view (planesInView)
+  // kept on the CPU too, for counting the aircraft in view (planesInView) and finding flights (pick.js)
   const cpu = {
-    legStart, x: new Uint16Array(buf, 8 * L, N), y: new Uint16Array(buf, 8 * L + 2 * N, N),
-    t: new Int16Array(buf, 8 * L + 4 * N, N),
+    legStart, legFlight, x: new Uint16Array(buf, 8 * L, N), y: new Uint16Array(buf, 8 * L + 2 * N, N),
+    t: new Int16Array(buf, 8 * L + 4 * N, N), alt: new Uint8Array(buf, 8 * L + 6 * N, N),
   };
   return { t0: info.t0 - meta.start, vao, count: k, buffers: [vbo, fbuf, ibo], cpu };
 }
@@ -612,6 +626,7 @@ function uploadChunk(meta, info, buf) {
 function dropDay(d) {
   d.dropped = true;
   if (d.pending) return;  // a preload placeholder: its loadDay drops the real day when it resolves
+  forgetDay(d);
   for (const c of d.chunks) {
     if (!c) continue;
     gl.deleteVertexArray(c.vao);
@@ -624,7 +639,8 @@ function dropDay(d) {
 // Load one export: meta and flights first (resolves once they are in), then its chunks in the background, nearest
 // to time T (seconds after the day's start) first. quiet: no progress in the status line (preloading).
 async function loadDay(name, T, quiet) {
-  const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), dropped: false };
+  const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), dropped: false,
+    have: 0, settled: false };  // chunks in so far; whether loading is over
   uploadSelection(d.selTex, new Uint8Array(1));
   const base = `/data/${name}/`;
   const meta = await fetchJSON(base + "meta.json", { cache: "no-cache" });  // changes when a partial day is completed
@@ -645,10 +661,12 @@ async function loadDay(name, T, quiet) {
       if (d.dropped) return;
       d.chunks[i] = uploadChunk(meta, meta.chunks[i], buf);
       done++;
+      d.have = done;
       if (!quiet && d === state.day) $("status").textContent = done < order.length ? `Loading ${done}/${order.length}` : "";
     }
   };
-  d.loaded = Promise.all([worker(), worker(), worker()]).catch((e) => console.warn(name, e));
+  d.loaded = Promise.all([worker(), worker(), worker()]).catch((e) => console.warn(name, e))
+    .then(() => { d.settled = true; });
   return d;
 }
 
@@ -1024,6 +1042,7 @@ canvas.addEventListener("wheel", (e) => {
 // one pointer pans; two (touch) pinch-zoom about their midpoint and pan with it
 const pointers = new Map();
 let moved = 0;
+let pinched = false;  // a second finger was down at some point since the first
 
 function pinch() {
   const [a, b] = [...pointers.values()];
@@ -1031,10 +1050,15 @@ function pinch() {
 }
 
 canvas.addEventListener("pointerdown", (e) => {
+  if (!pointers.size) {
+    moved = 0;
+    pinched = false;
+  } else {
+    pinched = true;
+  }
   pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
   canvas.setPointerCapture(e.pointerId);
   canvas.classList.add("dragging");
-  moved = 0;
 });
 canvas.addEventListener("pointermove", (e) => {
   const p = pointers.get(e.pointerId);
@@ -1060,15 +1084,172 @@ canvas.addEventListener("pointermove", (e) => {
   clampCenter();
 });
 function pointerEnd(e) {
-  pointers.delete(e.pointerId);
-  if (!pointers.size) {
-    canvas.classList.remove("dragging");
-    if (moved < 6 && ui.classList.contains("hidden")) setHidden(false);  // a tap brings hidden controls back
-  }
+  if (!pointers.delete(e.pointerId) || pointers.size) return;
+  canvas.classList.remove("dragging");
+  if (e.type !== "pointerup" || pinched || moved >= CLICK_PX) return;
+  if (ui.classList.contains("hidden")) setHidden(false);  // a tap brings hidden controls back
+  else if (e.button === 0) clickMap(e.offsetX, e.offsetY, e.pointerType);
 }
 canvas.addEventListener("pointerup", pointerEnd);
 canvas.addEventListener("pointercancel", pointerEnd);
-canvas.addEventListener("dblclick", () => state.meta && fitView(true));
+canvas.addEventListener("dblclick", () => {
+  if (click) {
+    clearTimeout(click.timer);
+    if (click.wasPlaying) setPlaying(true);
+    click = null;
+  }
+  if (state.meta) fitView(true);
+});
+
+// ---------------------------------------------------------------- the selected flight
+
+// the current time in day d's own clock
+function dayT(d) {
+  return state.T - (d.meta.start - state.meta.start);
+}
+
+// flights whose trail passes near a point on screen, best first, in every loaded day; only the filter's, if one is on
+function pickAt(sx, sy, radiusPx) {
+  const mPerPx = (window.devicePixelRatio || 1) / pxPerMetre();
+  const at = screenToWorld(sx, sy);
+  return state.days.filter((d) => d.meta && d.flights).flatMap((d) => candidates(d, dayT(d), at, {
+    mPerPx, radiusPx, trail: TRAIL_S, accept: state.filterActive ? (row) => d.mask[row] === 1 : undefined,
+  })).sort((a, b) => a.score - b.score);
+}
+
+// A click waits CLICK_MS before it selects, since a double-click zooms out. What it found, and the moment, are fixed
+// at the click: playback stops at once on a hit, as the wait is minutes of flying at full speed.
+let click = null;
+function clickMap(sx, sy, pointerType) {
+  if (!state.meta) return;
+  const matches = pickAt(sx, sy, PICK_PX[pointerType] || PICK_PX.mouse);
+  const wasPlaying = state.playing || !!(click && click.wasPlaying);
+  if (click) clearTimeout(click.timer);
+  if (matches.length) setPlaying(false);
+  const c = click = { matches, wasPlaying: wasPlaying && !state.playing, timer: 0 };
+  c.timer = setTimeout(() => {
+    click = null;
+    c.matches.length ? select(c.matches[0], c.matches) : clearSelection();  // forgetDay may have taken some out
+  }, CLICK_MS);
+}
+
+const held = ({ day, row }) => ({ day, row, path: flightPath(day, row), have: day.have });
+
+function select(match, matches) {
+  state.sel = { ...held(match), matches, view: "flight", follow: false };
+  state.preview = null;
+  showCard();
+}
+
+function clearSelection() {
+  state.sel = state.preview = null;
+  showCard();
+}
+
+// a day is going: rows of its flights table mean nothing in another
+function forgetDay(d) {
+  if (click) {
+    click.matches = click.matches.filter((m) => m.day !== d);
+    if (!click.matches.length) {
+      clearTimeout(click.timer);
+      click = null;
+    }
+  }
+  if (state.preview && state.preview.day === d) state.preview = null;
+  if (!state.sel) return;
+  if (state.sel.day === d) return clearSelection();
+  state.sel.matches = state.sel.matches.filter((m) => m.day !== d);
+  showCard();
+}
+
+function showCard() {}
+
+let pathKey = "";
+
+// The selected flight's whole path: solid to now, fainter ahead, dashed across gaps in coverage, a ring on the plane;
+// and the one pointed at in the card's list. Redrawn only when something it shows has changed.
+function drawPath() {
+  const { sel, preview } = state;
+  for (const h of [sel, preview]) {
+    if (h && h.have !== h.day.have) Object.assign(h, { path: flightPath(h.day, h.row), have: h.day.have });
+  }
+  const W = canvas.width, H = canvas.height;
+  const part = (h) => (h ? [h.day.name, h.row, h.have].join() : "");
+  const key = [part(sel), part(preview), ...(sel || preview ? [W, H, ...state.center, state.zoom, state.colour,
+    sel ? dayT(sel.day) : 0] : [])].join("|");
+  if (key === pathKey) return;
+  pathKey = key;
+  if (pathCanvas.width !== W || pathCanvas.height !== H) {
+    pathCanvas.width = W;
+    pathCanvas.height = H;
+  }
+  pctx.clearRect(0, 0, W, H);
+  pctx.lineJoin = "round";
+  if (preview) strokePath(preview.path, Infinity, 1.5, 0.6);
+  if (!sel) return;
+  const T = dayT(sel.day);
+  strokePath(sel.path, T, 2, 1);
+  const at = positionAt(sel.path, T);
+  if (!at) return;
+  const dpr = window.devicePixelRatio || 1;
+  pctx.strokeStyle = PATH_COLOUR;
+  pctx.lineWidth = 1.5 * dpr;
+  pctx.beginPath();
+  pctx.arc(...toCanvas(at.x, at.y), 6 * dpr, 0, 2 * Math.PI);
+  pctx.stroke();
+}
+
+function toCanvas(x, y) {
+  const s = pxPerMetre();
+  return [canvas.width / 2 + (x - state.center[0]) * s, canvas.height / 2 - (y - state.center[1]) * s];
+}
+
+// a path up to T at a width (CSS px) and opacity, and what is after T thinner and fainter
+function strokePath(path, T, width, alpha) {
+  const dpr = window.devicePixelRatio || 1;
+  const now = positionAt(path, T);
+  const flown = [], ahead = [], gaps = [];  // [x0, y0, x1, y1, altitude]
+  let prev = null;
+  for (const p of path.pieces) {
+    if (prev) gaps.push([prev.x.at(-1), prev.y.at(-1), p.x[0], p.y[0]]);
+    prev = p;
+    for (let i = 1; i < p.t.length; i++) {
+      const alt = (p.alt[i - 1] + p.alt[i]) / 2;
+      const a = [p.x[i - 1], p.y[i - 1]], b = [p.x[i], p.y[i]];
+      if (p.t[i] <= T) flown.push([...a, ...b, alt]);
+      else if (p.t[i - 1] >= T) ahead.push([...a, ...b, alt]);
+      else {
+        flown.push([...a, now.x, now.y, alt]);
+        ahead.push([now.x, now.y, ...b, alt]);
+      }
+    }
+  }
+  const stroke = (segs, w, opacity, byAlt) => {
+    pctx.lineWidth = w * dpr;
+    pctx.globalAlpha = opacity;
+    pctx.strokeStyle = PATH_COLOUR;
+    pctx.beginPath();
+    let x = null, y = null;
+    for (const [x0, y0, x1, y1, alt] of segs) {
+      if (byAlt) {
+        pctx.beginPath();
+        pctx.strokeStyle = `rgb(${altRgb(alt)})`;
+      }
+      if (byAlt || x0 !== x || y0 !== y) pctx.moveTo(...toCanvas(x0, y0));
+      pctx.lineTo(...toCanvas(x1, y1));
+      if (byAlt) pctx.stroke();
+      [x, y] = [x1, y1];
+    }
+    if (!byAlt) pctx.stroke();
+  };
+  const byAlt = state.colour === "altitude";
+  stroke(ahead, 1.5, 0.35, byAlt);
+  pctx.setLineDash([4 * dpr, 4 * dpr]);
+  stroke(gaps, 1, 0.5, false);
+  pctx.setLineDash([]);
+  stroke(flown, width, alpha, byAlt);
+  pctx.globalAlpha = 1;
+}
 
 // ---------------------------------------------------------------- controls
 
@@ -1387,7 +1568,7 @@ function draw() {
   // resolution: here, the view's width in pixels at zoom 1, and the zoom
   const [x0, , x1] = m.extent;
   gl.uniform1f(tone.u.u_exposure, EXPOSURE * ((x1 - x0) * state.fit / 960) * Math.sqrt(state.zoom));
-  gl.uniform1f(tone.u.u_dim, state.filterActive ? BASE_DIM : 1.0);
+  gl.uniform1f(tone.u.u_dim, state.filterActive || state.sel ? BASE_DIM : 1.0);
   gl.uniform1f(tone.u.u_gain, HL_GAIN);
   gl.uniform1i(tone.u.u_altMode, state.colour === "altitude" ? 1 : 0);
   gl.uniform1i(tone.u.u_filter, state.filterActive ? 1 : 0);
@@ -1416,6 +1597,7 @@ function frame(now) {
     }
     state.T = Math.min(Math.max(state.T, 0), state.meta.end - state.meta.start);
     draw();
+    drawPath();
     drawLabels();
     overlays();
   }

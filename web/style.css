@@ -18,7 +18,7 @@ html, body {
   overflow: hidden;
 }
 
-#map, #labels {
+#map, #path, #labels {
   position: fixed;
   inset: 0;
   width: 100%;
@@ -26,7 +26,7 @@ html, body {
 }
 #map { cursor: grab; touch-action: none; }
 #map.dragging { cursor: grabbing; }
-#labels { pointer-events: none; }
+#path, #labels { pointer-events: none; }
 
 @font-face {
   font-family: "B612 Mono";

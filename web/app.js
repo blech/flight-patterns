@@ -37,6 +37,7 @@ const LABEL_ZOOM = 3;   // likewise the airport codes
 const LABEL_PX = 12;    // CSS pixels
 const CLICK_PX = 6;      // a press that moves less than this is a click
 const CLICK_MS = 250;   // how long a click waits, in case a second one makes it a double-click
+const DOUBLE_MS = 1000;  // clicks closer than this may be one double-click (systems allow about half a second)
 const PICK_PX = { mouse: 12, touch: 20 };  // how far from a trail a click still finds it (CSS px)
 const HOVER_MS = 100;   // how often the flight under the mouse is looked up, at most
 const FOLLOW_ZOOM = 6;  // following a flight zooms in to at least this
@@ -867,6 +868,7 @@ async function loadDataset(name, how = "keep") {
   fitView(!sameRegion);
   if (hashPending) readHash();
   hashPending = false;
+  noteView();
   await d.loaded;
 }
 
@@ -957,13 +959,12 @@ function screenToWorld(sx, sy) {
   return [state.center[0] + (sx * dpr - canvas.width / 2) / s, state.center[1] - (sy * dpr - canvas.height / 2) / s];
 }
 
-function boundCenter() {
-  const [x0, y0, x1, y1] = state.meta.extent;
+// the centre can go as far as the data does (the quantisation box, a margin round the view), so Follow and a link to
+// what it showed reach planes beyond the view's edges
+function clampCenter() {
+  const [x0, y0, x1, y1] = state.meta.quant;
   state.center[0] = Math.min(Math.max(state.center[0], x0), x1);
   state.center[1] = Math.min(Math.max(state.center[1], y0), y1);
-}
-function clampCenter() {
-  boundCenter();
   noteView();
 }
 
@@ -977,7 +978,7 @@ function noteView() {
   hashTimer = setTimeout(writeHash, 300);
 }
 function writeHash() {
-  if (!state.meta) return;
+  if (!state.meta || hashPending) return;  // the address holds a view not read yet: leave it
   const [x0, y0, x1, y1] = state.meta.extent;
   const home = state.zoom === 1 && state.center[0] === (x0 + x1) / 2 && state.center[1] === (y0 + y1) / 2;
   const parts = [];
@@ -1031,8 +1032,8 @@ window.addEventListener("popstate", () => {
   const at = parseHash().time;
   linkTime = at;
   hashPending = true;
-  const playing = state.playing;
-  loadDataset(name, "keep").then(() => setPlaying(!at && playing));
+  if (at) setPlaying(false);
+  loadDataset(name, "keep");
 });
 
 canvas.addEventListener("wheel", (e) => {
@@ -1101,11 +1102,7 @@ function pointerEnd(e) {
 canvas.addEventListener("pointerup", pointerEnd);
 canvas.addEventListener("pointercancel", pointerEnd);
 canvas.addEventListener("dblclick", () => {
-  if (click) {
-    clearTimeout(click.timer);
-    if (click.wasPlaying) setPlaying(true);
-    click = null;
-  }
+  undoClicks();
   if (state.meta) fitView(true);
 });
 
@@ -1126,19 +1123,38 @@ function pickAt(sx, sy, radiusPx) {
 }
 
 // A click waits CLICK_MS before it selects, since a double-click zooms out. What it found, and the moment, are fixed
-// at the click: playback stops at once on a hit, as the wait is minutes of flying at full speed.
-let click = null;
+// at the click: playback stops at once on a hit, as the wait is minutes of flying at full speed. A double-click can
+// be slower than the wait, so it puts back what was there before its first click (undoClicks).
+let click = null;    // waiting to select: {matches, timer}
+let before = null;   // as things were at the first of a run of clicks: {sel, playing, autoplay, at (the last click)}
 function clickMap(sx, sy, pointerType) {
   if (!state.meta) return;
-  const matches = pickAt(sx, sy, PICK_PX[pointerType] || PICK_PX.mouse);
-  const wasPlaying = state.playing || !!(click && click.wasPlaying);
+  const now = performance.now();
+  if (!before || now - before.at > DOUBLE_MS) before = { sel: state.sel, playing: state.playing, autoplay };
+  before.at = now;
   if (click) clearTimeout(click.timer);
+  const matches = pickAt(sx, sy, PICK_PX[pointerType] || PICK_PX.mouse);
   if (matches.length) setPlaying(false);
-  const c = click = { matches, wasPlaying: wasPlaying && !state.playing, timer: 0 };
+  const c = click = { matches, timer: 0 };
   c.timer = setTimeout(() => {
     click = null;
     c.matches.length ? select(c.matches[0], c.matches) : clearSelection();  // forgetDay may have taken some out
   }, CLICK_MS);
+}
+
+function undoClicks() {
+  if (click) clearTimeout(click.timer);
+  click = null;
+  if (!before) return;
+  const { sel, playing, autoplay: auto } = before;
+  before = null;
+  if (state.sel !== sel) {
+    clearSelection();
+    if (sel && !sel.day.dropped) state.sel = sel;
+    showCard();
+  }
+  if (playing !== state.playing) setPlaying(playing);
+  autoplay = auto;
 }
 
 const held = ({ day, row }) => ({ day, row, path: flightPath(day, row), have: day.have });
@@ -1180,6 +1196,7 @@ function toggleFollow() {
   sel.follow = true;
   state.zoom = Math.max(state.zoom, FOLLOW_ZOOM);
   $("follow").setAttribute("aria-pressed", "true");
+  follow();  // so the address takes the new view
   noteView();
 }
 
@@ -1196,7 +1213,6 @@ function follow() {
   if (!sel || !sel.follow) return;
   const at = positionAt(sel.path, Math.min(Math.max(dayT(sel.day), sel.path.start), sel.path.end));
   state.center = [at.x, at.y];
-  boundCenter();
 }
 
 // ---- the callsign of what a click would select, beside the mouse
@@ -1390,7 +1406,11 @@ function strokePath(path, T, width, alpha) {
 
 // ---------------------------------------------------------------- controls
 
+// playback starts once the first day is in, unless something has started or stopped it since (a click on a trail)
+let autoplay = false;
+
 function setPlaying(p) {
+  autoplay = false;
   state.playing = p;
   noteView();  // the time is in the hash only while paused
   $("play").textContent = p ? "❚❚" : "▶";
@@ -1791,8 +1811,8 @@ function frame(now) {
     params.delete("t");
     writeQuery(params);
   }
-  const paused = !!linkTime;
+  autoplay = !linkTime;
   await loadDataset(name, route.rewrite ? "replace" : "keep");
   if (route.unlisted) $("status").textContent = "No data for that day; showing the latest";
-  setPlaying(!paused);
+  if (autoplay) setPlaying(true);
 })().catch((e) => fail(String(e.message || e)));

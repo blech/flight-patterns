@@ -36,9 +36,9 @@
         Visual Guide
     </h2>
     <ul>
-        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners and larger business jets) over the US (or Europe, or Japan and South Korea) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up. Light aircraft and helicopters are left out. The categories go by weight, so military transports such as the C-130 and C-17 are included.</li>
+        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners, larger business jets, and large military aircraft) over the US (or Europe, or Japan and South Korea) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up. Light aircraft, helicopters, and most military aircraft are left out.</li>
         <li>The pages display a day starting or ending at 3am of the main timezone for the page; that's roughly when things are quietest. The newest day stops at midnight UTC; the rest of the time slider is shaded. The counter is the number of aircraft heard in the previous 90 seconds. Positions are simplified to reduce data size; this means that zooming in, the paths aren't smooth, especially in tight holding patterns or curves..</li>
-        <li>Under Display, there is an <b>Altitude</b> colour option, which uses Flightradar24's scheme to tint each aircraft trail, from yellow at ground level through green and blue to more purple or even red at cruising altitude. The map layers can be switched separately: the <b>Coastline</b> (with US state lines), <b>Runways</b> (off, the major airports' as you zoom in, or all of them, which shows land shapes surprisingly well), and a <b>Grid</b> of latitude and longitude. <b>At day’s end</b> sets what happens when 3am is reached; for partial days, it always stops.</li>
+        <li>Under Display, there is an <b>Altitude</b> colour option, which uses Flightradar24's scheme to tint each aircraft trail, from yellow at ground level through green and blue to more purple or even red at cruising altitude. The map layers can be switched separately: the <b>Coastline</b> (with US state lines), <b>Runways</b> (off, the major airports' as you zoom in, or all of them, which shows land shapes surprisingly well), and a <b>Grid</b> of latitude and longitude. <b>At day’s end</b> sets what happens when 3am is reached; if a day isn't completed, it always stops.</li>
     </ul>
 
     <h2>
@@ -54,7 +54,7 @@
         ADS-B data does expose operating airlines (via the callsign) and ICAO aircraft types (like B738 for a Boeing 737-800, A20N for an Airbus A320 Neo), and those are also available as the filters Airline and Type respectively.
     </p>
     <p>
-        Click a trace to see its callsign, aircraft type, airports and whole path. The callsign is what the aircraft broadcasts, and isn't always the flight number on a ticket: Virgin Atlantic's VS19 flies as VIR19Z. A ? means the airport wasn't seen, because it is outside the region or out of coverage.
+        Clicking on the map will highlight the nearest trace, showing callsign and other information. (Note that callsign is the ID that air traffic control uses, not the flight number shown on a ticket.)
     </p>
 
     <h2>
@@ -79,7 +79,7 @@
         </tr>
         <tr>
             <th>Click</th>
-            <td>Identify a trace</td>
+            <td>Select or deselect a trace</td>
         </tr>
         <tr>
             <th>F, D</th>
@@ -103,7 +103,7 @@
         </tr>
     </table>
     <p>
-        There's a page for each region and date. The map's position, time of day, and zoom, along with the region and date, are also kept in the URL, which means they can be shared, along with display settings.
+        View settings, including the map's position and zoom, are kept in the URL; this also means they can be shared.
     </p>
 
     <h2>

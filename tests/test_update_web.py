@@ -47,26 +47,6 @@ def test_exported_days_reads_partial_from_meta(tmp_path):
         {date(2026, 11, 12)}, {date(2026, 11, 13)}, {date(2026, 11, 12): date(2026, 11, 13)})
 
 
-def test_batches_add_a_day_either_side_and_cap_the_run():
-    from update_web import batches
-    converted = days("2026-11-12", "2026-11-30")
-    out = batches(full(days("2026-11-20", "2026-11-29")), converted, 7)
-    assert [(r[0][0], r[-1][0], s[0], s[-1]) for r, s in out] == [
-        (date(2026, 11, 20), date(2026, 11, 26), date(2026, 11, 19), date(2026, 11, 27)),
-        (date(2026, 11, 27), date(2026, 11, 29), date(2026, 11, 26), date(2026, 11, 30)),
-    ]
-
-
-def test_batches_split_at_gaps_and_skip_missing_neighbours():
-    from update_web import batches
-    converted = days("2026-11-12", "2026-11-14") | days("2026-11-20", "2026-11-21")
-    out = batches(full([date(2026, 11, 12), date(2026, 11, 13)]) + [(date(2026, 11, 20), True)], converted, 7)
-    assert out == [
-        (full([date(2026, 11, 12), date(2026, 11, 13)]), sorted(days("2026-11-12", "2026-11-14"))),
-        ([(date(2026, 11, 20), True)], sorted(days("2026-11-20", "2026-11-21"))),
-    ]
-
-
 def test_dated_dirs_with_marker(tmp_path):
     from update_web import dated_dirs
     for name in ["2026-11-12-us", "2026-11-13-us", "2026-11-12-europe", "basemap-us"]:
@@ -146,60 +126,10 @@ def test_plan_live_caps_days():
     assert p["us"][0] == (date(2026, 10, 2), False) and len(p["us"]) == 14
 
 
-def test_prune_keeps_what_the_next_batch_needs_and_what_was_already_there():
-    from update_web import prune
-    span = sorted(days("2026-11-19", "2026-11-27"))
-    nxt = sorted(days("2026-11-26", "2026-11-30"))
-    assert prune(span, nxt, {date(2026, 11, 19)}) == sorted(days("2026-11-20", "2026-11-25"))
-    assert prune(nxt, [], set()) == nxt
-
-
 def test_published_by_region():
     from update_web import published_by_region
     got = published_by_region(["2026-12-06-us", "2026-12-07-us", "2026-12-06-europe", "junk"])
     assert got == {"us": {date(2026, 12, 6), date(2026, 12, 7)}, "europe": {date(2026, 12, 6)}}
-
-
-def _cmds(monkeypatch, run_days=((date(2026, 12, 7), False),), **kw):
-    import types
-    import update_web
-    cmds = []
-    monkeypatch.setattr(update_web, "run", lambda cmd, dry: cmds.append(cmd) or True)
-    opts = types.SimpleNamespace(dry_run=True)
-    span = sorted(days("2026-12-06", "2026-12-08"))
-    update_web.export_batch("us", list(run_days), span, opts, [], **kw)
-    return cmds
-
-
-def _flights_cmds(monkeypatch, **kw):
-    return [c for c in _cmds(monkeypatch, **kw) if "scripts/flights.py" in c]
-
-
-def test_export_batch_partial_day_reads_one_folder(monkeypatch):
-    cmds = [c for c in _cmds(monkeypatch, [(date(2026, 12, 7), False), (date(2026, 12, 8), True)])
-            if "scripts/export_web.py" in c]
-    whole, part = cmds
-    assert [a for a in whole if a.startswith("parquet/")] == ["parquet/2026-12-07-us", "parquet/2026-12-08-us"]
-    assert "--partial" not in whole
-    assert [a for a in part if a.startswith("parquet/")] == ["parquet/2026-12-08-us"] and "--partial" in part
-
-
-def test_export_batch_reads_one_day_at_a_time_when_asked(monkeypatch):
-    # a US day held in memory by flights.py peaks near 10 GB; three at once overflow GitHub's 16 GB runner
-    (cmd,) = _flights_cmds(monkeypatch, flights_extra=("-j", "1"))
-    assert cmd[-2:] == ["-j", "1"]
-    (cmd,) = _flights_cmds(monkeypatch)
-    assert "-j" not in cmd
-
-
-def test_export_batch_returns_what_it_wrote(monkeypatch):
-    import types
-    import update_web
-    monkeypatch.setattr(update_web, "run", lambda cmd, dry: "web/data/2026-12-08-us" not in cmd)  # that export fails
-    failed = []
-    got = update_web.export_batch("us", [(date(2026, 12, 7), False), (date(2026, 12, 8), True)],
-                                  sorted(days("2026-12-06", "2026-12-08")), types.SimpleNamespace(dry_run=False), failed)
-    assert got == ["2026-12-07-us"] and failed == ["2026-12-08-us"]
 
 
 def test_deploy_sends_only_this_runs_exports():
@@ -240,25 +170,6 @@ def test_plan_live_japan_backfill_and_nightly():
         full(days("2026-12-07", "2026-12-09"))
     p = plan_live({"neasia": days("2026-12-07", "2026-12-09")}, {}, date(2026, 12, 10), ["neasia"], None, 14, False)
     assert p["neasia"] == [(date(2026, 12, 10), False), (date(2026, 12, 11), True)]
-
-
-def test_batches_japan_span_the_utc_days_before():
-    from update_web import batches
-    converted = days("2026-12-01", "2026-12-09")
-    ((run, span),) = batches(full(days("2026-12-07", "2026-12-09")), converted, 7, "neasia")
-    assert span == sorted(days("2026-12-05", "2026-12-09"))
-
-
-def test_export_batch_japan_folders(monkeypatch):
-    import types
-    import update_web
-    cmds = []
-    monkeypatch.setattr(update_web, "run", lambda cmd, dry: cmds.append(cmd) or True)
-    update_web.export_batch("neasia", [(date(2026, 12, 9), False), (date(2026, 12, 10), True)],
-                            sorted(days("2026-12-07", "2026-12-09")), types.SimpleNamespace(dry_run=True), [])
-    whole, part = [c for c in cmds if "scripts/export_web.py" in c]
-    assert [a for a in whole if a.startswith("parquet/")] == ["parquet/2026-12-08-neasia", "parquet/2026-12-09-neasia"]
-    assert [a for a in part if a.startswith("parquet/")] == ["parquet/2026-12-09-neasia"] and "--partial" in part
 
 
 def test_link_day_is_the_next_utc_day_everywhere():
@@ -339,3 +250,234 @@ def test_joint_batches_cap_and_split():
         (["europe"], 0, date(2026, 12, 4), date(2026, 12, 6)),
     ]
     assert joint_batches({"us": []}, 4, date(2026, 12, 10)) == []
+
+
+def test_prune_keeps_what_the_next_batch_needs():
+    from update_web import prune
+    a, b = date(2026, 11, 25), date(2026, 11, 26)
+    assert prune({(b, "us"), (a, "us"), (a, "europe")}, [b]) == [(a, "europe"), (a, "us")]
+    assert prune({(b, "us")}, []) == [(b, "us")]
+
+
+REGIONS = ("us", "europe", "neasia")
+D7, D8, D9, D10 = (date(2026, 12, k) for k in (7, 8, 9, 10))
+SPAN = [D7, D8, D9, D10]
+
+
+def _opts(**kw):
+    import types
+    return types.SimpleNamespace(**(dict(dry_run=False, batch=None, no_fetch=False, days=None, max_days=14,
+                                         force=False) | kw))
+
+
+def _folders(root, pairs):
+    for d, region in pairs:
+        (root / "parquet" / f"{d}-{region}").mkdir(parents=True, exist_ok=True)
+
+
+def _runner(monkeypatch, root, fails=lambda cmd: False):
+    """A stand-in for running the scripts in root: records each command, and makes the folders a stream would."""
+    import re
+    import update_web
+    cmds = []
+
+    def run(cmd, dry):
+        cmds.append(cmd)
+        if fails(cmd):
+            return False
+        if "--stream" in cmd:
+            (d,) = re.findall(r"^\d{4}-\d\d-\d\d$", " ".join(cmd[cmd.index("--stream") + 1:][:1]))
+            _folders(root, [(d, cmd[i + 1]) for i, a in enumerate(cmd) if a == "--region"])
+        return True
+    monkeypatch.setattr(update_web, "run", run)
+    monkeypatch.setattr(update_web, "ROOT", root)
+    return cmds
+
+
+def _script(cmd):
+    return cmd[2].split("/")[-1]
+
+
+def _of(cmds, script):
+    return [c for c in cmds if _script(c) == script]
+
+
+def _after(cmd, flag):
+    return cmd[cmd.index(flag) + 1] if flag in cmd else None
+
+
+def _parquet(cmd):
+    """The positional Parquet folders of an export (not --before's)."""
+    return [a for i, a in enumerate(cmd) if a.startswith("parquet/") and cmd[i - 1] != "--before"]
+
+
+NIGHTLY = {"us": [(D9, False), (D10, True)], "europe": [(D9, False), (D10, True)],
+           "neasia": [(D9, False), (D10, False), (date(2026, 12, 11), True)]}
+
+
+def _batch(monkeypatch, root, todo=NIGHTLY, missing=(), fails=lambda cmd: False, **kw):
+    import update_web
+    _folders(root, [(d, r) for d in SPAN for r in REGIONS if (d, r) not in missing])
+    cmds, failed = _runner(monkeypatch, root, fails), []
+    return update_web.run_batch(todo, SPAN, _opts(), failed, **kw), cmds, failed
+
+
+def test_run_batch_order(monkeypatch, tmp_path):
+    exported, cmds, failed = _batch(monkeypatch, tmp_path)
+    assert [_script(c) for c in cmds] == ["flights.py"] * 3 + ["link_flights.py"] + ["export_web.py"] * 7
+    tables = [f"analysis/flights-{r}-2026-12-07-to-2026-12-10.parquet" for r in REGIONS]
+    assert [_after(c, "-o") for c in _of(cmds, "flights.py")] == tables
+    (link,) = _of(cmds, "link_flights.py")
+    links = "analysis/links-2026-12-07-to-2026-12-10.parquet"
+    assert [a for a in link if a in tables] == tables and _after(link, "-o") == links
+    for c in _of(cmds, "export_web.py"):
+        assert _after(c, "--links") == links and _after(c, "--linked-to") == "2026-12-10"
+        assert _after(c, "--flights") == f"analysis/flights-{_after(c, '--view')}-2026-12-07-to-2026-12-10.parquet"
+    assert failed == [] and exported == ["2026-12-09-us", "2026-12-10-us", "2026-12-09-europe", "2026-12-10-europe",
+                                         "2026-12-09-neasia", "2026-12-10-neasia", "2026-12-11-neasia"]
+
+
+def test_run_batch_reads_each_days_folders(monkeypatch, tmp_path):
+    _, cmds, _ = _batch(monkeypatch, tmp_path)
+    got = {_after(c, "-o"): (_parquet(c), _after(c, "--before"), "--partial" in c) for c in _of(cmds, "export_web.py")}
+    assert got["web/data/2026-12-09-us"] == (["parquet/2026-12-09-us", "parquet/2026-12-10-us"],
+                                             "parquet/2026-12-08-us", False)
+    assert got["web/data/2026-12-10-us"] == (["parquet/2026-12-10-us"], "parquet/2026-12-09-us", True)
+    assert got["web/data/2026-12-09-neasia"] == (["parquet/2026-12-08-neasia", "parquet/2026-12-09-neasia"],
+                                                 "parquet/2026-12-07-neasia", False)
+    assert got["web/data/2026-12-11-neasia"] == (["parquet/2026-12-10-neasia"], "parquet/2026-12-09-neasia", True)
+
+
+def test_run_batch_reads_one_day_at_a_time_when_asked(monkeypatch, tmp_path):
+    # a US day held in memory by flights.py peaks near 10 GB; three at once overflow GitHub's 16 GB runner
+    _, cmds, _ = _batch(monkeypatch, tmp_path, extra=("--no-basemap",), flights_extra=("-j", "1"))
+    assert all(c[-2:] == ["-j", "1"] for c in _of(cmds, "flights.py"))
+    assert all("--no-basemap" in c and "-j" not in c for c in _of(cmds, "export_web.py"))
+
+
+def test_run_batch_one_failed_table(monkeypatch, tmp_path):
+    exported, cmds, failed = _batch(monkeypatch, tmp_path,
+                                    fails=lambda c: _script(c) == "flights.py" and "europe" in " ".join(c))
+    assert failed == ["2026-12-09-europe (flights)", "2026-12-10-europe (flights)"]
+    exports = _of(cmds, "export_web.py")
+    assert {_after(c, "--view") for c in exports} == {"us", "neasia"} and len(exported) == 5
+    assert all("--links" in c and "--linked-to" not in c for c in exports)
+
+
+def test_run_batch_failed_table_of_a_region_not_exported(monkeypatch, tmp_path):
+    exported, cmds, failed = _batch(monkeypatch, tmp_path, {"us": [(D9, False)]},
+                                    fails=lambda c: _script(c) == "flights.py" and "europe" in " ".join(c))
+    assert exported == ["2026-12-09-us"] and len(failed) == 1 and "europe" in failed[0]
+
+
+def test_run_batch_failed_link(monkeypatch, tmp_path):
+    exported, cmds, failed = _batch(monkeypatch, tmp_path, fails=lambda c: _script(c) == "link_flights.py")
+    assert len(exported) == 7 and len(failed) == 1 and "links" in failed[0]
+    assert not any("--links" in c or "--linked-to" in c for c in _of(cmds, "export_web.py"))
+
+
+def test_run_batch_linked_to_needs_every_folder(monkeypatch, tmp_path):
+    _, cmds, failed = _batch(monkeypatch, tmp_path, {"us": [(D9, False)]}, missing=[(D8, "neasia")])
+    (c,) = _of(cmds, "export_web.py")
+    assert "--links" in c and "--linked-to" not in c and failed == []
+
+
+def test_run_batch_skips_a_day_without_its_own_folders(monkeypatch, tmp_path):
+    exported, _, failed = _batch(monkeypatch, tmp_path, missing=[(D10, "us")])
+    assert failed == ["2026-12-09-us (no data)", "2026-12-10-us (no data)"] and len(exported) == 5
+
+
+def test_run_batch_region_filter(monkeypatch, tmp_path):
+    exported, cmds, _ = _batch(monkeypatch, tmp_path, {"us": [(D9, False)]})
+    assert len(_of(cmds, "flights.py")) == 3 and exported == ["2026-12-09-us"]
+
+
+def test_run_batch_returns_what_it_wrote(monkeypatch, tmp_path):
+    exported, _, failed = _batch(monkeypatch, tmp_path, {"us": [(D9, False), (D10, True)]},
+                                 fails=lambda c: "web/data/2026-12-10-us" in c)
+    assert exported == ["2026-12-09-us"] and failed == ["2026-12-10-us"]
+
+
+def test_stream_batch_only_missing_regions(monkeypatch, tmp_path):
+    from update_web import stream_batch
+    _folders(tmp_path, [(D7, r) for r in REGIONS] + [(D8, "us")])
+    cmds, failed = _runner(monkeypatch, tmp_path), []
+    wrote = stream_batch([D7, D8, D9], _opts(), failed)
+    regions = {_after(c, "--stream"): [c[i + 1] for i, a in enumerate(c) if a == "--region"] for c in cmds}
+    assert regions == {"2026-12-08": ["europe", "neasia"], "2026-12-09": list(REGIONS)} and failed == []
+    assert wrote == {(D8, "europe"), (D8, "neasia")} | {(D9, r) for r in REGIONS}
+
+
+def test_stream_batch_carries_on_after_a_failed_day(monkeypatch, tmp_path):
+    from update_web import stream_batch
+    failed = []
+    _runner(monkeypatch, tmp_path, lambda c: "2026-12-08" in c)
+    assert {d for d, _ in stream_batch([D8, D9], _opts(), failed)} == {D9} and failed == ["2026-12-08 (fetch)"]
+
+
+def _live(monkeypatch, root, newest, doc, **kw):
+    import livesite
+    import releases
+    import update_web
+    cmds, failed = _runner(monkeypatch, root), []
+    monkeypatch.setattr(livesite, "live_doc", lambda: doc)
+    monkeypatch.setattr(releases, "newest_published", lambda today: newest)
+    regions = kw.pop("regions", list(REGIONS))
+    return update_web.live_run(_opts(**kw), regions, failed), cmds, failed
+
+
+def test_live_run_keeps_folders_that_were_there(monkeypatch, tmp_path):
+    there = {(date(2026, 11, 20), "us"), (date(2026, 11, 23), "europe")}
+    _folders(tmp_path, there)
+    doc = {"datasets": [], "partial": set(), "linked": {}}
+    exported, cmds, failed = _live(monkeypatch, tmp_path, D10, doc, days="2026-11-21..2026-11-26")
+    assert len(exported) == 18 and failed == []
+    assert {p.name for p in (tmp_path / "parquet").iterdir()} == {f"{d}-{r}" for d, r in there}
+    streamed = [_after(c, "--stream") for c in _of(cmds, "traces_to_parquet.py")]
+    assert len(streamed) == len(set(streamed)) == 9   # 11-19 to 11-27: the second batch reuses the first's last days
+
+
+def test_live_run_nightly(monkeypatch, tmp_path):
+    names = [f"{d}-{r}" for r in REGIONS for d in sorted(days("2026-12-06", "2026-12-09"))] + ["2026-12-10-neasia"]
+    linked = {n: str(date.fromisoformat(n[:10]) + timedelta(days=1)) for n in names} | {"2026-12-09-neasia": "2026-12-09"}
+    doc = {"datasets": names, "partial": {"2026-12-09-us", "2026-12-09-europe", "2026-12-10-neasia"}, "linked": linked}
+    exported, cmds, _ = _live(monkeypatch, tmp_path, D10, doc)
+    assert exported == ["2026-12-09-us", "2026-12-10-us", "2026-12-09-europe", "2026-12-10-europe",
+                        "2026-12-09-neasia", "2026-12-10-neasia", "2026-12-11-neasia"]
+    assert [_after(c, "--stream") for c in _of(cmds, "traces_to_parquet.py")] == [str(d) for d in SPAN]
+    assert list((tmp_path / "parquet").iterdir()) == []
+
+
+def test_live_run_streams_every_region_for_one(monkeypatch, tmp_path):
+    doc = {"datasets": [], "partial": set(), "linked": {}}
+    exported, cmds, _ = _live(monkeypatch, tmp_path, D10, doc, days="2026-12-08..2026-12-08", regions=["us"])
+    assert exported == ["2026-12-08-us"]
+    assert all([c[i + 1] for i, a in enumerate(c) if a == "--region"] == list(REGIONS)
+               for c in _of(cmds, "traces_to_parquet.py"))
+
+
+def test_laptop_run_links_regions_and_deletes_nothing(monkeypatch, tmp_path):
+    import update_web
+    _folders(tmp_path, [(d, r) for d in SPAN for r in REGIONS])
+    cmds, failed = _runner(monkeypatch, tmp_path), []
+    exported = update_web.laptop_run(_opts(), ["us"], failed)
+    fetch = cmds[0]
+    assert "--stream-new" in fetch and [fetch[i + 1] for i, a in enumerate(fetch) if a == "--region"] == list(REGIONS)
+    assert exported == ["2026-12-07-us", "2026-12-08-us", "2026-12-09-us", "2026-12-10-us"] and failed == []
+    assert len(_of(cmds, "link_flights.py")) == 1 and len(list((tmp_path / "parquet").iterdir())) == 12
+
+
+def test_flights_table_is_reused_only_if_newer_than_its_parquet(monkeypatch, tmp_path):
+    # a day that was missing in the middle of the span, then filled in, leaves the table's name the same
+    import os
+    import update_web
+    _folders(tmp_path, [(D7, "us"), (D8, "us")])
+    cmds, folders = _runner(monkeypatch, tmp_path), [tmp_path / "parquet" / f"{d}-us" for d in (D7, D8)]
+    table = tmp_path / "analysis" / "flights-us-2026-12-07-to-2026-12-08.parquet"
+    table.parent.mkdir()
+    table.write_text("")
+    for p in folders:
+        os.utime(p, (1000, 1000))
+    assert update_web.flights_table("us", folders, _opts(), ()) == table and cmds == []
+    os.utime(table, (500, 500))
+    assert update_web.flights_table("us", folders, _opts(), ()) == table and len(cmds) == 1

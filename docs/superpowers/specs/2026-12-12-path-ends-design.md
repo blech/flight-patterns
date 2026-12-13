@@ -1,6 +1,6 @@
 # Paths that cross 03:00: design note
 
-2026-12-12. Status: proposed, nothing built. Written for whoever is working on cross-region flights, because both
+2026-12-12. Status: built, not yet published. Written for whoever is working on cross-region flights, because both
 changes alter the export and need every published day exported again. Doing them together means one back-fill.
 
 ## The problem

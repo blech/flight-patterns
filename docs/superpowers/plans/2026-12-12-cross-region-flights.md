@@ -221,13 +221,13 @@ Land this after the card-wording change, to avoid conflicts in `web/card.js` and
 
 **Interfaces:**
 - Consumes: `meta.ends` (Task 3).
-- Produces: `day.ends`, null or `{t0: 0, cpu}` with the arrays of a chunk (`t` is an `Int32Array`); `needsEnds(path, span) -> boolean` in `pick.js`, true if the path starts in the first 120 s of the day or ends in its last 120 s.
+- Produces: `day.ends`, null or `{t0: 0, cpu}` with the arrays of a chunk (`t` is an `Int32Array`); `needsEnds(path, span) -> boolean` in `pick.js`, true if the path starts in the first 2 h of the day or ends in its last 2 h (flights.py's longest join; first built as 120 s, which missed flights in a coverage gap at 03:00).
 
 - [ ] **Step 1: Write the failing tests.**
   - `flightPath` with a chunk run from 0 to 3600 and `ends` runs from -5000 to 0 and 3600 to 9000, sharing vertices: one piece, `start` -5000, `end` 9000.
   - `flightPath` with `ends` undefined or null: as today.
   - `candidates` ignores `ends`, even with a click right on one.
-  - `needsEnds`: true at start 60, true at end `span - 60`, false for 600 to `span - 600`.
+  - `needsEnds`: true at start 60 and 7,000, true at end `span - 60` and `span - 7000`, false for 7,400 to `span - 7400`.
   - `seenText` across local midnight: `Seen Dec 10, 11:02 PM to Dec 11, 1:20 AM EST, 2h 18m`; in ISO across 00:00Z, `Seen 2026-12-10 23:02Z to 2026-12-11 01:20Z, 2h 18m`. On one date, the present output.
 - [ ] **Step 2:** `tests/run.sh -k web_js`. Expected: FAIL.
 - [ ] **Step 3: Implement.** In `app.js`, once a day has settled and the selected path `needsEnds`, fetch `meta.ends.file` once per day with `fetchGz`, set `day.ends`, and add 1 to `day.have`, which makes `drawPath` gather the path again. On failure, `console.warn` and don't retry. Nothing but `flightPath` reads `day.ends`.

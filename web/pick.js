@@ -93,10 +93,11 @@ export function flightPath(day, row) {
   return { pieces, start: pieces[0].t[0], end: Math.max(...pieces.map((p) => p.t.at(-1))), highest: highest || null };
 }
 
-// Whether a day's start or end (span, seconds) may have cut the path, so the rest of it is in the day's ends file
-const CUT_S = 120;
+// Whether a day's start or end (span, seconds) may have cut the path, so the rest of it is in the day's ends file: it
+// comes within JOIN_S, as a flight can be out of coverage just then (flights.py joins gaps up to --max-join, 2 h)
+const JOIN_S = 7200;
 export function needsEnds(path, span) {
-  return path.start <= CUT_S || path.end >= span - CUT_S;
+  return path.start <= JOIN_S || path.end >= span - JOIN_S;
 }
 
 // Whether there is anything of the flight on the map at T besides its path: the plane, or its fading trail

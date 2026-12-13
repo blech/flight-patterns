@@ -673,7 +673,7 @@ async function loadDay(name, T, quiet) {
   return d;
 }
 
-// The parts of a day's flight paths before its start and after its end, fetched once, when a selected path stops there.
+// The parts of a day's flight paths before its start and after its end, fetched once, when a selected path stops near there.
 // Only flightPath reads them. Without them (an older export, or a failed fetch) the path stops where the day does.
 async function loadEnds(d) {
   if (!d.settled || d.askedEnds || d.dropped || !d.meta.ends) return;

@@ -143,5 +143,8 @@ test("path ends are for the selected path, not for clicks", () => {
 test("only a path cut by the day needs its ends", () => {
   assert.ok(needsEnds({ start: 60, end: 5000 }, 86400));
   assert.ok(needsEnds({ start: 5000, end: 86340 }, 86400));
-  assert.ok(!needsEnds({ start: 600, end: 85800 }, 86400));
+  // lost over 03:00 and found again: flights.py joins gaps of up to two hours
+  assert.ok(needsEnds({ start: 7000, end: 40000 }, 86400));
+  assert.ok(needsEnds({ start: 40000, end: 86400 - 7000 }, 86400));
+  assert.ok(!needsEnds({ start: 7400, end: 86400 - 7400 }, 86400));
 });

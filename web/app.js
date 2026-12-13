@@ -14,7 +14,7 @@
 // Clicking a trail selects its flight (pick.js finds it on the CPU): its whole path is drawn on a 2D canvas between the
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
-import { altText, ending, flightInfo, seenText, timeText } from "./card.js";
+import { altText, ending, farEnd, flightInfo, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
@@ -692,6 +692,11 @@ function setCurrent(d, how = "replace") {
 let REGIONS = {};
 const split = (name) => [name.slice(0, 10), name.slice(11)];
 
+// as the region menu and the card name it
+function shortLabel(r) {
+  return (REGIONS[r] && REGIONS[r].short) || regionLabel(r);
+}
+
 function regionLabel(r) {
   return (REGIONS[r] && REGIONS[r].name) || r;
 }
@@ -708,7 +713,7 @@ function fillMenus() {
   const order = Object.keys(REGIONS);
   const rank = (r) => (order.includes(r) ? order.indexOf(r) : order.length);
   const regions = [...new Set(state.names.map((n) => split(n)[1]))].sort((a, b) => rank(a) - rank(b));
-  $("region").innerHTML = regions.map((r) => `<option value="${r}">${(REGIONS[r] && REGIONS[r].short) || regionLabel(r)}</option>`).join("");
+  $("region").innerHTML = regions.map((r) => `<option value="${r}">${shortLabel(r)}</option>`).join("");
 }
 
 const DATE_TITLE = "Day (local time, from 03:00)";
@@ -1296,6 +1301,12 @@ function showCard() {
   updateCard();
 }
 
+// the region, as the menu names it, and map time where a flight that left this map was last seen, or null
+function farText({ day, row }) {
+  const far = farEnd(day.flights, row);
+  return far && { place: shortLabel(far.region), time: timeText(far.t * 1000, day.meta.tz, state.dates, true) };
+}
+
 // every frame: the lines that change with the time, and as the day's data arrives
 function updateCard() {
   const { sel } = state;
@@ -1303,7 +1314,8 @@ function updateCard() {
   const { meta } = sel.day, { path } = sel;
   const T = dayT(sel.day), at = positionAt(path, T);
   // while the day loads, the path may go on
-  const ended = sel.day.settled ? ending(path, T, flightInfo(sel.day.flights, sel.row).to, meta.end - meta.start) : null;
+  const ended = sel.day.settled && T > path.end
+    ? ending(path, T, flightInfo(sel.day.flights, sel.row).to, meta.end - meta.start, farText(sel)) : null;
   const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
   set("card-alt", altText(at && at.alt, path.highest, ended));
   set("card-seen", seenText((meta.start + path.start) * 1000, (meta.start + path.end) * 1000, meta.tz, state.dates));

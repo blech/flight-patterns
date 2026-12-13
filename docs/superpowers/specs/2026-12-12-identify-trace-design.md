@@ -112,8 +112,11 @@ SKW3448  SEA → BLI  E75L
   They share the clock's formatting code.
 - Altitudes are to the nearest 200 ft, from thinned points; 0 means unknown or on the ground and is ignored. Before
   the flight the "now" part is left out. After its last position it becomes "Landed", or, if the destination is
-  unknown, "Last seen at 12,200 ft". A flight cut off by the end of the day's data gets neither: it was still flying. While chunks are still loading the card says so, and fills in as
-  they arrive.
+  unknown, "Last seen at 12,200 ft". A flight cut off by the end of the day's data gets neither: it was still flying. While chunks are still loading the
+  card says so, and fills in as they arrive.
+- A flight that carries on into another region didn't land on this map, so the card says where and when it did:
+  "Landed in US at 6:52 PM GMT+0" (the region as the menu names it, map time), or "Last seen in US at" if its
+  destination is unknown. This needs `links` in the flights file (`2026-12-12-cross-region-flights-design.md`).
 - "Others here" appears only when the click had other matches. Its view lists every match in pick order, the selected
   one marked, scrolling past about eight rows. Pointing at or focusing a row previews its path; choosing one selects
   it and returns to the flight view. The list stays as it was at the click until the next click on the map, so you

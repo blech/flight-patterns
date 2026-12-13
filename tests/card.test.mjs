@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ending, flightInfo, timeText, seenText, durationText, altText } from "../web/card.js";
+import { ending, farEnd, flightInfo, timeText, seenText, durationText, altText } from "../web/card.js";
 
 const plain = (s) => s.replace(/ /g, " ");   // Intl puts a narrow space before AM and PM
 const a = Date.UTC(2026, 11, 10, 19, 2, 40), b = Date.UTC(2026, 11, 10, 21, 20, 5), NY = "America/New_York";
@@ -43,10 +43,25 @@ test("a flight has ended only once it is past its last position, unless the end 
   const path = { start: 100, end: 5000, pieces: [{ t: [100], alt: [400] }, { t: [4000, 5000], alt: [9000, 12200] }] };
   assert.equal(ending(path, 5000, "SFO", 86400), null);
   assert.equal(ending(path, 50, "SFO", 86400), null);
-  assert.deepEqual(ending(path, 5001, "SFO", 86400), { landed: true, at: 12200 });
-  assert.deepEqual(ending(path, 5001, "?", 86400), { landed: false, at: 12200 });
+  assert.deepEqual(ending(path, 5001, "SFO", 86400), { landed: true, at: 12200, far: null });
+  assert.deepEqual(ending(path, 5001, "?", 86400), { landed: false, at: 12200, far: null });
   assert.equal(ending(path, 5001, "SFO", 5030), null);   // cut by the end of the day: still flying, as far as we know
   assert.equal(ending(path, 5001, "?", 5030), null);
   path.pieces[1].alt[1] = 0;
   assert.equal(ending(path, 5001, "?", 86400).at, null);
+});
+
+test("a flight that carries on into another region: where and when it landed, not that it landed here", () => {
+  const flights = { links: { regions: ["neasia", "us"], origin: [[3, 0, 50]], dest: [[7, 1, 1796842320], [9, 0, 60]] } };
+  assert.deepEqual(farEnd(flights, 7), { region: "us", t: 1796842320 });
+  assert.equal(farEnd(flights, 3), null);   // it came from another region, but ends in this one
+  assert.equal(farEnd({}, 7), null);        // an export from before links
+
+  const path = { start: 100, end: 5000, pieces: [{ alt: [38000, 36000] }] }, far = { place: "US", time: "6:52 PM GMT" };
+  assert.equal(ending(path, 5000, "SFO", 86400, far), null);
+  const landed = ending(path, 5001, "SFO", 86400, far), lost = ending(path, 5001, "?", 86400, far);
+  assert.equal(altText(null, 38000, landed), "Landed in US at 6:52 PM GMT, highest 38,000 ft");
+  assert.equal(altText(null, 38000, lost), "Last seen in US at 6:52 PM GMT, highest 38,000 ft");
+  // leaving just before the day's end isn't being cut off by it: the link says where it went
+  assert.equal(altText(null, null, ending(path, 5001, "SFO", 5030, far)), "Landed in US at 6:52 PM GMT");
 });

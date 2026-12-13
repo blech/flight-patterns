@@ -27,18 +27,20 @@ export function seenText(startMs, endMs, tz, dates) {
 }
 
 // Once T is past a flight's last position: {landed (its destination is known), at (its last altitude in feet, or
-// null)}; until then null. Also null if the end of the day's data (span, seconds) cut it off: it was still flying.
+// null), far}; until then null. Also null if the end of the day's data (span, seconds) cut it off: it was still
+// flying. far is {place, time}, as text, if the flight left this map and was last seen in another region.
 const CUT_S = 120;  // a path that stops this close to the end of the data was cut by it
-export function ending(path, T, to, span) {
-  if (T <= path.end || path.end >= span - CUT_S) return null;
-  return { landed: to !== "?", at: path.pieces.at(-1).alt.at(-1) || null };
+export function ending(path, T, to, span, far = null) {
+  if (T <= path.end || (!far && path.end >= span - CUT_S)) return null;
+  return { landed: to !== "?", at: path.pieces.at(-1).alt.at(-1) || null, far };
 }
 
 // now and highest in feet, or null where unknown (the exports hold altitude in steps of 200 ft); ended as above
 export function altText(now, highest, ended = null) {
   const ft = (a) => `${(Math.round(a / 200) * 200).toLocaleString("en-US")} ft`;
   let first = "";
-  if (ended) first = ended.landed ? "Landed" : ended.at === null ? "Last seen" : `Last seen at ${ft(ended.at)}`;
+  if (ended?.far) first = `${ended.landed ? "Landed" : "Last seen"} in ${ended.far.place} at ${ended.far.time}`;
+  else if (ended) first = ended.landed ? "Landed" : ended.at === null ? "Last seen" : `Last seen at ${ft(ended.at)}`;
   else if (now !== null) first = `${ft(now)} now`;
   if (highest === null) return first || "Altitude unknown";
   return first ? `${first}, highest ${ft(highest)}` : `Highest ${ft(highest)}`;
@@ -52,4 +54,10 @@ export function flightInfo(flights, row) {
     callsign: columns.callsign?.[row] ?? "", from: airport(columns.origin[row]), to: airport(columns.dest[row]),
     type: dicts.types[columns.type[row]] ?? "",
   };
+}
+
+// where a flight that carries on into another region was last seen: {region, t (UTC seconds)}, or null
+export function farEnd({ links }, row) {
+  const link = links?.dest.find((l) => l[0] === row);
+  return link ? { region: links.regions[link[1]], t: link[2] } : null;
 }

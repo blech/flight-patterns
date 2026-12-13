@@ -39,11 +39,12 @@ def test_to_export_fills_gaps():
 def test_exported_days_reads_partial_from_meta(tmp_path):
     import json
     from update_web import exported_days
-    for name, meta in [("2026-11-12-us", {}), ("2026-11-13-us", {"partial": True}), ("2026-11-13-europe", {})]:
+    for name, meta in [("2026-11-12-us", {"linked_to": "2026-11-13"}), ("2026-11-13-us", {"partial": True}), ("2026-11-13-europe", {})]:
         (tmp_path / name).mkdir()
         (tmp_path / name / "meta.json").write_text(json.dumps(meta))
     (tmp_path / "2026-11-14-us").mkdir()  # died part way: no meta.json
-    assert exported_days(tmp_path, "us") == ({date(2026, 11, 12)}, {date(2026, 11, 13)})
+    assert exported_days(tmp_path, "us") == (
+        {date(2026, 11, 12)}, {date(2026, 11, 13)}, {date(2026, 11, 12): date(2026, 11, 13)})
 
 
 def test_batches_add_a_day_either_side_and_cap_the_run():
@@ -258,3 +259,83 @@ def test_export_batch_japan_folders(monkeypatch):
     whole, part = [c for c in cmds if "scripts/export_web.py" in c]
     assert [a for a in whole if a.startswith("parquet/")] == ["parquet/2026-12-08-neasia", "parquet/2026-12-09-neasia"]
     assert [a for a in part if a.startswith("parquet/")] == ["parquet/2026-12-09-neasia"] and "--partial" in part
+
+
+def test_link_day_is_the_next_utc_day_everywhere():
+    from update_web import link_day
+    for region in ("us", "europe", "neasia"):
+        for d in (date(2026, 12, 8), date(2026, 7, 8)):
+            assert link_day(region, d) == d + timedelta(days=1)
+
+
+def to_next(ds):
+    """Each day linked as far as it ever needs to be."""
+    return {d: d + timedelta(days=1) for d in ds}
+
+
+def test_plan_live_redoes_japan_once_its_links_can_be_final():
+    from update_web import plan_live
+    pub = days("2026-12-07", "2026-12-10")
+    linked = {"neasia": to_next(days("2026-12-07", "2026-12-08")) | {date(2026, 12, 9): date(2026, 12, 9)}}
+    p = plan_live({"neasia": pub}, {"neasia": {date(2026, 12, 10)}}, date(2026, 12, 10), ["neasia"], None, 14,
+                  False, linked)
+    assert p["neasia"] == [(date(2026, 12, 9), False), (date(2026, 12, 10), False), (date(2026, 12, 11), True)]
+
+
+def test_plan_live_leaves_japan_until_its_links_can_be_final():
+    from update_web import plan_live
+    pub = days("2026-12-07", "2026-12-10")  # 12-09 whole, linked as far as the files went; 12-10 is not out yet
+    linked = {"neasia": to_next(days("2026-12-07", "2026-12-08")) | {date(2026, 12, 9): date(2026, 12, 9)}}
+    assert plan_live({"neasia": pub}, {"neasia": {date(2026, 12, 10)}}, date(2026, 12, 9), ["neasia"], None, 14,
+                     False, linked) == {"neasia": []}
+
+
+def test_plan_live_unlinked_days():
+    from update_web import plan_live
+    pub, part = {"us": days("2026-11-12", "2026-12-09")}, {"us": {date(2026, 12, 9)}}
+    newest, old = date(2026, 12, 9), (date(2026, 11, 12), date(2026, 11, 14))
+    whole = days("2026-11-12", "2026-12-08")
+
+    def plan(rng, linked):
+        return plan_live(pub, part, newest, ["us"], rng, 14, False, linked)["us"]
+    assert plan(None, {}) == full(days("2026-12-02", "2026-12-08"))   # a normal run: the last week
+    assert plan(old, {}) == full(days("2026-11-12", "2026-11-14"))    # a back-fill, with no --force
+    assert plan(None, {"us": to_next(whole)}) == [] and plan(old, {"us": to_next(whole)}) == []
+    # a back-fill cut short carries on with the rest
+    assert plan(old, {"us": to_next([date(2026, 11, 12)])}) == full(days("2026-11-13", "2026-11-14"))
+
+
+def test_to_export_leaves_unmarked_days_alone():
+    # a laptop's older exports have no linked_to: the next run must not redo every one of them
+    from update_web import to_export
+    assert to_export(days("2026-11-12", "2026-11-30"), days("2026-11-12", "2026-11-29"), {date(2026, 11, 30)},
+                     "us", {}) == []
+
+
+def test_to_export_redoes_japan_once_its_links_can_be_final():
+    from update_web import to_export
+    done, linked = days("2026-12-07", "2026-12-09"), {date(2026, 12, 9): date(2026, 12, 9)}
+    assert to_export(days("2026-12-06", "2026-12-09"), done, {date(2026, 12, 10)}, "neasia", linked) == []
+    assert to_export(days("2026-12-06", "2026-12-10"), done, {date(2026, 12, 10)}, "neasia", linked) == \
+        [(date(2026, 12, 9), False), (date(2026, 12, 10), False), (date(2026, 12, 11), True)]
+
+
+def test_joint_batches_nightly():
+    from update_web import joint_batches
+    n = date(2026, 12, 10)
+    plan = {"us": [(date(2026, 12, 9), False), (n, True)],
+            "neasia": [(date(2026, 12, 9), False), (n, False), (date(2026, 12, 11), True)]}
+    assert joint_batches(plan, 4, n) == [(plan, sorted(days("2026-12-07", "2026-12-10")))]
+
+
+def test_joint_batches_cap_and_split():
+    from update_web import joint_batches
+    ten = full(days("2026-11-20", "2026-11-29"))
+    out = joint_batches({"us": ten, "europe": ten[:4] + [(date(2026, 12, 5), False)]}, 4, date(2026, 12, 10))
+    assert [(sorted(t), len(t["us"]) if "us" in t else 0, s[0], s[-1]) for t, s in out] == [
+        (["europe", "us"], 4, date(2026, 11, 19), date(2026, 11, 24)),
+        (["us"], 4, date(2026, 11, 23), date(2026, 11, 28)),
+        (["us"], 2, date(2026, 11, 27), date(2026, 11, 30)),
+        (["europe"], 0, date(2026, 12, 4), date(2026, 12, 6)),
+    ]
+    assert joint_batches({"us": []}, 4, date(2026, 12, 10)) == []

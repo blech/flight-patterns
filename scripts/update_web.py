@@ -62,15 +62,25 @@ DAY = timedelta(days=1)
 LOOKBACK = timedelta(days=7)  # --live retries unpublished days this far before the newest published one
 REGION_TZ = {name: region_config.tz(name) for name in REGIONS}  # each region's local time zone
 DAY_START = region_config.DAY_START  # export_web's --day-start
+LINK_HOURS = 16  # a flight in the air when a local day ends can land this much later, in another region
+LIVE_BATCH = 4   # --live: most local days per batch; every region's Parquet (1.1 GB a UTC day) is on disk at once
 
 
 def utc_days(region: str, d: date) -> list[date]:
     """The UTC days (adsb.lol files) that local day d of a region covers, from DAY_START to DAY_START: [d, d+1]
     west of Greenwich and in the UK, [d-1, d] in Japan."""
-    tz = ZoneInfo(REGION_TZ.get(region, "UTC"))
-    start = datetime.combine(d, DAY_START, tzinfo=tz).astimezone(timezone.utc).date()
-    last = (datetime.combine(d + DAY, DAY_START, tzinfo=tz) - timedelta(seconds=1)).astimezone(timezone.utc).date()
+    start, last = _utc_start(region, d).date(), (_utc_start(region, d + DAY) - timedelta(seconds=1)).date()
     return [start + k * DAY for k in range((last - start).days + 1)]
+
+
+def _utc_start(region: str, d: date) -> datetime:
+    return datetime.combine(d, DAY_START, tzinfo=ZoneInfo(REGION_TZ.get(region, "UTC"))).astimezone(timezone.utc)
+
+
+def link_day(region: str, d: date) -> date:
+    """The UTC day that has to be out before local day d's links to other regions are final: the one LINK_HOURS after
+    its end falls in. It is d+1 for every region so far, which Japan's whole export (d-1 and d) comes too early for."""
+    return (_utc_start(region, d + DAY) + timedelta(hours=LINK_HOURS) - timedelta(seconds=1)).date()
 
 
 def dated_dirs(folder: Path, region: str, marker: str | None = None) -> set[date]:
@@ -97,13 +107,17 @@ def due(cand: list[date], newest: date, region: str = "us") -> list[Due]:
     return out
 
 
-def to_export(converted: set[date], complete: set[date], partial: set[date], region: str = "us") -> list[Due]:
-    """Local days to export: whole where its UTC files are converted and no whole export exists yet; partial for
-    the day that starts in the newest converted UTC day, if it has no export at all."""
+def to_export(converted: set[date], complete: set[date], partial: set[date], region: str = "us",
+              linked: dict[date, date] | None = None) -> list[Due]:
+    """Local days to export: whole where its UTC files are converted and no whole export exists yet, or where its
+    links (linked: the newest UTC day they used) stop short of link_day, now converted; partial for the day that
+    starts in the newest converted UTC day, if it has no export at all. A day not in linked is left alone: exports
+    from before there were links, or made without every region's data."""
     if not converted:
         return []
     newest = max(converted)
-    cand = sorted({c + k * DAY for c in converted for k in (0, 1)} - complete)
+    short = {d for d, to in (linked or {}).items() if to < link_day(region, d) <= newest}
+    cand = sorted({c + k * DAY for c in converted for k in (0, 1)} - (complete - short))
     out = []
     for d, p in due(cand, newest, region):
         u = utc_days(region, d)
@@ -112,14 +126,16 @@ def to_export(converted: set[date], complete: set[date], partial: set[date], reg
     return out
 
 
-def exported_days(folder: Path, region: str) -> tuple[set[date], set[date]]:
-    """(complete, partial) local days exported in folder, from each export's meta.json (written last, so a folder
-    without one died part way and counts as neither)."""
-    complete, partial = set(), set()
+def exported_days(folder: Path, region: str) -> tuple[set[date], set[date], dict[date, date]]:
+    """(complete, partial, linked) local days exported in folder, from each export's meta.json (written last, so a
+    folder without one died part way and counts as none of them); linked has the newest UTC day its links used."""
+    complete, partial, linked = set(), set(), {}
     for d in dated_dirs(folder, region, "meta.json"):
         meta = json.loads((folder / f"{d}-{region}" / "meta.json").read_text())
         (partial if meta.get("partial") else complete).add(d)
-    return complete, partial
+        if meta.get("linked_to"):
+            linked[d] = date.fromisoformat(meta["linked_to"])
+    return complete, partial, linked
 
 
 def needed(region: str, run: list[Due]) -> list[date]:
@@ -145,6 +161,24 @@ def batches(days: list[Due], converted: set[date], size: int, region: str = "us"
     return out
 
 
+def joint_batches(plan: dict[str, list[Due]], size: int, newest: date) -> list[tuple[dict[str, list[Due]], list[date]]]:
+    """Split every region's export days into runs of consecutive dates (at most size), taken together so the regions
+    can be linked, each with the UTC days it needs: from the first any region needs to the last link_day, or newest."""
+    runs: list[list[date]] = []
+    for d in sorted({d for todo in plan.values() for d, _ in todo}):
+        if runs and d - runs[-1][-1] == DAY and len(runs[-1]) < size:
+            runs[-1].append(d)
+        else:
+            runs.append([d])
+    out = []
+    for run in runs:
+        todo = {r: mine for r, all_days in plan.items() if (mine := [x for x in all_days if x[0] in run])}
+        first = min(needed(r, mine)[0] for r, mine in todo.items())
+        last = min(newest, max(link_day(r, mine[-1][0]) for r, mine in todo.items()))
+        out.append((todo, [first + k * DAY for k in range((last - first).days + 1)]))
+    return out
+
+
 NAME_RX = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)$")
 
 
@@ -158,15 +192,21 @@ def published_by_region(names: list[str]) -> dict[str, set[date]]:
 
 
 def plan_live(published: dict[str, set[date]], partial: dict[str, set[date]], newest_utc: date,
-              regions: list[str], days: tuple[date, date] | None, max_days: int, force: bool) -> dict[str, list[Due]]:
+              regions: list[str], days: tuple[date, date] | None, max_days: int, force: bool,
+              linked: dict[str, dict[date, date]] | None = None) -> dict[str, list[Due]]:
     """Local days to export per region, earliest first, at most max_days: whole where UTC day D+1 is out, partial
     for D = newest_utc. Without days: from a week before the newest published day, every day not published whole
     (a partial day is left alone until it can be completed). With days: that range, skipping days published whole
-    (or partial days that would stay partial) unless force."""
+    (or partial days that would stay partial) unless force. With linked (per region, the newest UTC day each day's
+    links used), a whole day linked less far than link_day, or not at all, counts as unpublished once that is out."""
     out = {}
     for region in regions:
         pub = published.get(region, set())
         complete = pub - partial.get(region, set())
+        if linked is not None:
+            to = linked.get(region, {})
+            complete = {d for d in complete
+                        if link_day(region, d) > newest_utc or to.get(d, date.min) >= link_day(region, d)}
         if days:
             first, last = days
             cand = [first + k * DAY for k in range((last - first).days + 1)]
@@ -242,7 +282,8 @@ def laptop_run(opts, regions: list[str], failed: list[str]) -> list[str]:
     exported: list[str] = []
     for region in regions:
         converted = dated_dirs(parquet, region)
-        days = to_export(converted, *exported_days(data, region), region)
+        complete, partial, linked = exported_days(data, region)
+        days = to_export(converted, complete, partial, region, linked)
         if not days:
             newest = max(converted, default=None)
             print(f"{region}: nothing to export (converted up to {newest}, exported partial until the next)",

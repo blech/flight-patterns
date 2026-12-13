@@ -89,7 +89,7 @@ DAL1421, B738                          ×
 LAX → LAX
 6,800 ft now, highest 38,000 ft
 Seen 2:02 PM to 4:20 PM EST, 2h 18m
-[Follow]  [Others here]
+[Zoom to route]  [Others here]
 ```
 
 Others here:
@@ -121,9 +121,9 @@ SKW3448  SEA → BLI  E75L
 - `×` or Escape clears (Escape's present job, showing hidden controls, comes after). `H` hides the card but keeps the
   path, for a clean picture.
 
-**Follow.** Keeps the view centred on the plane and zooms in to 6 if it is further out. Zooming then works about the
-plane. Dragging, double-click, the button again or clearing stops it. Outside the flight's times the view stays at
-the path's nearest end. The hash is written when playback pauses, not on every frame.
+**Zoom to route.** Shows the whole path at the largest size that fits beside or above the card, clear of the controls.
+Double-click zooms back out. This replaced Follow, which kept the plane centred: in a holding pattern the whole map
+swung round it, which was unpleasant to watch.
 
 **Changing day.** Choosing another day or region clears the selection. Playing on into the next day keeps it until the
 old day is dropped (one trail length), as flight rows mean nothing in another export.
@@ -154,7 +154,7 @@ still cover only the region on screen. Airports may then lie outside the region;
 - `tests/pick.test.mjs` with Node's built-in runner, called from a pytest wrapper that skips without `node`: distance
   to a segment cut by the trail window, age ordering, filter respected, one entry per flight across legs and chunks,
   path without duplicate vertices, gaps, altitude 0 ignored.
-- In a browser, on 2026-12-10 US and Europe: click, double-click, drag, "Others here", follow, altitude mode,
+- In a browser, on 2026-12-10 US and Europe: click, double-click, drag, "Others here", zoom to route, altitude mode,
   both Dates settings, a filter
   on, hidden controls, a narrow screen, and the join into the next day. Playback should stay smooth while hovering.
 

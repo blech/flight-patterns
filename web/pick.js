@@ -119,3 +119,22 @@ export function positionAt(path, T) {
   }
   return null;
 }
+
+// The view {zoom, center} that shows a whole path in one of the window's free areas, [left, top, right, bottom] in
+// CSS px: the one it can be drawn largest in. fit is CSS px per metre at zoom 1; the zoom stays within 1 to maxZoom.
+export function fitPath(path, [W, H], areas, fit, maxZoom) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of path.pieces) {
+    for (let i = 0; i < p.x.length; i++) {
+      x0 = Math.min(x0, p.x[i]);
+      x1 = Math.max(x1, p.x[i]);
+      y0 = Math.min(y0, p.y[i]);
+      y1 = Math.max(y1, p.y[i]);
+    }
+  }
+  const scale = ([l, t, r, b]) => Math.min(Math.max(r - l, 1) / (x1 - x0), Math.max(b - t, 1) / (y1 - y0));
+  const area = areas.reduce((a, b) => (scale(b) > scale(a) ? b : a));
+  const zoom = Math.min(maxZoom, Math.max(1, scale(area) / fit)), s = zoom * fit;
+  const [l, t, r, b] = area;
+  return { zoom, center: [(x0 + x1) / 2 - ((l + r) / 2 - W / 2) / s, (y0 + y1) / 2 + ((t + b) / 2 - H / 2) / s] };
+}

@@ -15,7 +15,7 @@
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
 import { altText, ending, flightInfo, seenText, timeText } from "./card.js";
-import { candidates, clears, flightPath, isCurrent, positionAt } from "./pick.js";
+import { candidates, clears, fitPath, flightPath, isCurrent, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -40,7 +40,6 @@ const CLICK_MS = 250;   // how long a click waits, in case a second one makes it
 const DOUBLE_MS = 1000;  // clicks closer than this may be one double-click (systems allow about half a second)
 const PICK_PX = { mouse: 12, touch: 20 };  // how far from a trail a click still finds it (CSS px)
 const HOVER_MS = 100;   // how often the flight under the mouse is looked up, at most
-const FOLLOW_ZOOM = 6;  // following a flight zooms in to at least this
 const PATH_COLOUR = "#7cc7ff";
 const PRELOAD_S = 3 * 3600;  // "next day" at the end: start loading the next day this long (in data time) before the end
 
@@ -78,7 +77,7 @@ const state = {
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
   center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", end: "loop",
   basemap: null, coast: true, runways: "major", grid: false,
-  // the clicked flight: {day, row, path, have, matches (all the click found), at (where, in metres), view ("flight" or "others"), follow};
+  // the clicked flight: {day, row, path, have, matches (all the click found), at (where, in metres), view ("flight" or "others")};
   // and one pointed at in the card's list: {day, row, path, have}
   sel: null, preview: null,
 };
@@ -944,7 +943,6 @@ function fitView(reset) {
   if (reset) {
     state.center = [(x0 + x1) / 2, (y0 + y1) / 2];
     state.zoom = 1;
-    stopFollow();
     noteView();
   }
 }
@@ -959,8 +957,8 @@ function screenToWorld(sx, sy) {
   return [state.center[0] + (sx * dpr - canvas.width / 2) / s, state.center[1] - (sy * dpr - canvas.height / 2) / s];
 }
 
-// the centre can go as far as the data does (the quantisation box, a margin round the view), so Follow and a link to
-// what it showed reach planes beyond the view's edges
+// the centre can go as far as the data does (the quantisation box, a margin round the view), so zooming to
+// a route, or a link to what it showed, reaches planes beyond the view's edges
 function clampCenter() {
   const [x0, y0, x1, y1] = state.meta.quant;
   state.center[0] = Math.min(Math.max(state.center[0], x0), x1);
@@ -1009,7 +1007,6 @@ function parseHash() {
 function readHash() {
   const v = parseHash().view;
   if (!v || !state.meta) return;
-  stopFollow();
   state.zoom = Math.min(MAX_ZOOM, Math.max(1, v[0]));
   state.center = [v[1] * 1000, v[2] * 1000];
   clampCenter();
@@ -1084,7 +1081,6 @@ canvas.addEventListener("pointermove", (e) => {
     state.center[0] += anchor[0] - now[0];
     state.center[1] += anchor[1] - now[1];
   } else if (pointers.size === 1) {
-    if (moved >= CLICK_PX && !pinched) stopFollow();  // a drag, not the last finger of a pinch
     const dpr = window.devicePixelRatio || 1;
     const s = pxPerMetre();
     state.center[0] -= (dx * dpr) / s;
@@ -1173,14 +1169,12 @@ function dimOthers() {
 const held = ({ day, row }) => ({ day, row, path: flightPath(day, row), have: day.have });
 
 function select(match, matches, at) {
-  stopFollow();
-  state.sel = { ...held(match), matches, at, view: "flight", follow: false };
+  state.sel = { ...held(match), matches, at, view: "flight" };
   state.preview = null;
   showCard();
 }
 
 function clearSelection() {
-  stopFollow();
   state.sel = state.preview = null;
   showCard();
 }
@@ -1201,31 +1195,16 @@ function forgetDay(d) {
   showCard();
 }
 
-// ---- following it: the view stays centred on the plane, or at the path's nearer end outside its times
+// ---- zoom to its route: the whole path, in whichever is roomier of the space left of the card and above it
 
-function toggleFollow() {
-  const { sel } = state;
-  if (sel.follow) return stopFollow();
-  sel.follow = true;
-  state.zoom = Math.max(state.zoom, FOLLOW_ZOOM);
-  $("follow").setAttribute("aria-pressed", "true");
-  follow();  // so the address takes the new view
-  noteView();
-}
-
-function stopFollow() {
-  const { sel } = state;
-  if (!sel || !sel.follow) return;
-  sel.follow = false;
-  if ($("follow")) $("follow").setAttribute("aria-pressed", "false");
-  noteView();  // not while it moved: the hash would change every frame
-}
-
-function follow() {
-  const { sel } = state;
-  if (!sel || !sel.follow) return;
-  const at = positionAt(sel.path, Math.min(Math.max(dayT(sel.day), sel.path.start), sel.path.end));
-  state.center = [at.x, at.y];
+function zoomToRoute() {
+  const gap = 24, W = innerWidth, H = innerHeight, dpr = window.devicePixelRatio || 1;
+  const card = $("card").getBoundingClientRect(), top = $("play").closest(".bar").getBoundingClientRect().bottom + gap;
+  const v = fitPath(state.sel.path, [W, H], [[gap, top, card.left - gap, H - 60], [gap, top, W - gap, card.top - gap]],
+    state.fit / dpr, MAX_ZOOM);
+  state.zoom = v.zoom;
+  state.center = v.center;
+  clampCenter();
 }
 
 // ---- the callsign of what a click would select, beside the mouse
@@ -1310,11 +1289,10 @@ function showCard() {
     el("div", {}, ...route(f)), el("div", { id: "card-alt" }), el("div", { id: "card-seen" }),
     el("div", { id: "card-loading", textContent: "Still loading this day…" }),
     el("div", { className: "actions" },
-      el("button", { type: "button", id: "follow", textContent: "Follow", title: "Keep the plane in the middle",
-        onclick: toggleFollow }),
+      el("button", { type: "button", textContent: "Zoom to route", title: "Show the whole path (double-click the map to zoom back out)",
+        onclick: zoomToRoute }),
       el("button", { type: "button", className: "others", textContent: "Others here", hidden: sel.matches.length < 2,
         onclick: turn("others") })));
-  $("follow").setAttribute("aria-pressed", String(sel.follow));
   updateCard();
 }
 
@@ -1771,7 +1749,6 @@ function frame(now) {
       }
     }
     state.T = Math.min(Math.max(state.T, 0), state.meta.end - state.meta.start);
-    follow();
     draw();
     drawPath();
     updateCard();

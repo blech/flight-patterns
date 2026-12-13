@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { candidates, clears, flightPath, isCurrent, positionAt } from "../web/pick.js";
+import { candidates, clears, fitPath, flightPath, isCurrent, positionAt } from "../web/pick.js";
 
 // quant is 0..65535 m, so a stored unit is a metre. legs: [flight row, [[t, x, y, alt200], ...]]
 function chunk(t0, legs) {
@@ -103,4 +103,17 @@ test("a second click clears: on the selected flight, or where it was picked from
 test("a flight is current from its first position until its trail has faded", () => {
   const p = { start: 1000, end: 2000 };
   assert.deepEqual([999, 1000, 2000, 2900, 2901].map((T) => isCurrent(p, T, 900)), [false, true, true, true, false]);
+});
+
+test("fitting a path: centred in the roomier free area, at the zoom that fills it", () => {
+  const path = { pieces: [{ x: [0, 1000], y: [0, 0] }, { x: [500], y: [100] }] };   // 1000 m by 100 m
+  const window = [1000, 800], fit = 0.1;                                            // CSS px per metre at zoom 1
+  const wide = [0, 100, 1000, 500], tall = [0, 100, 600, 800];
+  const v = fitPath(path, window, [tall, wide], fit, 64);
+  assert.ok(Math.abs(v.zoom - 10) < 1e-9);                 // 1000 px over 1000 m, not the tall area's 600
+  assert.deepEqual(v.center.map(Math.round), [500, -50]);  // the area's middle is 100 px above the window's: 100 m
+  assert.equal(fitPath(path, window, [wide], fit, 4).zoom, 4);
+  const point = fitPath({ pieces: [{ x: [5], y: [5] }] }, window, [[0, 0, 1000, 800]], fit, 64);
+  assert.deepEqual(point, { zoom: 64, center: [5, 5] });
+  assert.equal(fitPath({ pieces: [{ x: [0, 1e6], y: [0, 0] }] }, window, [wide], fit, 64).zoom, 1);
 });

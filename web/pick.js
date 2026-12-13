@@ -63,7 +63,7 @@ export function clears(matches, sel, samePlace) {
 export function flightPath(day, row) {
   const { x0, y0, sx, sy } = scale(day.meta);
   const runs = [];
-  for (const c of day.chunks) {
+  for (const c of [...day.chunks, day.ends]) {  // ends: the parts before and after the day, once app.js has them
     if (!c) continue;
     const { legStart, legFlight, x, y, t, alt } = c.cpu;
     for (let l = 0; l < legStart.length; l++) {
@@ -91,6 +91,12 @@ export function flightPath(day, row) {
   }
   const highest = Math.max(...pieces.map((p) => p.alt.reduce((a, b) => Math.max(a, b), 0)));
   return { pieces, start: pieces[0].t[0], end: Math.max(...pieces.map((p) => p.t.at(-1))), highest: highest || null };
+}
+
+// Whether a day's start or end (span, seconds) may have cut the path, so the rest of it is in the day's ends file
+const CUT_S = 120;
+export function needsEnds(path, span) {
+  return path.start <= CUT_S || path.end >= span - CUT_S;
 }
 
 // Whether there is anything of the flight on the map at T besides its path: the plane, or its fading trail

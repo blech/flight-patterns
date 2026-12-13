@@ -65,3 +65,12 @@ test("a flight that carries on into another region: where and when it landed, no
   // leaving just before the day's end isn't being cut off by it: the link says where it went
   assert.equal(altText(null, null, ending(path, 5001, "SFO", 5030, far)), "Landed in US at 6:52 PM GMT");
 });
+
+test("seen on two dates names both", () => {
+  const from = Date.UTC(2026, 11, 11, 4, 2), to = Date.UTC(2026, 11, 11, 6, 20);  // 11:02 PM to 1:20 AM in New York
+  assert.equal(plain(seenText(from, to, NY, "text")), "Seen Dec 10, 11:02 PM to Dec 11, 1:20 AM EST, 2h 18m");
+  assert.equal(seenText(from, to, NY, "iso"), "Seen 04:02Z to 06:20Z, 2h 18m");
+  const late = Date.UTC(2026, 11, 10, 23, 2), early = Date.UTC(2026, 11, 11, 1, 20);
+  assert.equal(seenText(late, early, NY, "iso"), "Seen 2026-12-10 23:02Z to 2026-12-11 01:20Z, 2h 18m");
+  assert.equal(plain(seenText(late, early, NY, "text")), "Seen 6:02 PM to 8:20 PM EST, 2h 18m");
+});

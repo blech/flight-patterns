@@ -1,11 +1,12 @@
 // The words on the selected flight's card, and the time format it shares with the rest of the page.
 
 const formats = new Map();  // making an Intl formatter is slow, and the card asks every frame
-function format(tz, zone) {
-  const key = tz + zone;
+function format(tz, zone, date = false) {
+  const key = [tz, zone, date].join();
   if (!formats.has(key)) {
     formats.set(key, new Intl.DateTimeFormat("en-US", {
       timeZone: tz, hour: "numeric", minute: "2-digit", timeZoneName: zone ? "short" : undefined,
+      ...(date ? { month: "short", day: "numeric" } : {}),
     }));
   }
   return formats.get(key);
@@ -22,8 +23,13 @@ export function durationText(startMs, endMs) {
   return min < 60 ? `${min}m` : `${Math.floor(min / 60)}h ${min % 60}m`;
 }
 
+// with the dates too if the flight was seen on two
 export function seenText(startMs, endMs, tz, dates) {
-  return `Seen ${timeText(startMs, tz, dates)} to ${timeText(endMs, tz, dates, true)}, ${durationText(startMs, endMs)}`;
+  const dated = (ms, zone) => (dates === "iso"
+    ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") + "Z" : format(tz, zone, true).format(ms));
+  const date = (ms) => (dates === "iso" ? dated(ms).slice(0, 10) : dated(ms, false).split(",")[0]);
+  const text = date(startMs) === date(endMs) ? (ms, zone) => timeText(ms, tz, dates, zone) : dated;
+  return `Seen ${text(startMs, false)} to ${text(endMs, true)}, ${durationText(startMs, endMs)}`;
 }
 
 // Once T is past a flight's last position: {landed (its destination is known), at (its last altitude in feet, or

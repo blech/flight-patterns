@@ -15,7 +15,7 @@
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
 import { altText, ending, farEnd, flightInfo, seenText, timeText } from "./card.js";
-import { candidates, clears, fitPath, flightPath, isCurrent, positionAt } from "./pick.js";
+import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -642,7 +642,8 @@ function dropDay(d) {
 // to time T (seconds after the day's start) first. quiet: no progress in the status line (preloading).
 async function loadDay(name, T, quiet) {
   const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), dropped: false,
-    have: 0, settled: false };  // chunks in so far; whether loading is over
+    have: 0, settled: false,  // chunks in so far (and one more for ends); whether loading is over
+    ends: null };  // its flights' paths before and after the day, once a selected one needs them (loadEnds)
   uploadSelection(d.selTex, new Uint8Array(1));
   const base = `/data/${name}/`;
   const meta = await fetchJSON(base + "meta.json", { cache: "no-cache" });  // changes when a partial day is completed
@@ -670,6 +671,25 @@ async function loadDay(name, T, quiet) {
   d.loaded = Promise.all([worker(), worker(), worker()]).catch((e) => console.warn(name, e))
     .then(() => { d.settled = true; });
   return d;
+}
+
+// The parts of a day's flight paths before its start and after its end, fetched once, when a selected path stops there.
+// Only flightPath reads them. Without them (an older export, or a failed fetch) the path stops where the day does.
+async function loadEnds(d) {
+  if (!d.settled || d.askedEnds || d.dropped || !d.meta.ends) return;
+  d.askedEnds = true;
+  try {
+    const { file, runs: R, vertices: N } = d.meta.ends;
+    const buf = await fetchGz(`/data/${d.name}/${file}`);
+    d.ends = { t0: 0, cpu: {
+      legStart: new Uint32Array(buf, 0, R), legFlight: new Int32Array(buf, 4 * R, R),
+      x: new Uint16Array(buf, 8 * R, N), y: new Uint16Array(buf, 8 * R + 2 * N, N),
+      t: new Int32Array(buf, 8 * R + 4 * N, N), alt: new Uint8Array(buf, 8 * R + 8 * N, N),
+    } };
+    d.have++;  // so the path is gathered again
+  } catch (e) {
+    console.warn(d.name, e);
+  }
 }
 
 // make d the current day, keeping the overlays and URL in step
@@ -1331,6 +1351,7 @@ function drawPath() {
   for (const h of [sel, preview]) {
     if (h && h.have !== h.day.have) Object.assign(h, { path: flightPath(h.day, h.row), have: h.day.have });
   }
+  if (sel && needsEnds(sel.path, sel.day.meta.end - sel.day.meta.start)) loadEnds(sel.day);
   const W = canvas.width, H = canvas.height;
   const part = (h) => (h ? [h.day.name, h.row, h.have].join() : "");
   const key = [part(sel), part(preview), ...(sel || preview ? [W, H, ...state.center, state.zoom, state.colour,

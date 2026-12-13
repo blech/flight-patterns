@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { candidates, clears, fitPath, flightPath, isCurrent, positionAt } from "../web/pick.js";
+import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "../web/pick.js";
 
 // quant is 0..65535 m, so a stored unit is a metre. legs: [flight row, [[t, x, y, alt200], ...]]
 function chunk(t0, legs) {
@@ -116,4 +116,32 @@ test("fitting a path: centred in the roomier free area, at the zoom that fills i
   const point = fitPath({ pieces: [{ x: [5], y: [5] }] }, window, [[0, 0, 1000, 800]], fit, 64);
   assert.deepEqual(point, { zoom: 64, center: [5, 5] });
   assert.equal(fitPath({ pieces: [{ x: [0, 1e6], y: [0, 0] }] }, window, [wide], fit, 64).zoom, 1);
+});
+
+// path ends, as app.js keeps them: one chunk-shaped block, its times in 32 bits from the day's start
+function withEnds(d, runs) {
+  const c = chunk(0, runs);
+  c.cpu.t = Int32Array.from(runs.flatMap(([, p]) => p), (p) => p[0]);
+  return { ...d, ends: c };
+}
+
+test("a path runs on past both ends of the day", () => {
+  const d = withEnds(day(chunk(0, [[7, [[0, 100, 100], [3600, 900, 100]]]])),
+    [[7, [[-50000, 10, 100], [0, 100, 100]]], [8, [[-10, 5, 5], [0, 6, 6]]], [7, [[3600, 900, 100], [90000, 2000, 100]]]]);
+  const p = flightPath(d, 7);
+  assert.equal(p.pieces.length, 1);
+  assert.deepEqual(p.pieces[0].t, [-50000, 0, 3600, 90000]);
+  assert.deepEqual([p.start, p.end], [-50000, 90000]);
+  assert.equal(flightPath({ ...d, ends: null }, 7).start, 0);
+});
+
+test("path ends are for the selected path, not for clicks", () => {
+  const d = withEnds(day(chunk(0, [[7, [[0, 100, 100], [3600, 900, 100]]]])), [[7, [[-600, 100, 9000], [0, 100, 100]]]]);
+  assert.deepEqual(rows(candidates(d, 100, [100, 9000], opts)), []);
+});
+
+test("only a path cut by the day needs its ends", () => {
+  assert.ok(needsEnds({ start: 60, end: 5000 }, 86400));
+  assert.ok(needsEnds({ start: 5000, end: 86340 }, 86400));
+  assert.ok(!needsEnds({ start: 600, end: 85800 }, 86400));
 });

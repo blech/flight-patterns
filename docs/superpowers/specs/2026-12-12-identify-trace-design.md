@@ -112,7 +112,7 @@ SKW3448  SEA → BLI  E75L
   They share the clock's formatting code.
 - Altitudes are to the nearest 200 ft, from thinned points; 0 means unknown or on the ground and is ignored. Before
   the flight the "now" part is left out. After its last position it becomes "Landed", or, if the destination is
-  unknown or the day's data stopped there, "Last seen at 12,200 ft". While chunks are still loading the card says so, and fills in as
+  unknown, "Last seen at 12,200 ft". A flight cut off by the end of the day's data gets neither: it was still flying. While chunks are still loading the card says so, and fills in as
   they arrive.
 - "Others here" appears only when the click had other matches. Its view lists every match in pick order, the selected
   one marked, scrolling past about eight rows. Pointing at or focusing a row previews its path; choosing one selects

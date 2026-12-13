@@ -26,12 +26,12 @@ export function seenText(startMs, endMs, tz, dates) {
   return `Seen ${timeText(startMs, tz, dates)} to ${timeText(endMs, tz, dates, true)}, ${durationText(startMs, endMs)}`;
 }
 
-// Once T is past a flight's last position: {landed, at (its last altitude in feet, or null)}; until then null. It
-// landed if its destination is known, unless what ended it was the end of the day's data (span, seconds).
+// Once T is past a flight's last position: {landed (its destination is known), at (its last altitude in feet, or
+// null)}; until then null. Also null if the end of the day's data (span, seconds) cut it off: it was still flying.
 const CUT_S = 120;  // a path that stops this close to the end of the data was cut by it
 export function ending(path, T, to, span) {
-  if (T <= path.end) return null;
-  return { landed: to !== "?" && path.end < span - CUT_S, at: path.pieces.at(-1).alt.at(-1) || null };
+  if (T <= path.end || path.end >= span - CUT_S) return null;
+  return { landed: to !== "?", at: path.pieces.at(-1).alt.at(-1) || null };
 }
 
 // now and highest in feet, or null where unknown (the exports hold altitude in steps of 200 ft); ended as above

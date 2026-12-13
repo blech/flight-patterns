@@ -39,13 +39,14 @@ test("after its last position: landed, or where it was last seen", () => {
   assert.equal(altText(null, null, { landed: true, at: null }), "Landed");
 });
 
-test("a flight has ended only once it is past its last position, and landed only if that wasn't the data's end", () => {
+test("a flight has ended only once it is past its last position, unless the end of the data cut it off", () => {
   const path = { start: 100, end: 5000, pieces: [{ t: [100], alt: [400] }, { t: [4000, 5000], alt: [9000, 12200] }] };
   assert.equal(ending(path, 5000, "SFO", 86400), null);
   assert.equal(ending(path, 50, "SFO", 86400), null);
   assert.deepEqual(ending(path, 5001, "SFO", 86400), { landed: true, at: 12200 });
   assert.deepEqual(ending(path, 5001, "?", 86400), { landed: false, at: 12200 });
-  assert.deepEqual(ending(path, 5001, "SFO", 5030), { landed: false, at: 12200 });   // cut by the end of the day
+  assert.equal(ending(path, 5001, "SFO", 5030), null);   // cut by the end of the day: still flying, as far as we know
+  assert.equal(ending(path, 5001, "?", 5030), null);
   path.pieces[1].alt[1] = 0;
   assert.equal(ending(path, 5001, "?", 86400).at, null);
 });

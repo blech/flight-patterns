@@ -192,17 +192,20 @@ header h1 {
 #ui #days-grid button[aria-current] { border-color: var(--accent); color: var(--accent); }
 #ui #days-grid button:focus-visible { outline: 1px solid #ddd; outline-offset: 1px; }
 .panel { max-width: min(560px, calc(100vw - 40px)); }
-/* Filters: one a row, the names in one column and the inputs, all one width, in the next */
-#filters { display: grid; grid-template-columns: auto minmax(13em, 1fr); gap: 6px 10px; }
-#filters[hidden] { display: none; }
-#filters label { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 10px; }
-#filters input { min-width: 0; width: 100%; box-sizing: border-box; }
+/* Filters and Display: one setting a row, the names in one column, the inputs or menus, all one width, in the next */
+#filters, #display { display: grid; grid-template-columns: auto minmax(13em, 1fr); gap: 6px 10px; }
+#filters[hidden], #display[hidden] { display: none; }
+#filters > label, #display > label {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  column-gap: 10px;
+}
+#filters input, #display select { min-width: 0; width: 100%; box-sizing: border-box; }
 #filters #clear { grid-column: 2; justify-self: start; }
 #filters .hint { grid-column: 1 / -1; width: 0; min-width: 100%; }  /* wraps to the rows' width, doesn't set it */
-/* Display: one setting a row (Colour; Runways, then the Coastline and Grid switches; Dates; Continuous) */
-#display { flex-direction: column; align-items: flex-start; gap: 6px; }
-#display .row { display: flex; gap: 14px; }
-.hint { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 11px; }
+#display .row { grid-column: 2; display: flex; gap: 14px; padding: 2px 0; }  /* the Coastline and Grid switches */
+.hint { margin: 0; color: var(--muted); font-size: 11px; }
 
 /* ------------------------------------------------------------ overlays */
 
@@ -310,8 +313,8 @@ kbd {
 
 /* ------------------------------------------------------------ small screens */
 
-/* too narrow for the open panel beside the playback bar: it goes below, still on the right */
-@media (max-width: 1260px) {
+/* too narrow for the open panel beside the playback bar (at its widest, on a partial day): it goes below, still on the right */
+@media (max-width: 1380px) {
   .playback { grid-column: 1 / -1; }
   .panel { grid-area: 3 / 1 / auto / -1; }
 }

@@ -77,6 +77,10 @@ come, dashed across gaps in coverage, with a ring on the plane. In single-colour
 apart from the green-grey traffic and the amber of a filter; in altitude mode it takes the altitude colours. Other
 traffic is dimmed to `BASE_DIM`, and in altitude mode loses its colours, as it does with a filter; a filter's flights stay amber.
 
+**After the flight.** The selection stays: gaps are common, the whole path is most use once the flight is over, and the
+slider can go back into it. But other traffic is dimmed only from the flight's first position until its trail has
+faded, 15 minutes after the last, so playing on isn't spent in the dark.
+
 **The card.** Bottom right, above the clock; full width above the clock and counter on a narrow screen. It has two
 views, one at a time, so it stays small however crowded the spot. Flight:
 
@@ -106,8 +110,9 @@ SKW3448  SEA → BLI  E75L
 - Times are map time, the same zone as the on-screen clock, not the airports' own, and follow the Dates setting:
   `Seen 2:02 PM to 4:20 PM EST, 2h 18m`, or in ISO `Seen 19:02Z to 21:20Z, 2h 18m`, written as the clock writes them.
   They share the clock's formatting code.
-- Altitudes are to the nearest 200 ft, from thinned points; 0 means unknown or on the ground and is ignored. Outside
-  the flight's times the "now" part is left out. While chunks are still loading the card says so, and fills in as
+- Altitudes are to the nearest 200 ft, from thinned points; 0 means unknown or on the ground and is ignored. Before
+  the flight the "now" part is left out. After its last position it becomes "Landed", or, if the destination is
+  unknown or the day's data stopped there, "Last seen at 12,200 ft". While chunks are still loading the card says so, and fills in as
   they arrive.
 - "Others here" appears only when the click had other matches. Its view lists every match in pick order, the selected
   one marked, scrolling past about eight rows. Pointing at or focusing a row previews its path; choosing one selects

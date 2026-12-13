@@ -14,8 +14,8 @@
 // Clicking a trail selects its flight (pick.js finds it on the CPU): its whole path is drawn on a 2D canvas between the
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
-import { altText, flightInfo, seenText, timeText } from "./card.js";
-import { candidates, clears, flightPath, positionAt } from "./pick.js";
+import { altText, ending, flightInfo, seenText, timeText } from "./card.js";
+import { candidates, clears, flightPath, isCurrent, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -1162,6 +1162,14 @@ function undoClicks() {
   autoplay = auto;
 }
 
+// Other traffic is dimmed for a filter, and for a clicked flight while it is in the air or its trail still shows:
+// after that (or before) the path and card stay, but the rest of the sky comes back. While the day loads, when the
+// path ends isn't known yet; while the card's list previews a path, the dimming helps it show.
+function dimOthers() {
+  const { sel, preview, filterActive } = state;
+  return filterActive || !!preview || (!!sel && (!sel.day.settled || isCurrent(sel.path, dayT(sel.day), TRAIL_S)));
+}
+
 const held = ({ day, row }) => ({ day, row, path: flightPath(day, row), have: day.have });
 
 function select(match, matches, at) {
@@ -1315,9 +1323,11 @@ function updateCard() {
   const { sel } = state;
   if (!sel || sel.view !== "flight") return;
   const { meta } = sel.day, { path } = sel;
-  const at = positionAt(path, dayT(sel.day));
+  const T = dayT(sel.day), at = positionAt(path, T);
+  // while the day loads, the path may go on
+  const ended = sel.day.settled ? ending(path, T, flightInfo(sel.day.flights, sel.row).to, meta.end - meta.start) : null;
   const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
-  set("card-alt", altText(at && at.alt, path.highest));
+  set("card-alt", altText(at && at.alt, path.highest, ended));
   set("card-seen", seenText((meta.start + path.start) * 1000, (meta.start + path.end) * 1000, meta.tz, state.dates));
   $("card-loading").hidden = sel.day.settled;
 }
@@ -1732,11 +1742,11 @@ function draw() {
   // resolution: here, the view's width in pixels at zoom 1, and the zoom
   const [x0, , x1] = m.extent;
   gl.uniform1f(tone.u.u_exposure, EXPOSURE * ((x1 - x0) * state.fit / 960) * Math.sqrt(state.zoom));
-  gl.uniform1f(tone.u.u_dim, state.filterActive || state.sel ? BASE_DIM : 1.0);
+  gl.uniform1f(tone.u.u_dim, dimOthers() ? BASE_DIM : 1.0);
   gl.uniform1f(tone.u.u_gain, HL_GAIN);
   gl.uniform1i(tone.u.u_altMode, state.colour === "altitude" ? 1 : 0);
   // with a filter or a clicked flight, only those keep their altitude colours: other traffic is the dimmed single colour
-  gl.uniform1i(tone.u.u_filter, state.filterActive || state.sel ? 1 : 0);
+  gl.uniform1i(tone.u.u_filter, dimOthers() ? 1 : 0);
   gl.activeTexture(gl.TEXTURE3);
   gl.bindTexture(gl.TEXTURE_2D, altLut);
   gl.uniform1i(tone.u.u_alt, 3);

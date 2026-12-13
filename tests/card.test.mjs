@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { flightInfo, timeText, seenText, durationText, altText } from "../web/card.js";
+import { ending, flightInfo, timeText, seenText, durationText, altText } from "../web/card.js";
 
 const plain = (s) => s.replace(/ /g, " ");   // Intl puts a narrow space before AM and PM
 const a = Date.UTC(2026, 11, 10, 19, 2, 40), b = Date.UTC(2026, 11, 10, 21, 20, 5), NY = "America/New_York";
@@ -30,4 +30,22 @@ test("unknowns", () => {
     dicts: { airports: ["LAX", "SFO"], types: ["B738"] } };
   assert.deepEqual(flightInfo(f, 0), { callsign: "DAL1421", from: "LAX", to: "LAX", type: "B738" });
   assert.deepEqual(flightInfo(f, 1), { callsign: "", from: "?", to: "SFO", type: "" });
+});
+
+test("after its last position: landed, or where it was last seen", () => {
+  assert.equal(altText(null, 38000, { landed: true, at: 600 }), "Landed, highest 38,000 ft");
+  assert.equal(altText(null, 26000, { landed: false, at: 12200 }), "Last seen at 12,200 ft, highest 26,000 ft");
+  assert.equal(altText(null, 26000, { landed: false, at: null }), "Last seen, highest 26,000 ft");
+  assert.equal(altText(null, null, { landed: true, at: null }), "Landed");
+});
+
+test("a flight has ended only once it is past its last position, and landed only if that wasn't the data's end", () => {
+  const path = { start: 100, end: 5000, pieces: [{ t: [100], alt: [400] }, { t: [4000, 5000], alt: [9000, 12200] }] };
+  assert.equal(ending(path, 5000, "SFO", 86400), null);
+  assert.equal(ending(path, 50, "SFO", 86400), null);
+  assert.deepEqual(ending(path, 5001, "SFO", 86400), { landed: true, at: 12200 });
+  assert.deepEqual(ending(path, 5001, "?", 86400), { landed: false, at: 12200 });
+  assert.deepEqual(ending(path, 5001, "SFO", 5030), { landed: false, at: 12200 });   // cut by the end of the day
+  path.pieces[1].alt[1] = 0;
+  assert.equal(ending(path, 5001, "?", 86400).at, null);
 });

@@ -93,6 +93,11 @@ export function flightPath(day, row) {
   return { pieces, start: pieces[0].t[0], end: Math.max(...pieces.map((p) => p.t.at(-1))), highest: highest || null };
 }
 
+// Whether there is anything of the flight on the map at T besides its path: the plane, or its fading trail
+export function isCurrent(path, T, trail) {
+  return T >= path.start && T <= path.end + trail;
+}
+
 // Where the flight is at T, or null outside its times: between vertices, or (gap: true) straight across a gap.
 // alt is null in a gap or where either end's is unknown.
 export function positionAt(path, T) {

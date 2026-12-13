@@ -26,11 +26,22 @@ export function seenText(startMs, endMs, tz, dates) {
   return `Seen ${timeText(startMs, tz, dates)} to ${timeText(endMs, tz, dates, true)}, ${durationText(startMs, endMs)}`;
 }
 
-// feet, or null where unknown; the exports hold altitude in steps of 200 ft
-export function altText(now, highest) {
+// Once T is past a flight's last position: {landed, at (its last altitude in feet, or null)}; until then null. It
+// landed if its destination is known, unless what ended it was the end of the day's data (span, seconds).
+const CUT_S = 120;  // a path that stops this close to the end of the data was cut by it
+export function ending(path, T, to, span) {
+  if (T <= path.end) return null;
+  return { landed: to !== "?" && path.end < span - CUT_S, at: path.pieces.at(-1).alt.at(-1) || null };
+}
+
+// now and highest in feet, or null where unknown (the exports hold altitude in steps of 200 ft); ended as above
+export function altText(now, highest, ended = null) {
   const ft = (a) => `${(Math.round(a / 200) * 200).toLocaleString("en-US")} ft`;
-  if (highest === null) return "Altitude unknown";
-  return now === null ? `Highest ${ft(highest)}` : `${ft(now)} now, highest ${ft(highest)}`;
+  let first = "";
+  if (ended) first = ended.landed ? "Landed" : ended.at === null ? "Last seen" : `Last seen at ${ft(ended.at)}`;
+  else if (now !== null) first = `${ft(now)} now`;
+  if (highest === null) return first || "Altitude unknown";
+  return first ? `${first}, highest ${ft(highest)}` : `Highest ${ft(highest)}`;
 }
 
 // a row of the flights table as text: "?" for an airport that wasn't seen, "" for no callsign or type

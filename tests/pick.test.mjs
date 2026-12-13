@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { candidates, clears, flightPath, positionAt } from "../web/pick.js";
+import { candidates, clears, flightPath, isCurrent, positionAt } from "../web/pick.js";
 
 // quant is 0..65535 m, so a stored unit is a metre. legs: [flight row, [[t, x, y, alt200], ...]]
 function chunk(t0, legs) {
@@ -98,4 +98,9 @@ test("a second click clears: on the selected flight, or where it was picked from
   assert.equal(clears([m(2, other)], sel, false), false);    // the same row of another day
   assert.equal(clears([m(2)], null, true), false);
   assert.equal(clears([], sel, true), false);
+});
+
+test("a flight is current from its first position until its trail has faded", () => {
+  const p = { start: 1000, end: 2000 };
+  assert.deepEqual([999, 1000, 2000, 2900, 2901].map((T) => isCurrent(p, T, 900)), [false, true, true, true, false]);
 });

@@ -193,7 +193,7 @@ void main() {
   if (!u_altMode) {
     o = vec4(max(lut(u_base, a.r) * u_dim, lut(u_hl, a.g * u_gain)), 1.0);
   } else if (!u_filter) {
-    o = vec4(altColour(a.b, a.r, 2.0) * u_dim, 1.0);
+    o = vec4(altColour(a.b, a.r, 2.0), 1.0);
   } else {
     o = vec4(max(lut(u_base, a.r) * u_dim, altColour(a.b, a.g, u_gain)), 1.0);
   }
@@ -1735,7 +1735,8 @@ function draw() {
   gl.uniform1f(tone.u.u_dim, state.filterActive || state.sel ? BASE_DIM : 1.0);
   gl.uniform1f(tone.u.u_gain, HL_GAIN);
   gl.uniform1i(tone.u.u_altMode, state.colour === "altitude" ? 1 : 0);
-  gl.uniform1i(tone.u.u_filter, state.filterActive ? 1 : 0);
+  // with a filter or a clicked flight, only those keep their altitude colours: other traffic is the dimmed single colour
+  gl.uniform1i(tone.u.u_filter, state.filterActive || state.sel ? 1 : 0);
   gl.activeTexture(gl.TEXTURE3);
   gl.bindTexture(gl.TEXTURE_2D, altLut);
   gl.uniform1i(tone.u.u_alt, 3);

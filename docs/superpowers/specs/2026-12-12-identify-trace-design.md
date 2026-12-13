@@ -75,7 +75,7 @@ best match's callsign, with `+3` if there are others. Checked at most ten times 
 **The path.** Every position of the flight in the day: solid up to the current time, fainter for what is still to
 come, dashed across gaps in coverage, with a ring on the plane. In single-colour mode it is light blue, so it stands
 apart from the green-grey traffic and the amber of a filter; in altitude mode it takes the altitude colours. Other
-traffic is dimmed to `BASE_DIM`; a filter's flights stay amber.
+traffic is dimmed to `BASE_DIM`, and in altitude mode loses its colours, as it does with a filter; a filter's flights stay amber.
 
 **The card.** Bottom right, above the clock; full width above the clock and counter on a narrow screen. It has two
 views, one at a time, so it stays small however crowded the spot. Flight:
@@ -132,7 +132,7 @@ old day is dropped (one trail length), as flight rows mean nothing in another ex
 - A new 2D canvas, `#path`, between `#map` and `#labels`, redrawn when the selection, time or view changes. Canvas
   gives 2 px lines, dashes and per-segment colour, which WebGL lines don't.
 - A selection is a day object plus a row in its flights table. `draw()` dims other traffic when there is one; the tone
-  shader's unfiltered altitude branch ignores `u_dim` today and must apply it.
+  shader takes its filtered branch, so other traffic is in the single colour in altitude mode too.
 - Exports without a flights table, and legs that belong to no flight, aren't clickable.
 - Shortcuts dialog and About page: add clicking a trace. About also says callsign, not flight number, and that the
   shown aircraft include military transports (the filter is a weight class). `CLAUDE.md`: a line on the feature.

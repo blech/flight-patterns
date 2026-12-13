@@ -1,6 +1,6 @@
 # Flights that cross regions: design
 
-2026-12-12. Status: built, not yet published. Includes the export and player work of
+2026-12-12. Status: published 2026-12-13, back-filled from 2026-11-09. Includes the export and player work of
 `2026-12-12-path-ends-design.md` (the "path-ends note"), so that one back-fill covers both.
 Plan: `../plans/2026-12-12-cross-region-flights.md`.
 

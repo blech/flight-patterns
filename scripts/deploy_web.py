@@ -24,6 +24,8 @@ files it doesn't already hold. This script builds that map from
     (from local meta.json files, else the live index) listed again under "partial".
 A day exported here replaces the live day whole (exports name their files by content, so old ones would linger).
 A local partial day that the site already has whole is left out: a stale laptop export never undoes the Action's.
+So is a local day whose links to other regions ("linked" in the index, linked_to in meta.json) are older than the
+site's.
 It stops if a day the live index lists would vanish without --remove, so a short or failed listing can't
 unpublish anything. A laptop with no data at all can deploy a page change safely. With --only, every other local
 data file is ignored: a laptop's web/data can hold old exports of days the Action has since published again.
@@ -133,6 +135,12 @@ def check_complete(files: dict[str, str], names: list[str], partial: set[str]) -
         raise SystemExit(f"stopping: these exports are incomplete: {', '.join(short)}")
 
 
+def local_linked(paths: dict[str, Path]) -> dict[str, str]:
+    """Local exports' linked_to: the newest UTC day their links to other regions used."""
+    metas = {_day(p): json.loads(f.read_text() or "{}") for p, f in paths.items() if p.endswith("/meta.json") and _day(p)}
+    return {n: m["linked_to"] for n, m in metas.items() if m.get("linked_to")}
+
+
 def local_partial(paths: dict[str, Path]) -> set[str]:
     """Local exports whose meta.json says they are partial."""
     out = set()
@@ -143,7 +151,7 @@ def local_partial(paths: dict[str, Path]) -> set[str]:
 
 
 def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: set[str], remove: set[str],
-          only: set[str] | None = None):
+          only: set[str] | None = None, live_linked: dict[str, str] | None = None):
     """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index.
     only: send just these local data files or export folders (by their name under data/); None sends all."""
     paths = local_files(web) if web.exists() else {}
@@ -159,6 +167,12 @@ def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: 
     stale = {n for n in mine if n in live_names and n not in live_partial}
     for n in sorted(stale):
         print(f"  leaving out local {n}: it is partial, and the site has it whole", file=sys.stderr)
+    live_linked, linked = live_linked or {}, local_linked(paths)
+    older = {n for n in {_day(p) for p in paths} - {None} - stale - live_partial
+             if n in live_names and linked.get(n, "") < live_linked.get(n, "")}
+    for n in sorted(older):
+        print(f"  leaving out local {n}: the site's copy has newer links to other regions", file=sys.stderr)
+    stale |= older
     paths = {p: f for p, f in paths.items() if _day(p) not in stale}
     local_days = {_day(p) for p in paths} - {None}
     files = merge({p: sha1(f) for p, f in paths.items()}, live, remove)
@@ -166,7 +180,8 @@ def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: 
     partial = {n for n in names if n in (mine - stale if n in local_days else live_partial)}
     check_kept(live_names, names, remove)
     check_complete(files, names, partial)
-    index = json.dumps({"datasets": names, "partial": sorted(partial)}).encode()
+    linked = {n: to for n in names if (to := (linked if n in local_days else live_linked).get(n))}
+    index = json.dumps({"datasets": names, "partial": sorted(partial)} | ({"linked": linked} if linked else {})).encode()
     files[INDEX] = sha1(index)
     blobs: dict[str, bytes | Path] = {p: f for p, f in paths.items() if p in files}
     blobs[INDEX] = index
@@ -282,9 +297,10 @@ def main(argv=None) -> None:
     remove = set(opts.remove)
     client = Netlify(*credentials())
     live = client.live_files()
-    live_names, live_partial = livesite.live_listing()
-    files, blobs, names = build(opts.web, live, live_names, live_partial, remove,
-                                set() if opts.no_data else set(opts.only) if opts.only else None)
+    doc = livesite.live_doc()
+    live_names = doc["datasets"]
+    files, blobs, names = build(opts.web, live, live_names, doc["partial"], remove,
+                                set() if opts.no_data else set(opts.only) if opts.only else None, doc["linked"])
     have = set(live.values())
     new = sorted(set(names) - set(live_names))
     gone = sorted(set(live_names) - set(names))

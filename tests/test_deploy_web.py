@@ -271,3 +271,39 @@ def test_build_index_lists_partial_days(tmp_path):
     live = {**_day("c-us"), **_day("q-us", chunks=17)}  # a summer partial day: 03:00 EDT to 00:00 UTC
     files, blobs, names = build(web, live, ["c-us", "q-us"], {"q-us"}, set())
     assert json.loads(blobs["/data/index.json"]) == {"datasets": ["c-us", "p-us", "q-us"], "partial": ["p-us", "q-us"]}
+
+
+def _linked_day(web, name, linked_to):
+    _local_day(web, name, 24, partial=False)
+    (web / "data" / name / "meta.json").write_text(json.dumps({"linked_to": linked_to} if linked_to else {}))
+
+
+def test_build_index_lists_linked_days(tmp_path):
+    from deploy_web import build
+    web = tmp_path / "web"
+    _linked_day(web, "a-us", "2026-12-09")
+    live = {**_day("b-us"), **_day("c-us")}
+    _, blobs, _ = build(web, live, ["b-us", "c-us"], set(), set(), live_linked={"b-us": "2026-12-08"})
+    assert json.loads(blobs["/data/index.json"])["linked"] == {"a-us": "2026-12-09", "b-us": "2026-12-08"}
+
+
+@pytest.mark.parametrize("mine, kept", [(None, True), ("2026-12-08", True), ("2026-12-09", False),
+                                        ("2026-12-10", False)])
+def test_build_keeps_a_linked_day_over_an_older_copy(tmp_path, capsys, mine, kept):
+    from deploy_web import build
+    web = tmp_path / "web"
+    _linked_day(web, "d-us", mine)
+    live = _day("d-us")
+    files, blobs, _ = build(web, live, ["d-us"], set(), set(), live_linked={"d-us": "2026-12-09"})
+    assert ("/data/d-us/meta.json" not in blobs) == kept
+    assert ("d-us" in capsys.readouterr().err) == kept
+    assert json.loads(blobs["/data/index.json"])["linked"] == {"d-us": "2026-12-09" if kept else mine}
+
+
+def test_build_completes_a_linked_partial_day_without_links(tmp_path):
+    # links can fail on the run that completes a day: whole still beats partial
+    from deploy_web import build
+    web = tmp_path / "web"
+    _linked_day(web, "d-us", None)
+    _, blobs, _ = build(web, _day("d-us", chunks=16), ["d-us"], {"d-us"}, set(), live_linked={"d-us": "2026-12-09"})
+    assert json.loads(blobs["/data/index.json"]) == {"datasets": ["d-us"], "partial": []}

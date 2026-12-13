@@ -157,7 +157,8 @@ def test_reexport_removes_the_old_files(tmp_path):
     src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10)
     out = tmp_path / "web" / "2026-11-13-us"
     (out).mkdir(parents=True)
-    for old in ("chunk-00.bin.gz", "chunk-05-0123456789.bin.gz", "flights.json", "flights-0123456789.json"):
+    for old in ("chunk-00.bin.gz", "chunk-05-0123456789.bin.gz", "flights.json", "flights-0123456789.json",
+                "ends-0123456789.bin.gz"):
         (out / old).write_text("old")
     main([str(src), "-o", str(out), "--start", "2026-11-13T00:00", "--end", "2026-11-13T06:00",
           "--flights", str(tmp_path / "f.parquet"), "--no-basemap"])
@@ -280,3 +281,86 @@ def test_links_leave_the_chunks_alone(tmp_path):
     _, linked, _ = _export(tmp_path, src, "linked", "--links", _links(tmp_path), "--linked-to", "2026-11-14")
     assert plain["chunks"] == linked["chunks"]
     assert "links" not in fl and "linked_to" not in plain
+
+
+START = DAY_13 + 6 * 3600  # the window of the path-ends tests: 06:00 to 12:00 UTC
+END = START + 6 * 3600
+JFK, ORD, SEA = (40.64, -73.78), (41.98, -87.90), (47.45, -122.31)
+
+
+def _ends_export(tmp_path, folders, *extra, name="web"):
+    """Export START..END. folders: {name: [(leg_id, t0, minutes, from, to), ...]}, all one flight; those not called
+    "before" are the day's own. (folder, meta, decoded ends or None)"""
+    legs, paths = [], {}
+    for source, parts in folders.items():
+        rows = []
+        for leg_id, t0, minutes, frm, to in parts:
+            rows += straight(t0, *frm, *to, minutes, step_s=10, leg_id=leg_id, icao="a00001", callsign="JBU1")
+            legs.append(dict(source=source, leg_id=leg_id, flight_id=1, t0=t0, t1=t0 + minutes * 60))
+        paths[source] = write_parquet(tmp_path / source, rows)
+    pd.DataFrame(dict(flight_id=[1], origin=["JFK"], dest=["SEA"], airline=["JBU"], type=["A320"], callsign=["JBU1"],
+                      icao=["a00001"])).to_parquet(tmp_path / "f.parquet")
+    pd.DataFrame(legs).to_parquet(tmp_path / "f_legs.parquet")
+    out = tmp_path / name / "d-us"
+    main([*(str(p) for s, p in paths.items() if s != "before"), "-o", str(out), "--start", "2026-11-13T06:00",
+          "--end", "2026-11-13T12:00", "--no-basemap", "--flights", str(tmp_path / "f.parquet"), *map(str, extra)])
+    meta = json.loads((out / "meta.json").read_text())
+    return out, meta, _runs(out / meta["ends"]["file"], meta["ends"], "<i4") if "ends" in meta else None
+
+
+def _runs(path, info, t_type):
+    """[(flight row, [(t, x, y, alt), ...]), ...] of a chunk or ends file."""
+    body = gzip.decompress(path.read_bytes())
+    R, N = info.get("runs", info.get("legs")), info["vertices"]
+    at, cols = 0, []
+    for dtype, n in (("<u4", R), ("<i4", R), ("<u2", N), ("<u2", N), (t_type, N), ("u1", N)):
+        cols.append(np.frombuffer(body, dtype, n, at))
+        at += n * np.dtype(dtype).itemsize
+    assert at == len(body)
+    starts, flight, x, y, t, alt = cols
+    ends = [*starts[1:].tolist(), N]
+    return [(int(f), [tuple(map(int, v)) for v in zip(t[a:b], x[a:b], y[a:b], alt[a:b])])
+            for f, a, b in zip(flight, starts, ends)]
+
+
+def _day_vertices(out, meta):
+    """The day's own vertices as (t from its start, x, y, alt), in time order."""
+    return sorted({(int(c["t0"] - meta["start"]) + t, *rest) for c in meta["chunks"]
+                   for _, run in _runs(out / c["file"], c, "<i2") for t, *rest in run})
+
+
+def test_ends_hold_both_sides(tmp_path):
+    out, meta, ends = _ends_export(tmp_path, {"day": [(7, START - 7200, 600, JFK, SEA)]})
+    assert meta["ends"]["runs"] == 2 and meta["ends"]["bytes"] == (out / meta["ends"]["file"]).stat().st_size
+    (f0, early), (f1, late) = ends
+    day = _day_vertices(out, meta)
+    assert (f0, f1) == (0, 0)
+    assert early[0][0] == -7200 and early[-1] == day[0]  # joins the day at its own first vertex
+    assert late[0] == day[-1] and late[-1][0] == 8 * 3600
+
+
+def test_ends_gap_at_the_boundary(tmp_path):
+    out, meta, ends = _ends_export(tmp_path, {"day": [(7, START - 7200, 90, JFK, ORD),          # lost 30 min before
+                                                      (8, START + 1800, 60, ORD, SEA)]})
+    ((_, run),) = ends
+    assert run[-1][0] == -1800 and run[-1] not in _day_vertices(out, meta)
+
+
+def test_no_ends_inside_the_day(tmp_path):
+    out, meta, ends = _ends_export(tmp_path, {"day": [(7, START + 600, 120, JFK, ORD)]})
+    assert ends is None and "ends" not in meta and not list(out.glob("ends-*"))
+
+
+def test_before_folder_only_feeds_ends(tmp_path):
+    # the first leg is in the UTC day before, which the converter cut at midnight
+    folders = {"before": [(7, START - 7200, 100, JFK, ORD)], "day": [(7, START - 600, 120, ORD, SEA)]}
+    _, plain, one = _ends_export(tmp_path, folders, name="plain")
+    _, meta, two = _ends_export(tmp_path, folders, "--before", tmp_path / "before")
+    assert len(one) == 1 and [r[0][0] for _, r in two] == [-7200, -600]
+    assert meta["chunks"] == plain["chunks"] and meta["counter"] == plain["counter"]
+    assert meta["sources"] == plain["sources"] == ["day"]
+
+
+def test_ends_beyond_int16(tmp_path):
+    _, _, ends = _ends_export(tmp_path, {"day": [(7, START - 36000, 660, JFK, SEA)]})
+    assert ends[0][1][0][0] == -36000

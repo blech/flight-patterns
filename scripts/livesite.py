@@ -17,18 +17,26 @@ def fetch(url: str, timeout: float = 60) -> bytes:
         return r.read()
 
 
-def live_listing(base: str = SITE_URL) -> tuple[list[str], set[str]]:
-    """Export names the live data/index.json lists, and those of them still partial (([], set()) if the site has
-    none yet)."""
+def live_doc(base: str = SITE_URL) -> dict:
+    """The live data/index.json: "datasets", its export names; "partial", the set of them that stop at 00:00 UTC; and
+    "linked", {name: the newest UTC day its links to other regions used}. All empty if the site has none yet."""
     try:
         data = json.loads(fetch(f"{base}/data/index.json"))
     except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return [], set()
-        raise
-    names = data["datasets"] if isinstance(data, dict) else data
-    partial = set(data.get("partial", [])) if isinstance(data, dict) else set()
-    return [n if isinstance(n, str) else n["name"] for n in names], partial
+        if e.code != 404:
+            raise
+        data = []
+    if not isinstance(data, dict):
+        data = {"datasets": data}
+    return {"datasets": [n if isinstance(n, str) else n["name"] for n in data["datasets"]],
+            "partial": set(data.get("partial", [])), "linked": dict(data.get("linked", {}))}
+
+
+def live_listing(base: str = SITE_URL) -> tuple[list[str], set[str]]:
+    """Export names the live data/index.json lists, and those of them still partial (([], set()) if the site has
+    none yet)."""
+    doc = live_doc(base)
+    return doc["datasets"], doc["partial"]
 
 
 def live_index(base: str = SITE_URL) -> list[str]:
@@ -37,14 +45,17 @@ def live_index(base: str = SITE_URL) -> list[str]:
 
 
 def index_doc(root: Path) -> dict:
-    """The index.json for a folder of exports: every folder with a meta.json, and those whose meta says the day
-    is partial (it stops at 00:00 UTC until the next UTC day is released)."""
-    names, partial = [], []
+    """The index.json for a folder of exports: every folder with a meta.json, those whose meta says the day is partial
+    (it stops at 00:00 UTC until the next UTC day is released), and how far each linked day is linked (if any is)."""
+    names, partial, linked = [], [], {}
     for meta in sorted(root.glob("*/meta.json")):
         names.append(meta.parent.name)
         try:
-            if json.loads(meta.read_text()).get("partial"):
+            doc = json.loads(meta.read_text())
+            if doc.get("partial"):
                 partial.append(meta.parent.name)
+            if doc.get("linked_to"):
+                linked[meta.parent.name] = doc["linked_to"]
         except (ValueError, OSError):
             pass
-    return {"datasets": names, "partial": partial}
+    return {"datasets": names, "partial": partial} | ({"linked": linked} if linked else {})

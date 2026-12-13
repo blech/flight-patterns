@@ -74,3 +74,15 @@ def test_pull_day_replaces_an_older_copy(tmp_path):
     _, fetch, _ = _site(meta)
     pull_day("https://x", "d-us", tmp_path, fetch)
     assert sorted(p.name for p in old.iterdir()) == ["chunk-00-bbbbbbbbbb.bin.gz", "flights.json", "meta.json"]
+
+
+def test_pull_day_brings_the_path_ends(tmp_path):
+    from pull_web import pull_day
+    old = tmp_path / "d-us"
+    old.mkdir()
+    (old / "ends-aaaaaaaaaa.bin.gz").write_text("old")
+    meta = {"chunks": [], "flights": "flights.json", "ends": {"file": "ends-bbbbbbbbbb.bin.gz"}}
+    files, fetch, _ = _site(meta)
+    files["https://x/data/d-us/ends-bbbbbbbbbb.bin.gz"] = b"E"
+    pull_day("https://x", "d-us", tmp_path, fetch)
+    assert sorted(p.name for p in old.iterdir()) == ["ends-bbbbbbbbbb.bin.gz", "flights.json", "meta.json"]

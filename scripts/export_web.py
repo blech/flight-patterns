@@ -36,6 +36,11 @@ The output folder holds:
                          int16  t[N]           seconds after the chunk's t0 (the first vertex of a leg may be the
                                                previous chunk's last, so the segment across the boundary is drawn)
                          uint8  alt[N]         altitude / 200 ft
+    ends-<h>.bin.gz    the paths of this day's flights before its start and after its end, for the player's selected
+                       flight (with --flights; left out if there are none). As a chunk, but t is int32 seconds
+                       after meta.start, negative before it, and a run is one piece of a path: where its leg
+                       carries on into the day it repeats the day's own first or last vertex, so the two join.
+                       From the folders given and --before, the UTC day before them
 <h> is the start of the file's SHA-1, so a day exported again never mixes with cached copies of its old files
 (meta.json lists the names; older exports named them chunk-NN.bin.gz and flights.json).
 --links (from link_flights.py) fills in airports seen only in another region's data; --linked-to is the newest UTC
@@ -204,6 +209,60 @@ def chunks(tq, xq, yq, alt, leg, flight, start, chunk_s) -> list[dict]:
     return out
 
 
+def path_ends(paths: list[Path], legs: pd.DataFrame, rows: pd.Series, start: float, end: float, categories,
+              transformer, quant, tol: float) -> dict | None:
+    """The flights' paths outside [start, end): {"runs", "vertices", "body"}, the body an ends file's (docstring), or
+    None if there are none. legs: flights.py's _legs table; rows: flight_id -> row in the exported table."""
+    legs = legs[legs["flight_id"].isin(rows.index) & ((legs["t0"] < start) | (legs["t1"] >= end))]
+    parts = []
+    for i, p in enumerate(paths):
+        mine = legs[legs["source"] == Path(p).name]
+        if mine.empty:
+            continue
+        filt = pc.field("leg_id").isin(mine["leg_id"].tolist())
+        if categories:
+            filt &= pc.field("category").isin(categories)
+        df = pads.dataset(str(p), format="parquet").to_table(
+            columns=["leg_id", "t", "lon", "lat", "alt"], filter=filt).to_pandas()
+        df["row"] = df["leg_id"].map(mine.set_index("leg_id")["flight_id"]).map(rows)
+        df = df.sort_values(["leg_id", "t"], kind="stable")
+        inside = df[(df["t"] >= start) & (df["t"] < end)]
+        # each side with the leg's nearest point in the day, which the day keeps too (a leg's ends always are)
+        for side, out, near in ((0, df[df["t"] < start], inside.drop_duplicates("leg_id")),
+                                (1, df[df["t"] >= end], inside.drop_duplicates("leg_id", keep="last"))):
+            both = pd.concat([out, near[near["leg_id"].isin(out["leg_id"])]])
+            parts.append(both.assign(key=both["leg_id"] * 2 + side, folder=i))
+    df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+    if df.empty:
+        return None
+    df = df.sort_values(["folder", "key", "t"], kind="stable")
+    run = df.groupby(["folder", "key"], sort=False).ngroup().to_numpy()
+    x, y = (np.asarray(v) for v in transformer.transform(df["lon"].to_numpy(float), df["lat"].to_numpy(float)))
+    ok, run = split_outside(x, y, run, quant)
+    df, x, y, run = df[ok], x[ok], y[ok], run[ok]
+    keep = simplify(x, y, run, tol)
+    keep &= np.bincount(run, minlength=1)[run] > 1  # a lone vertex draws nothing
+    if not keep.any():
+        return None
+    df, x, y, run = df[keep], x[keep], y[keep], run[keep]
+    first = np.flatnonzero(np.r_[True, run[1:] != run[:-1]])
+    body = b"".join([first.astype("<u4").tobytes(), df["row"].to_numpy()[first].astype("<i4").tobytes(),
+                     quantise(x, quant[0], quant[2]).astype("<u2").tobytes(),
+                     quantise(y, quant[1], quant[3]).astype("<u2").tobytes(),
+                     np.round(df["t"].to_numpy(float) - start).astype("<i4").tobytes(),
+                     alt200(df["alt"]).astype("u1").tobytes()])
+    return dict(runs=len(first), vertices=len(x), body=body)
+
+
+def quantise(v: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    return np.round((v - lo) / (hi - lo) * 65535).astype(np.int64)
+
+
+def alt200(alt: pd.Series) -> np.ndarray:
+    """Altitude in steps of 200 ft, 0 where unknown."""
+    return np.clip(np.nan_to_num(alt.to_numpy(np.float64, na_value=np.nan), nan=0.0) / 200, 0, 255).astype(np.int64)
+
+
 def _lines(lines, transformer, box, tol: float) -> dict:
     """Polylines (lon/lat) projected, cut where they leave box, thinned: {"starts", "xy"} in whole metres."""
     if not lines:
@@ -319,6 +378,8 @@ def main(argv=None) -> None:
     ap.add_argument("-o", "--out", type=Path, required=True, help="output folder, e.g. web/data/2026-11-12-us")
     ap.add_argument("--view", choices=sorted(VIEWS), default="us", help="preset area (default us)")
     ap.add_argument("--flights", type=Path, help="flights table from flights.py (its _legs table must be beside it)")
+    ap.add_argument("--before", type=Path, help="Parquet directory of the UTC day before the first, for the paths of "
+                                                "flights already in the air at the start (goes with --flights)")
     ap.add_argument("--links", type=Path, help="links table from link_flights.py (goes with --flights)")
     ap.add_argument("--linked-to", metavar="DATE", help="newest UTC day the links used, recorded in meta.json")
     ap.add_argument("--day", help="local date (YYYY-MM-DD), from --day-start to the same time next day")
@@ -384,11 +445,12 @@ def main(argv=None) -> None:
 
     # flight row per point: (source, converter leg_id) -> flight_id -> row in the exported table
     flight = np.full(len(df), -1, dtype=np.int64)
-    flights = None
+    flights = ends = None
     if opts.flights:
-        legs_map = pd.read_parquet(opts.flights.with_name(opts.flights.stem + "_legs.parquet"),
-                                   columns=["source", "leg_id", "flight_id"])
-        pts = df[["source", "leg_id"]].merge(legs_map, on=["source", "leg_id"], how="left")
+        legs_path = opts.flights.with_name(opts.flights.stem + "_legs.parquet")
+        timed = {"t0", "t1"} <= set(pq.read_schema(legs_path).names)
+        legs_map = pd.read_parquet(legs_path, columns=["source", "leg_id", "flight_id", *(["t0", "t1"] if timed else [])])
+        pts = df[["source", "leg_id"]].merge(legs_map[["source", "leg_id", "flight_id"]], on=["source", "leg_id"], how="left")
         fid = pts["flight_id"].to_numpy(np.float64, na_value=np.nan)
         used = np.unique(fid[keep & np.isfinite(fid)]).astype(np.int64)
         columns = ["flight_id", "origin", "dest", "airline", "type", "callsign", "icao"]
@@ -401,21 +463,25 @@ def main(argv=None) -> None:
         ok = np.isfinite(fid)
         flight[ok] = row.reindex(fid[ok].astype(np.int64)).fillna(-1).to_numpy(np.int64)
         log(f"{len(flights):,} flights; {(flight[keep] >= 0).mean():.1%} of vertices belong to one")
+        if timed:
+            ends = path_ends([*([opts.before] if opts.before else []), *opts.parquet], legs_map, row, start, end,
+                             categories, transformer, quant, opts.tolerance)
+            log(f"path ends: {ends['runs'] if ends else 0:,} runs, {ends['vertices'] if ends else 0:,} vertices")
 
     sel = keep
     tq, lg = df["t"].to_numpy()[sel], leg[sel]
-    xq = np.round((x[sel] - quant[0]) / (quant[2] - quant[0]) * 65535).astype(np.int64)
-    yq = np.round((y[sel] - quant[1]) / (quant[3] - quant[1]) * 65535).astype(np.int64)
-    alt = np.clip(np.nan_to_num(df["alt"].to_numpy(np.float64, na_value=np.nan)[sel], nan=0.0) / 200, 0, 255)
+    xq, yq = quantise(x[sel], quant[0], quant[2]), quantise(y[sel], quant[1], quant[3])
+    alt = alt200(df["alt"][sel])
     same = lg[1:] == lg[:-1]
     max_seg = float(np.max(np.diff(tq)[same])) if same.any() else 0.0
 
     out = opts.out
     out.mkdir(parents=True, exist_ok=True)
     # meta.json first: it names the files about to go, and a folder without one counts as unfinished
-    for old in [out / "meta.json", *out.glob("chunk-*.bin.gz"), *out.glob("flights*.json")]:
+    for old in [out / "meta.json", *out.glob("chunk-*.bin.gz"), *out.glob("flights*.json"),
+                *out.glob("ends-*.bin.gz")]:
         old.unlink(missing_ok=True)
-    parts = chunks(tq, xq, yq, alt.astype(np.int64), lg, flight[sel], start, opts.chunk)
+    parts = chunks(tq, xq, yq, alt, lg, flight[sel], start, opts.chunk)
     chunk_meta, total = [], 0
     for p in parts:
         data = gzip.compress(p["body"], 6, mtime=0)  # no timestamp: the same chunk keeps the same name
@@ -435,6 +501,11 @@ def main(argv=None) -> None:
                 sources=[p.name for p in opts.parquet])
     if opts.partial:
         meta.update(partial=True, full_end=full_end)
+    if ends:
+        data = gzip.compress(ends["body"], 6, mtime=0)
+        name = content_name("ends", data, ".bin.gz")
+        (out / name).write_bytes(data)
+        meta["ends"] = dict(file=name, runs=ends["runs"], vertices=ends["vertices"], bytes=len(data))
     if opts.linked_to:
         meta["linked_to"] = opts.linked_to
     (out / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))

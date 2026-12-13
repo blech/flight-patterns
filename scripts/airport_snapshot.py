@@ -5,15 +5,19 @@
 """Copy the parts of the T-100 project's databases that airports.py and flights.py read into two small SQLite
 files, ref/t100-snapshot.db and ref/t_avia-snapshot.db, committed so a machine without ../t100 (a GitHub Actions
 runner) can find flights. Same table and column names as the sources, so no query changes; airports.py uses the
-snapshots when ../t100 is absent.
+snapshots when ../t100 is absent. Also writes web/airport-pages.json, the airports with a page on t100.husk.org,
+which the player links to.
 
 Usage:
     uv run scripts/airport_snapshot.py        # from ../t100/t100.db and t_avia.db into ref/
+    uv run scripts/airport_snapshot.py --pages-only   # just web/airport-pages.json
 
-Re-run when airports.US_YEAR or EUROPE_YEAR moves on.
+Re-run when airports.US_YEAR or EUROPE_YEAR moves on; --pages-only when t100.husk.org has new airports.
 """
 from __future__ import annotations
 
+import argparse
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -33,6 +37,28 @@ T_AVIA_TABLES = {
     "pair_year": f"SELECT * FROM src.pair_year WHERE year = {airports.EUROPE_YEAR}",
     "airport_info": "SELECT * FROM src.airport_info",
 }
+
+
+AIRPORT_PAGES = airports.ROOT / "web" / "airport-pages.json"
+# T-100's own codes that are another airport's IATA code: CAT is New Bight in the Bahamas there, Cascais elsewhere
+CLASHES = {"CAT"}
+
+
+def airport_pages(t100_db: Path, t_avia_db: Path) -> dict[str, str]:
+    """The codes with a page on t100.husk.org, space-separated: "europe" (/airports/europe/<code>, the airports that
+    report to Eurostat or the CAA, with all their flights) and "t100" (/airports/<code>, with flights in T-100, which
+    are those to, from or within the US) for the rest. The European page is preferred for its coverage, and because
+    T-100 has codes of its own (SAW is Marquette, Michigan)."""
+    def codes(db: Path, sql: str) -> set[str]:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return {r[0] for r in con.execute(sql)}
+        finally:
+            con.close()
+
+    europe = codes(t_avia_db, "SELECT code FROM airport_info WHERE reporting = 1 AND placeholder = 0 AND code IS NOT NULL")
+    t100 = codes(t100_db, "SELECT DISTINCT airport FROM airport_dir_year WHERE airport IS NOT NULL")
+    return {"europe": " ".join(sorted(europe)), "t100": " ".join(sorted(t100 - europe - CLASHES))}
 
 
 def _copy(source: Path, target: Path, tables: dict[str, str]) -> dict[str, int]:
@@ -59,9 +85,17 @@ def make_snapshot(t100_db: Path, t_avia_db: Path, out_dir: Path) -> dict[str, in
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--pages-only", action="store_true", help="write web/airport-pages.json and not the snapshots")
+    opts = ap.parse_args()
     src_t100, src_avia = airports.T100_SOURCE, airports.T_AVIA_SOURCE
     if not (src_t100.exists() and src_avia.exists()):
         sys.exit(f"needs {src_t100} and {src_avia}")
+    pages = airport_pages(src_t100, src_avia)
+    AIRPORT_PAGES.write_text(json.dumps(pages, indent=1) + "\n")
+    print(f"{AIRPORT_PAGES.relative_to(airports.ROOT)}: " + ", ".join(f"{len(v.split()):,} {k}" for k, v in pages.items()))
+    if opts.pages_only:
+        return
     counts = make_snapshot(src_t100, src_avia, airports.T100_SNAPSHOT.parent)
     for name, n in counts.items():
         print(f"{name}: {n:,} rows")

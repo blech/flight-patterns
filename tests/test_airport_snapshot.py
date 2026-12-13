@@ -80,3 +80,30 @@ def test_airports_fall_back_to_the_snapshot(tmp_path):
     real = tmp_path / "real.db"
     real.write_bytes(b"")
     assert _pick(real, snap) == real
+
+
+def _pages_sources(tmp_path):
+    t100, t_avia = tmp_path / "t100.db", tmp_path / "t_avia.db"
+    _db(t100, [("CREATE TABLE airport_dir_year (airport TEXT, year INTEGER)",
+                [("JFK", 1990), ("JFK", 2025), ("LHR", 2025), ("SAW", 2024), ("CAT", 2025), ("ATL", 2025)])])
+    _db(t_avia, [("CREATE TABLE airport_info (code TEXT, reporting INTEGER, placeholder INTEGER)",
+                  [("LHR", 1, 0), ("SAW", 1, 0), ("EGXX", 1, 0), ("JFK", 0, 0), ("ZZZ", 1, 1), ("CAT", 0, 0)])])
+    return t100, t_avia
+
+
+def test_airport_pages(tmp_path):
+    """The airports with a page on t100.husk.org: each code once, its European page (reporting airports) preferred."""
+    from airport_snapshot import airport_pages
+    assert airport_pages(*_pages_sources(tmp_path)) == {
+        "europe": "EGXX LHR SAW",   # SAW is Istanbul here, but Marquette, Michigan in T-100
+        "t100": "ATL JFK"}          # CAT is New Bight in T-100, Cascais everywhere else
+
+
+def test_the_committed_airport_pages():
+    import json
+    from airport_snapshot import AIRPORT_PAGES
+    pages = {k: v.split() for k, v in json.loads(AIRPORT_PAGES.read_text()).items()}
+    assert set(pages) == {"europe", "t100"}
+    assert {"LHR", "CDG", "SAW"} <= set(pages["europe"])
+    assert {"JFK", "SFO", "HND", "ICN"} <= set(pages["t100"])
+    assert not set(pages["europe"]) & set(pages["t100"])

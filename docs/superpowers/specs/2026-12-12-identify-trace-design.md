@@ -130,6 +130,10 @@ the first (`BOE405-1423Z`). An aircraft's hex address would need a time too and 
 table's row changes when a day is exported again. A link with a time and view opens as it was; one with only the flight
 pauses halfway along it and zooms to the route. Flights with no callsign (about 20 a day) can't be shared.
 
+**Airport links.** The codes on the card link to the airport's page on t100.husk.org, in the same tab, as the address
+brings you back to the flight. `web/airport-pages.json` lists the codes that have one, about 99.8% of the known ends of
+flights; others, and `?`, stay plain. The codes in "Others here" are inside buttons, so they aren't links.
+
 **Zoom to route.** Shows the whole path at the largest size that fits beside or above the card, clear of the controls.
 Double-click zooms back out. This replaced Follow, which kept the plane centred: in a holding pattern the whole map
 swung round it, which was unpleasant to watch.

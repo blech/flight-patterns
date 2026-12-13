@@ -15,7 +15,7 @@
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
 import { findFlight, flightKey } from "./link.js";
-import { altText, ending, farEnd, flightInfo, seenText, timeText } from "./card.js";
+import { airportPages, altText, ending, farEnd, flightInfo, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
@@ -1331,6 +1331,17 @@ function el(tag, props = {}, ...children) {
 const code = (text, title = "") => el("span", { className: "code", textContent: text, title });
 const airport = (c) => code(c, c === "?" ? "Not seen: outside the region, or out of coverage" : "");
 const route = (f) => [airport(f.from), " → ", airport(f.to)];
+// the same with each airport linked to its page on t100.husk.org, if it has one (the list arrives a little later)
+let pageOf = () => null;
+fetchJSON("/airport-pages.json").then((list) => {
+  pageOf = airportPages(list);
+  showCard();
+}).catch((e) => console.warn("no airport links:", e.message || e));
+const linked = (c) => {
+  const href = pageOf(c);
+  return href ? el("a", { className: "code", textContent: c, href, title: `${c} on t100.husk.org` }) : airport(c);
+};
+const linkedRoute = (f) => [linked(f.from), " → ", linked(f.to)];
 const callsign = (f) => (f.callsign ? code(f.callsign) : "No callsign");
 
 // build the card from state.sel; updateCard keeps its changing lines in step
@@ -1373,7 +1384,7 @@ function showCard() {
   const f = flightInfo(sel.day.flights, sel.row);
   card.append(
     el("div", { className: "head" }, el("span", {}, callsign(f), f.type ? `, ${f.type}` : ""), close),
-    el("div", {}, ...route(f)), el("div", { id: "card-alt" }), el("div", { id: "card-seen" }),
+    el("div", {}, ...linkedRoute(f)), el("div", { id: "card-alt" }), el("div", { id: "card-seen" }),
     el("div", { id: "card-loading", textContent: "Still loading this day…" }),
     el("div", { className: "actions" },
       el("button", { type: "button", textContent: "Zoom to route", title: "Show the whole path (double-click the map to zoom back out)",

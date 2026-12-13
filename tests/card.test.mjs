@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ending, farEnd, flightInfo, timeText, seenText, durationText, altText } from "../web/card.js";
+import { airportPages, ending, farEnd, flightInfo, timeText, seenText, durationText, altText } from "../web/card.js";
 
 const plain = (s) => s.replace(/ /g, " ");   // Intl puts a narrow space before AM and PM
 const a = Date.UTC(2026, 11, 10, 19, 2, 40), b = Date.UTC(2026, 11, 10, 21, 20, 5), NY = "America/New_York";
@@ -73,4 +73,12 @@ test("seen on two dates names both", () => {
   const late = Date.UTC(2026, 11, 10, 23, 2), early = Date.UTC(2026, 11, 11, 1, 20);
   assert.equal(seenText(late, early, NY, "iso"), "Seen 2026-12-10 23:02Z to 2026-12-11 01:20Z, 2h 18m");
   assert.equal(plain(seenText(late, early, NY, "text")), "Seen 6:02 PM to 8:20 PM EST, 2h 18m");
+});
+
+test("an airport's page on t100.husk.org: the European one first, and none for a code it doesn't know", () => {
+  const pages = airportPages({ europe: "LHR SAW", t100: "ATL JFK" });
+  assert.equal(pages("LHR"), "https://t100.husk.org/airports/europe/LHR");
+  assert.equal(pages("JFK"), "https://t100.husk.org/airports/JFK");
+  assert.equal(pages("ECN"), null);
+  assert.equal(pages("?"), null);
 });

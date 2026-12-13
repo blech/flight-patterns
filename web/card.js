@@ -67,3 +67,9 @@ export function farEnd({ links }, row) {
   const link = links?.dest.find((l) => l[0] === row);
   return link ? { region: links.regions[link[1]], t: link[2] } : null;
 }
+
+// airport-pages.json (airport_snapshot.py) as a lookup: an airport's page on t100.husk.org, or null if it has none
+export function airportPages({ europe, t100 }) {
+  const base = "https://t100.husk.org/airports/", [eu, us] = [europe, t100].map((s) => new Set(s.split(" ")));
+  return (code) => (eu.has(code) ? `${base}europe/${code}` : us.has(code) ? base + code : null);
+}

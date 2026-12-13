@@ -256,6 +256,8 @@ header h1 {
 #hover[hidden] { display: none; }
 #card .code, #hover .code { font-family: "B612 Mono", monospace; }
 #card .code[title]:not([title=""]) { cursor: help; }
+#card a.code[title] { color: inherit; cursor: pointer; text-underline-offset: 3px; text-decoration-color: #888; }
+#card a.code:hover { color: var(--accent); text-decoration-color: currentColor; }
 #card .head { display: flex; justify-content: space-between; align-items: center; gap: 14px; color: #eee; }
 #card .close { border-color: transparent; background: none; font-size: 16px; line-height: 1; margin-right: -6px; }
 #card #card-loading { color: var(--muted); }

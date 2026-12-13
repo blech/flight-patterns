@@ -25,7 +25,10 @@ Points are projected into the view's equal-area projection and each leg is thinn
 The output folder holds:
     meta.json          view, time window, chunk list and the plane counter (distinct aircraft in the last 90 s,
                        every 30 s); with --partial also partial: true and full_end, the whole day's end
-    flights-<h>.json   per flight: origin, dest, airline, type (indexes into the dictionaries beside them)
+    flights-<h>.json   per flight: origin, dest, airline, type (indexes into the dictionaries beside them), callsign,
+                       icao (the aircraft's address); with --links also links: {"regions": [names], "origin" and
+                       "dest": [[row, index into regions, t], ...]}, the flights that began in or went on to another
+                       region and when they were first or last seen there (whole UTC seconds)
     chunk-NN-<h>.bin.gz  one per --chunk seconds, gzipped, little-endian:
                          uint32 leg_start[L]   first vertex of each leg in this chunk
                          int32  leg_flight[L]  row in flights.json, or -1
@@ -35,6 +38,8 @@ The output folder holds:
                          uint8  alt[N]         altitude / 200 ft
 <h> is the start of the file's SHA-1, so a day exported again never mixes with cached copies of its old files
 (meta.json lists the names; older exports named them chunk-NN.bin.gz and flights.json).
+--links (from link_flights.py) fills in airports seen only in another region's data; --linked-to is the newest UTC
+day those links used, kept in meta.json so update_web.py knows when a day's links can still improve.
 --partial (the newest day, published as soon as adsb.lol releases its UTC file) stops at the first 00:00 UTC after
 the day's start; update_web.py exports the day again whole once the next UTC day is out.
 A segment belongs to the chunk of its later vertex; meta.max_seg_s is the longest segment, so the player draws
@@ -55,6 +60,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.compute as pc
 import pyarrow.dataset as pads
+import pyarrow.parquet as pq
 from pyproj import Transformer
 
 import airports as ap_db
@@ -145,7 +151,30 @@ def flight_table(flights: pd.DataFrame) -> dict:
         out["dicts"][name] = list(values)
         for c in cols:
             out["columns"][c] = [pos.get(v, -1) if isinstance(v, str) else -1 for v in flights[c]]
-    out["columns"]["callsign"] = [v if isinstance(v, str) else "" for v in flights["callsign"]]
+    for c in ("callsign", "icao"):
+        if c in flights:
+            out["columns"][c] = [v if isinstance(v, str) else "" for v in flights[c]]
+        else:
+            out["columns"][c] = [""] * len(flights)
+    if "dest_region" in flights:
+        regions = sorted(set(flights["origin_region"].dropna()) | set(flights["dest_region"].dropna()))
+        out["links"] = {"regions": regions} | {end: [
+            [row, regions.index(r), int(t)]
+            for row, (r, t) in enumerate(zip(flights[f"{end}_region"], flights[f"{end}_t"])) if isinstance(r, str)]
+            for end in ("origin", "dest")}
+    return out
+
+
+def apply_links(flights: pd.DataFrame, links: pd.DataFrame, view: str) -> pd.DataFrame:
+    """flights with the airports link_flights.py found for this view's flights in other regions, where their own
+    table has none, and origin_region, origin_t, dest_region, dest_t (null unless the flight goes on there)."""
+    mine = links[links["region"] == view].set_index("flight_id")
+    out = flights.copy()
+    for end in ("origin", "dest"):
+        found = flights["flight_id"].map(mine[end])
+        out[end] = flights[end].astype(object).where(flights[end].notna(), found.astype(object))
+        out[f"{end}_region"] = flights["flight_id"].map(mine[f"{end}_region"]).astype(object)
+        out[f"{end}_t"] = flights["flight_id"].map(mine[f"{end}_t"])
     return out
 
 
@@ -290,6 +319,8 @@ def main(argv=None) -> None:
     ap.add_argument("-o", "--out", type=Path, required=True, help="output folder, e.g. web/data/2026-11-12-us")
     ap.add_argument("--view", choices=sorted(VIEWS), default="us", help="preset area (default us)")
     ap.add_argument("--flights", type=Path, help="flights table from flights.py (its _legs table must be beside it)")
+    ap.add_argument("--links", type=Path, help="links table from link_flights.py (goes with --flights)")
+    ap.add_argument("--linked-to", metavar="DATE", help="newest UTC day the links used, recorded in meta.json")
     ap.add_argument("--day", help="local date (YYYY-MM-DD), from --day-start to the same time next day")
     ap.add_argument("--day-start", default="03:00", help="local start time for --day (default 03:00)")
     ap.add_argument("--partial", action="store_true",
@@ -308,6 +339,8 @@ def main(argv=None) -> None:
                     help="(re)write the output folder's parent basemap-<view>.json.gz and nothing else")
     ap.add_argument("--no-basemap", action="store_true", help="don't write the basemap if it is missing")
     opts = ap.parse_args(argv)
+    if opts.links and not opts.flights:
+        ap.error("--links goes with --flights")
 
     view, tz = view_and_tz(opts.view, None, None)
     transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
@@ -358,8 +391,12 @@ def main(argv=None) -> None:
         pts = df[["source", "leg_id"]].merge(legs_map, on=["source", "leg_id"], how="left")
         fid = pts["flight_id"].to_numpy(np.float64, na_value=np.nan)
         used = np.unique(fid[keep & np.isfinite(fid)]).astype(np.int64)
-        allf = pd.read_parquet(opts.flights, columns=["flight_id", "origin", "dest", "airline", "type", "callsign"])
+        columns = ["flight_id", "origin", "dest", "airline", "type", "callsign", "icao"]
+        have = pq.read_schema(opts.flights).names
+        allf = pd.read_parquet(opts.flights, columns=[c for c in columns if c in have])
         flights = allf.set_index("flight_id").loc[used].reset_index()
+        if opts.links:
+            flights = apply_links(flights, pd.read_parquet(opts.links), opts.view)
         row = pd.Series(np.arange(len(used)), index=used)
         ok = np.isfinite(fid)
         flight[ok] = row.reindex(fid[ok].astype(np.int64)).fillna(-1).to_numpy(np.int64)
@@ -398,6 +435,8 @@ def main(argv=None) -> None:
                 sources=[p.name for p in opts.parquet])
     if opts.partial:
         meta.update(partial=True, full_end=full_end)
+    if opts.linked_to:
+        meta["linked_to"] = opts.linked_to
     (out / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))
     update_index(out.parent)
     log(f"wrote {len(parts)} chunks, {total / 1e6:.1f} MB, to {out}")

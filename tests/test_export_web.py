@@ -102,11 +102,11 @@ def test_export_end_to_end(tmp_path):
 DAY_13 = 1794528000.0  # 2026-11-13 00:00 UTC
 
 
-def _one_flight(tmp_path, t0, n, step_s):
+def _one_flight(tmp_path, t0, n, step_s, dest="ORD"):
     rows = straight(t0, 40.64, -73.78, 41.98, -87.90, n, step_s=step_s, leg_id=7, icao="a00001", callsign="JBU1")
     src = write_parquet(tmp_path / "2026-11-13-us", rows)
-    flights = pd.DataFrame(dict(flight_id=[1], origin=["JFK"], dest=["ORD"], airline=["JBU"], type=["A320"],
-                                callsign=["JBU1"]))
+    flights = pd.DataFrame(dict(flight_id=[1], origin=["JFK"], dest=[dest], airline=["JBU"], type=["A320"],
+                                callsign=["JBU1"], icao=["a00001"]))
     flights.to_parquet(tmp_path / "f.parquet")
     pd.DataFrame(dict(source=["2026-11-13-us"], leg_id=[7], flight_id=[1])).to_parquet(tmp_path / "f_legs.parquet")
     return src
@@ -231,3 +231,52 @@ def test_reexport_that_dies_leaves_no_meta(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         main(args)
     assert not (out / "meta.json").exists()
+
+
+def _export(tmp_path, src, name, *extra, flights=True):
+    """One six-hour export from DAY_13; its (folder, meta, flights json)."""
+    out = tmp_path / name / "2026-11-13-us"
+    main([str(src), "-o", str(out), "--start", "2026-11-13T00:00", "--end", "2026-11-13T06:00", "--no-basemap",
+          *(["--flights", str(tmp_path / "f.parquet")] if flights else []), *map(str, extra)])
+    meta = json.loads((out / "meta.json").read_text())
+    return out, meta, json.loads((out / meta["flights"]).read_text()) if flights else None
+
+
+def _links(tmp_path, **kw):
+    row = dict(region="us", flight_id=1, origin="JFK", origin_region=None, origin_t=float("nan"),
+               dest="LHR", dest_region="europe", dest_t=DAY_13 + 30000.4) | kw
+    decoy = dict(region="europe", flight_id=1, origin="CDG", origin_region="neasia", origin_t=DAY_13,
+                 dest="CDG", dest_region="neasia", dest_t=DAY_13)  # the same flight_id in another region's table
+    pd.DataFrame([decoy, row]).to_parquet(tmp_path / "links.parquet")
+    return tmp_path / "links.parquet"
+
+
+def test_export_links(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10, dest=None)
+    _, meta, fl = _export(tmp_path, src, "web", "--links", _links(tmp_path), "--linked-to", "2026-11-14")
+    assert fl["dicts"]["airports"] == ["JFK", "LHR"] and fl["columns"]["dest"] == [1]
+    assert fl["columns"]["icao"] == ["a00001"]
+    assert fl["links"] == {"regions": ["europe"], "origin": [], "dest": [[0, 0, 1794558000]]}
+    assert meta["linked_to"] == "2026-11-14"
+
+
+def test_links_name_a_start_in_another_region(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10)
+    links = _links(tmp_path, origin="NRT", origin_region="neasia", origin_t=DAY_13 - 20000.0, dest="ORD",
+                   dest_region=None, dest_t=float("nan"))
+    _, _, fl = _export(tmp_path, src, "web", "--links", links)
+    assert fl["links"] == {"regions": ["neasia"], "origin": [[0, 0, 1794508000]], "dest": []}
+
+
+def test_links_never_replace_a_known_airport(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10)
+    _, _, fl = _export(tmp_path, src, "web", "--links", _links(tmp_path))
+    assert fl["dicts"]["airports"] == ["JFK", "ORD"]
+
+
+def test_links_leave_the_chunks_alone(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10, dest=None)
+    _, plain, fl = _export(tmp_path, src, "plain")
+    _, linked, _ = _export(tmp_path, src, "linked", "--links", _links(tmp_path), "--linked-to", "2026-11-14")
+    assert plain["chunks"] == linked["chunks"]
+    assert "links" not in fl and "linked_to" not in plain

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_web_modules():
-    """The player's modules that need no page (web/pick.js, web/card.js), tested with Node's own runner."""
+    """The player's modules that need no page (web/pick.js, web/card.js, web/link.js), tested with Node's own runner."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")

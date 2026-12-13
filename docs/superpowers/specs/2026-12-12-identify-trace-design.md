@@ -25,7 +25,7 @@ from a return to the departure airport or an ordinary hold.
 
 ## Anti-goals
 
-- Filters, playback or the URL changing because something was clicked (pausing excepted).
+- Filters or playback changing because something was clicked (pausing excepted).
 - Stating more than the data knows: an unknown airport is shown as unknown.
 
 ## Measurements
@@ -123,6 +123,12 @@ SKW3448  SEA → BLI  E75L
   can go back and try another.
 - `×` or Escape clears (Escape's present job, showing hidden controls, comes after). `H` hides the card but keeps the
   path, for a clean picture.
+
+**Sharing.** The address names the selected flight, `?flight=VIR19Z`: in the query, with the other choices, as the hash
+is the moment and the view. A callsign used again the same day adds when the flight was first seen, in UTC, for all but
+the first (`BOE405-1423Z`). An aircraft's hex address would need a time too and means nothing to read; the flights
+table's row changes when a day is exported again. A link with a time and view opens as it was; one with only the flight
+pauses halfway along it and zooms to the route. Flights with no callsign (about 20 a day) can't be shared.
 
 **Zoom to route.** Shows the whole path at the largest size that fits beside or above the card, clear of the controls.
 Double-click zooms back out. This replaced Follow, which kept the plane centred: in a holding pattern the whole map

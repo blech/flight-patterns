@@ -14,6 +14,7 @@
 // Clicking a trail selects its flight (pick.js finds it on the CPU): its whole path is drawn on a 2D canvas between the
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
+import { findFlight, flightKey } from "./link.js";
 import { altText, ending, farEnd, flightInfo, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 
@@ -304,7 +305,8 @@ function indexSet(dict, list) {
 const FILTERS = ["route", "from", "into", "airline", "type"];
 
 // The address: the path names the day, /<region>/<date> (/ or /<region> alone: the latest day, which the path
-// keeps saying until a day is picked); the query holds choices (filters, display); the hash the moment and the
+// keeps saying until a day is picked); the query holds choices (filters, display, the
+// selected flight); the hash the moment and the
 // view, #<time>/<zoom>/<x>/<y> (either part may be left off). Every write keeps the parts it doesn't change.
 function address(path, params, hash) {
   const q = params.toString();
@@ -320,6 +322,7 @@ function writePath(name, how) {
   const [date, region] = split(name);
   const params = new URLSearchParams(location.search);
   params.delete("data");  // the old form, ?data=<date>-<region>
+  params.delete("flight");  // it belongs to the day being left
   history[how === "push" ? "pushState" : "replaceState"](null, "", address(`/${region}/${date}`, params, location.hash));
 }
 // The day the address names: ?data= (the old form), /<region>/<date>, /<region> (its latest) or / (the latest).
@@ -665,11 +668,16 @@ async function loadDay(name, T, quiet) {
       d.chunks[i] = uploadChunk(meta, meta.chunks[i], buf);
       done++;
       d.have = done;
+      openFlight(d);
       if (!quiet && d === state.day) $("status").textContent = done < order.length ? `Loading ${done}/${order.length}` : "";
     }
   };
   d.loaded = Promise.all([worker(), worker(), worker()]).catch((e) => console.warn(name, e))
-    .then(() => { d.settled = true; });
+    .then(() => {
+      d.settled = true;
+      openFlight(d);
+      if (state.sel && state.sel.day === d) writeFlight();  // a repeated callsign's name had to wait for this
+    });
   return d;
 }
 
@@ -880,6 +888,7 @@ async function loadDataset(name, how = "keep") {
   const sameRegion = state.day && split(state.day.name)[1] === split(name)[1];
   state.days.forEach(dropDay);
   state.days = [];
+  wanted = how === "keep" ? linkedFlight() : null;
   $("status").textContent = `Loading ${name}…`;
   const at = linkTime;  // only the first day loaded takes the link's time
   linkTime = null;
@@ -1001,7 +1010,8 @@ function noteView() {
   hashTimer = setTimeout(writeHash, 300);
 }
 function writeHash() {
-  if (!state.meta || hashPending) return;  // the address holds a view not read yet: leave it
+  // the address holds a view not read yet, or a flight that will set the time: leave it
+  if (!state.meta || hashPending || (wanted && !wanted.time)) return;
   const [x0, y0, x1, y1] = state.meta.extent;
   const home = state.zoom === 1 && state.center[0] === (x0 + x1) / 2 && state.center[1] === (y0 + y1) / 2;
   const parts = [];
@@ -1177,6 +1187,7 @@ function undoClicks() {
   if (state.sel !== sel) {
     clearSelection();
     if (sel && !sel.day.dropped) state.sel = sel;
+    writeFlight();
     showCard();
   }
   if (playing !== state.playing) setPlaying(playing);
@@ -1196,12 +1207,60 @@ const held = ({ day, row }) => ({ day, row, path: flightPath(day, row), have: da
 function select(match, matches, at) {
   state.sel = { ...held(match), matches, at, view: "flight" };
   state.preview = null;
+  wanted = null;
+  writeFlight();
   showCard();
 }
 
 function clearSelection() {
-  state.sel = state.preview = null;
+  state.sel = state.preview = wanted = null;
+  writeFlight();
   showCard();
+}
+
+// ---- the selected flight in the address (link.js has its form): ?flight=VIR19Z
+
+let wanted = null;  // a link's flight, until it is selected: {key, time, view (whether the hash had each)}
+
+function linkedFlight() {
+  const key = new URLSearchParams(location.search).get("flight"), { time, view } = parseHash();
+  return key && { key, time: !!time, view: !!view };
+}
+
+function writeFlight() {
+  const { sel } = state, params = new URLSearchParams(location.search);
+  const key = sel && sel.day === state.day ? flightKey(sel.day, sel.row) : null;
+  if (key === params.get("flight")) return;
+  key ? params.set("flight", key) : params.delete("flight");
+  writeQuery(params);
+}
+
+// As the linked day arrives: select the link's flight once it is certain which it is. A link with no time goes to the
+// middle of the flight, once all of it is in, and one with no view either shows the whole path.
+async function openFlight(d) {
+  if (!wanted || d !== state.day || d.dropped) return;
+  const { key, time, view } = wanted, row = findFlight(d, key);
+  if (row === undefined || (!d.settled && (row === null || !time))) return;
+  if (row === null) {
+    clearSelection();
+    noteView();
+    $("status").textContent = `No flight ${key} on this day`;
+    return;
+  }
+  const match = { day: d, row }, playing = state.playing;
+  select(match, [match], [Infinity, Infinity]);  // it wasn't clicked anywhere
+  if (playing) return noteView();  // started while the day loaded: leave the time and view alone
+  setPlaying(false);
+  if (time) return;
+  const { sel } = state;
+  if (needsEnds(sel.path, d.meta.end - d.meta.start)) {  // the rest of the path, before and after the day, counts too
+    await loadEnds(d);
+    if (state.sel !== sel || state.playing) return;
+    Object.assign(sel, held(sel));
+  }
+  const { path } = sel;
+  state.T = Math.min(Math.max((path.start + path.end) / 2, 0), d.meta.end - d.meta.start);
+  if (!view) zoomToRoute();
 }
 
 // a day is going: rows of its flights table mean nothing in another
@@ -1215,7 +1274,10 @@ function forgetDay(d) {
   }
   if (state.preview && state.preview.day === d) state.preview = null;
   if (!state.sel) return;
-  if (state.sel.day === d) return clearSelection();
+  if (state.sel.day === d) {
+    state.sel = state.preview = null;  // not clearSelection: the address may be another day's already (Back)
+    return showCard();
+  }
   state.sel.matches = state.sel.matches.filter((m) => m.day !== d);
   showCard();
 }
@@ -1822,6 +1884,7 @@ function frame(now) {
   if (!names.includes(name)) names.push(name);  // ?data= naming a local export the index doesn't list
   state.names = names;
   if (route.unlisted) {  // a day or region with no data: say so, and show the latest instead
+    params.delete("flight");
     history.replaceState(null, "", address(route.path, params, location.hash));
   }
   await regions;

@@ -90,9 +90,23 @@ def test_airline_of():
 
 
 def test_matcher_prefers_major_then_any():
-    m = Matcher((["JFK"], [JFK[0]], [JFK[1]]), (["XXX", "YYY"], [JFK[0] + 0.01, 50.0], [JFK[1], 10.0]))
-    got = m.match(np.array([JFK[0] + 0.02, 50.0, 0.0]), np.array([JFK[1], 10.0, 0.0]))
+    # YYY is the only airport near the second point; the first is 5 km short of JFK, nearer a small field 3 km off
+    m = Matcher((["JFK"], [JFK[0]], [JFK[1]]), (["XXX", "YYY"], [JFK[0] + 0.072, 50.0], [JFK[1], 10.0]))
+    got = m.match(np.array([JFK[0] + 0.045, 50.0, 0.0]), np.array([JFK[1], 10.0, 0.0]))
     assert list(got) == ["JFK", "YYY", None]
+
+
+def test_matcher_takes_a_small_field_the_aircraft_was_at():
+    # Boeing Field is 9 km from Seattle-Tacoma
+    sea, bfi = (47.449, -122.309), (47.530, -122.302)
+    m = Matcher((["SEA"], [sea[0]], [sea[1]], [433.0]), (["BFI"], [bfi[0]], [bfi[1]], [21.0]))
+    lat, lon = np.array([47.534, 47.500, sea[0]]), np.array([-122.306, -122.305, sea[1]])
+    assert list(m.match(lat, lon, np.array([0.0, 1200.0, 400.0]))) == ["BFI", "SEA", "SEA"]
+
+
+def test_matcher_keeps_a_major_nearer_than_the_small_field():
+    m = Matcher((["JFK"], [JFK[0]], [JFK[1]]), (["XXX"], [JFK[0] + 0.015], [JFK[1]]))
+    assert list(m.match(np.array([JFK[0] + 0.005]), np.array([JFK[1]]))) == ["JFK"]
 
 
 def test_matcher_uses_field_elevation():

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { routeName } from "../web/route.js";
+import { pathFor, routeName } from "../web/route.js";
 
 // the index is sorted by name; Japan's newest (partial) day is dated a day ahead of the others'
 const NAMES = ["2026-12-12-europe", "2026-12-12-neasia", "2026-12-12-us", "2026-12-13-europe", "2026-12-13-neasia",
@@ -30,4 +30,14 @@ test("a day or region not listed: the region's latest, or the US's", () => {
 
 test("an old ?data= link names its day", () => {
   assert.deepEqual(at("/", "?data=2026-12-12-neasia"), { name: "2026-12-12-neasia", rewrite: true });
+});
+
+test("an address with a time or a flight names its day; otherwise the path stays as it is", () => {
+  const day = "2026-12-13-us";
+  for (const p of ["/", "/us", "/us/", "/index.html"]) {
+    assert.equal(pathFor(p, day, true), "/us/2026-12-13");
+    assert.equal(pathFor(p, day, false), p);
+  }
+  assert.equal(pathFor("/us/2026-12-13", day, true), "/us/2026-12-13");
+  assert.equal(pathFor("/us/2026-12-13", day, false), "/us/2026-12-13");
 });

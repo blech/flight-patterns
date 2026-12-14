@@ -18,3 +18,14 @@ export function routeName(names, { pathname, search }) {
   const region = latest(m[1]) ? m[1] : null;
   return { name: region ? latest(region) : home, unlisted: true, path: region ? `/${region}` : "/" };
 }
+
+export function dayPath(name) {
+  const [date, region] = split(name);
+  return `/${region}/${date}`;
+}
+
+// The path for an address on the day called name. / and /<region> mean the latest day, whichever that is when they are
+// opened, so once the address also has a moment or a flight of this day (pinned), the path has to name the day.
+export function pathFor(pathname, name, pinned) {
+  return pinned ? dayPath(name) : pathname;
+}

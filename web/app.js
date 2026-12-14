@@ -17,7 +17,7 @@
 import { findFlight, flightKey, partKey } from "./link.js";
 import { airportPages, altText, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
-import { routeName, split } from "./route.js";
+import { dayPath, pathFor, routeName, split } from "./route.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -306,26 +306,25 @@ function indexSet(dict, list) {
 const FILTERS = ["route", "from", "into", "airline", "type"];
 
 // The address: the path names the day, /<region>/<date> (/<region> alone: its latest day, / alone: the latest US day,
-// which the path keeps saying until a day is picked; routeName reads it); the query holds choices (filters, display,
-// the selected flight); the hash the moment and the view, #<time>/<zoom>/<x>/<y> (either part may be left off). Every
-// write keeps the parts it doesn't change.
+// which the path keeps saying until a day is picked, or a time or flight is written; routeName reads it); the query
+// holds choices (filters, display, the selected flight); the hash the moment and the view, #<time>/<zoom>/<x>/<y>
+// (either part may be left off). Every write keeps the parts it doesn't change.
 function address(path, params, hash) {
   const q = params.toString();
   return path + (q ? "?" + q : "") + hash;
 }
-function writeQuery(params) {
-  history.replaceState(null, "", address(location.pathname, params, location.hash));
+function writeQuery(params, path = location.pathname) {
+  history.replaceState(null, "", address(path, params, location.hash));
   for (const a of document.querySelectorAll("#card .parts a")) a.href = partHref(a.pathname, a.dataset.flight);
 }
 // how a day change updates the path: push (a new history entry: picked by hand), replace (moved on by playback, or
 // a link rewritten), keep (the path already says it: the first load, back and forward)
 function writePath(name, how) {
   if (how === "keep") return;
-  const [date, region] = split(name);
   const params = new URLSearchParams(location.search);
   params.delete("data");  // the old form, ?data=<date>-<region>
   params.delete("flight");  // it belongs to the day being left
-  history[how === "push" ? "pushState" : "replaceState"](null, "", address(`/${region}/${date}`, params, location.hash));
+  history[how === "push" ? "pushState" : "replaceState"](null, "", address(dayPath(name), params, location.hash));
 }
 
 // Same rules as flights.select_flights: route is either direction; every field given must match.
@@ -1003,10 +1002,13 @@ function writeHash() {
   const [x0, y0, x1, y1] = state.meta.extent;
   const home = state.zoom === 1 && state.center[0] === (x0 + x1) / 2 && state.center[1] === (y0 + y1) / 2;
   const parts = [];
-  if (!state.playing) parts.push(hashTime());
+  const paused = !state.playing && !autoplay;  // autoplay: still loading, about to play
+  if (paused) parts.push(hashTime());
   if (!home) parts.push(state.zoom.toFixed(2), (state.center[0] / 1000).toFixed(2), (state.center[1] / 1000).toFixed(2));
   const h = parts.length ? "#" + parts.join("/") : "";
-  if (h !== location.hash) history.replaceState(null, "", location.pathname + location.search + h);
+  const flight = !!state.sel && new URLSearchParams(location.search).has("flight");
+  const path = pathFor(location.pathname, state.day.name, paused || flight);
+  if (h !== location.hash || path !== location.pathname) history.replaceState(null, "", path + location.search + h);
 }
 // the current time as the clock shows it, to the minute; the very end of a day is written as a minute before it,
 // since its clock time (03:00) is also the day's start
@@ -1220,7 +1222,7 @@ function writeFlight() {
   const key = sel && sel.day === state.day ? flightKey(sel.day, sel.row) : null;
   if (key === params.get("flight")) return;
   key ? params.set("flight", key) : params.delete("flight");
-  writeQuery(params);
+  writeQuery(params, key ? pathFor(location.pathname, sel.day.name, true) : location.pathname);
 }
 
 // As the linked day arrives: select the link's flight once it is certain which it is. A link with no time goes to the

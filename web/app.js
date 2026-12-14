@@ -14,8 +14,8 @@
 // Clicking a trail selects its flight (pick.js finds it on the CPU): its whole path is drawn on a 2D canvas between the
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
-import { findFlight, flightKey } from "./link.js";
-import { airportPages, altText, ending, farEnd, flightInfo, seenText, timeText } from "./card.js";
+import { findFlight, flightKey, partKey } from "./link.js";
+import { airportPages, altText, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 
 const TRAIL_S = 15 * 60;
@@ -314,6 +314,7 @@ function address(path, params, hash) {
 }
 function writeQuery(params) {
   history.replaceState(null, "", address(location.pathname, params, location.hash));
+  for (const a of document.querySelectorAll("#card .parts a")) a.href = partHref(a.pathname, a.dataset.flight);
 }
 // how a day change updates the path: push (a new history entry: picked by hand), replace (moved on by playback, or
 // a link rewritten), keep (the path already says it: the first load, back and forward)
@@ -1342,6 +1343,26 @@ const linked = (c) => {
   return href ? el("a", { className: "code", textContent: c, href, title: `${c} on t100.husk.org` }) : airport(c);
 };
 const linkedRoute = (f) => [linked(f.from), " → ", linked(f.to)];
+// links to the flight's parts on other maps, in days that are published: Earlier in US, Later in Japan. They keep the
+// display settings, not the filters, and open paused halfway along that part (openFlight).
+function partLinks({ day, row }) {
+  const { columns } = day.flights, name = columns.callsign?.[row], icao = columns.icao?.[row];
+  return otherParts(day.flights, row).flatMap(({ end, region, t }) => {
+    const date = REGIONS[region] && localDay(t, REGIONS[region].tz);
+    if (!name || !icao || !state.names.includes(`${date}-${region}`)) return [];
+    const key = partKey(name, icao, t);
+    const a = el("a", { textContent: `${end === "origin" ? "Earlier" : "Later"} in ${shortLabel(region)}`,
+      href: partHref(`/${region}/${date}`, key), title: "This flight on that region's map" });
+    a.dataset.flight = key;  // writeQuery keeps the rest of the address in step
+    return [a];
+  });
+}
+function partHref(path, key) {
+  const params = new URLSearchParams(location.search);
+  for (const k of [...FILTERS, "data"]) params.delete(k);
+  params.set("flight", key);
+  return address(path, params, "");
+}
 const callsign = (f) => (f.callsign ? code(f.callsign) : "No callsign");
 
 // build the card from state.sel; updateCard keeps its changing lines in step
@@ -1381,10 +1402,11 @@ function showCard() {
     card.append(list);
     return;
   }
-  const f = flightInfo(sel.day.flights, sel.row);
+  const f = flightInfo(sel.day.flights, sel.row), parts = partLinks(sel);
   card.append(
     el("div", { className: "head" }, el("span", {}, callsign(f), f.type ? `, ${f.type}` : ""), close),
     el("div", {}, ...linkedRoute(f)), el("div", { id: "card-alt" }), el("div", { id: "card-seen" }),
+    ...(parts.length ? [el("div", { className: "parts" }, ...parts)] : []),
     el("div", { id: "card-loading", textContent: "Still loading this day…" }),
     el("div", { className: "actions" },
       el("button", { type: "button", textContent: "Zoom to route", title: "Show the whole path (double-click the map to zoom back out)",

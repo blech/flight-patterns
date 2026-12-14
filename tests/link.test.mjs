@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findFlight, flightKey } from "../web/link.js";
+import { findFlight, flightKey, partKey } from "../web/link.js";
 
 // a day starting 08:00 UTC; flights: [callsign, seconds after the start it was first seen (null: no positions)]
 const START = Date.UTC(2026, 11, 9, 8) / 1000;
@@ -60,4 +60,21 @@ test("while the day loads: undefined until it is certain", () => {
   assert.equal(findFlight(d, "KLM1"), undefined);
   assert.equal(findFlight({ ...d, settled: true }, "KLM1"), null);
   assert.equal(findFlight(d, "AFR1"), null);
+});
+
+test("a part in another region: the aircraft, and when it was first or last seen", () => {
+  const at = (T) => START + T;
+  assert.equal(partKey("AAL20", "aba155", at(1354)), "AAL20-ABA155-0822Z");
+  // each flight is seen from its time to an hour and a minute later
+  const d = day([["AAL20", 600], ["AAL20", 30000], ["AAL20", 60000], ["AAL20", 30300]]);
+  d.flights.columns.icao = ["aba155", "aba155", "aba155", "ab9630"];
+  for (const [row, T] of [[0, 600], [1, 30000], [2, 60000]]) {
+    for (const t of [T, T + 3660]) assert.equal(findFlight(d, partKey("AAL20", "aba155", at(t))), row);
+  }
+  assert.equal(findFlight(d, partKey("AAL20", "ab9630", at(30000))), 3);   // the other aircraft, though 1 is nearer
+  assert.equal(findFlight(d, "AAL20-ABA155"), 0);
+  assert.equal(findFlight(d, "AAL20-FFFFFF-0822Z"), null);
+  assert.equal(findFlight({ ...d, settled: false }, "AAL20-ABA155-0822Z"), undefined);
+  d.flights.columns.icao[3] = "~b9630a";   // not an ICAO address
+  assert.equal(findFlight(d, partKey("AAL20", "~b9630a", at(30000))), 3);
 });

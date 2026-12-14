@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { airportPages, ending, farEnd, flightInfo, timeText, seenText, durationText, altText } from "../web/card.js";
+import { airportPages, ending, farEnd, flightInfo, localDay, otherParts, timeText, seenText, durationText, altText } from "../web/card.js";
 
 const plain = (s) => s.replace(/ /g, " ");   // Intl puts a narrow space before AM and PM
 const a = Date.UTC(2026, 11, 10, 19, 2, 40), b = Date.UTC(2026, 11, 10, 21, 20, 5), NY = "America/New_York";
@@ -81,4 +81,22 @@ test("an airport's page on t100.husk.org: the European one first, and none for a
   assert.equal(pages("JFK"), "https://t100.husk.org/airports/JFK");
   assert.equal(pages("ECN"), null);
   assert.equal(pages("?"), null);
+});
+
+test("a flight's parts on other maps", () => {
+  const flights = { links: { regions: ["neasia", "us"], origin: [[3, 1, 100], [7, 0, 200]], dest: [[7, 1, 300]] } };
+  assert.deepEqual(otherParts(flights, 3), [{ end: "origin", region: "us", t: 100 }]);
+  assert.deepEqual(otherParts(flights, 7), [{ end: "origin", region: "neasia", t: 200 }, { end: "dest", region: "us", t: 300 }]);
+  assert.deepEqual(otherParts(flights, 1), []);
+  assert.deepEqual(otherParts({}, 3), []);
+});
+
+test("the local day a time falls in runs from 03:00", () => {
+  const at = (...utc) => Date.UTC(...utc) / 1000;
+  assert.equal(localDay(at(2026, 10, 8, 23, 30), NY), "2026-11-08");
+  assert.equal(localDay(at(2026, 10, 10, 7, 59), NY), "2026-11-09");
+  assert.equal(localDay(at(2026, 10, 10, 8, 0), NY), "2026-11-10");
+  assert.equal(localDay(at(2026, 10, 9, 18, 0), "Asia/Tokyo"), "2026-11-10");
+  assert.equal(localDay(at(2027, 0, 1, 2, 0), "Europe/London"), "2026-12-31");
+  assert.equal(localDay(at(2026, 2, 8, 7, 0), NY), "2026-03-08");   // the clocks go forward: 03:00 EDT
 });

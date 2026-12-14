@@ -68,6 +68,22 @@ export function farEnd({ links }, row) {
   return link ? { region: links.regions[link[1]], t: link[2] } : null;
 }
 
+// The parts of a flight's journey on other maps: [{end: "origin" | "dest", region, t}], the first place it was seen before
+// this region and the last after it, t being when (UTC seconds).
+export function otherParts({ links }, row) {
+  if (!links) return [];
+  return ["origin", "dest"].flatMap((end) => links[end].filter((l) => l[0] === row)
+    .map(([, r, t]) => ({ end, region: links.regions[r], t })));
+}
+
+// the local day (03:00 to 03:00 in the region's zone, as the exports run) that t (UTC seconds) falls in: 2026-11-09
+export function localDay(t, tz) {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric",
+    day: "numeric", hour: "numeric" }).formatToParts(t * 1000);
+  const { year, month, day, hour } = Object.fromEntries(parts.map((p) => [p.type, +p.value]));
+  return new Date(Date.UTC(year, month - 1, day - (hour < 3 ? 1 : 0))).toISOString().slice(0, 10);
+}
+
 // airport-pages.json (airport_snapshot.py) as a lookup: an airport's page on t100.husk.org, or null if it has none
 export function airportPages({ europe, t100 }) {
   const base = "https://t100.husk.org/airports/", [eu, us] = [europe, t100].map((s) => new Set(s.split(" ")));

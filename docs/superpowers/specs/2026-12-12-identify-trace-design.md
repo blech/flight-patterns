@@ -162,6 +162,9 @@ card reads `origin` and `dest` from the export's flights table, so if that work 
 new airports with no change here. Days already published need exporting again to gain them. "Seen" times and the path
 still cover only the region on screen. Airports may then lie outside the region; nothing here assumes otherwise.
 
+The card links to those other parts (Earlier in US, Later in Japan), from the export's `links`: the region, and when the
+flight was first or last seen there, which gives the local day. A day that isn't published gets no link.
+
 ## Testing
 
 - `tests/pick.test.mjs` with Node's built-in runner, called from a pytest wrapper that skips without `node`: distance

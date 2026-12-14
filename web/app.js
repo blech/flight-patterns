@@ -17,6 +17,7 @@
 import { findFlight, flightKey, partKey } from "./link.js";
 import { airportPages, altText, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
+import { routeName, split } from "./route.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -304,10 +305,10 @@ function indexSet(dict, list) {
 
 const FILTERS = ["route", "from", "into", "airline", "type"];
 
-// The address: the path names the day, /<region>/<date> (/ or /<region> alone: the latest day, which the path
-// keeps saying until a day is picked); the query holds choices (filters, display, the
-// selected flight); the hash the moment and the
-// view, #<time>/<zoom>/<x>/<y> (either part may be left off). Every write keeps the parts it doesn't change.
+// The address: the path names the day, /<region>/<date> (/<region> alone: its latest day, / alone: the latest US day,
+// which the path keeps saying until a day is picked; routeName reads it); the query holds choices (filters, display,
+// the selected flight); the hash the moment and the view, #<time>/<zoom>/<x>/<y> (either part may be left off). Every
+// write keeps the parts it doesn't change.
 function address(path, params, hash) {
   const q = params.toString();
   return path + (q ? "?" + q : "") + hash;
@@ -325,19 +326,6 @@ function writePath(name, how) {
   params.delete("data");  // the old form, ?data=<date>-<region>
   params.delete("flight");  // it belongs to the day being left
   history[how === "push" ? "pushState" : "replaceState"](null, "", address(`/${region}/${date}`, params, location.hash));
-}
-// The day the address names: ?data= (the old form), /<region>/<date>, /<region> (its latest) or / (the latest).
-// unlisted: a date or region the index doesn't have (the latest of the region, or overall, is used instead).
-function routeName(names) {
-  const data = new URLSearchParams(location.search).get("data");
-  if (data) return { name: data, rewrite: true };
-  const m = location.pathname.match(/^\/([a-z]+)(?:\/(\d{4}-\d{2}-\d{2}))?\/?$/);
-  const latest = (region) => names.filter((n) => !region || split(n)[1] === region).sort().at(-1);
-  if (!m) return { name: names.at(-1) };
-  const name = m[2] ? `${m[2]}-${m[1]}` : latest(m[1]);
-  if (name && names.includes(name)) return { name };
-  const region = latest(m[1]) ? m[1] : null;
-  return { name: latest(region) || names.at(-1), unlisted: true, path: region ? `/${region}` : "/" };
 }
 
 // Same rules as flights.select_flights: route is either direction; every field given must match.
@@ -719,7 +707,6 @@ function setCurrent(d, how = "replace") {
 
 // regions.json (the file the scripts read), in menu order: name, and an optional short name for the region menu
 let REGIONS = {};
-const split = (name) => [name.slice(0, 10), name.slice(11)];
 
 // as the region menu and the card name it
 function shortLabel(r) {
@@ -1060,7 +1047,7 @@ window.addEventListener("hashchange", () => {
 // back and forward between days: the address names the day, its hash the moment and view
 window.addEventListener("popstate", () => {
   if (!state.day) return;
-  const { name } = routeName(state.names);
+  const { name } = routeName(state.names, location);
   if (!name || name === state.day.name) return;
   const at = parseHash().time;
   linkTime = at;
@@ -1911,7 +1898,7 @@ function frame(now) {
   } catch {
     if (!params.get("data")) fail("No data/index.json: run scripts/export_web.py first.");
   }
-  const route = routeName(names);
+  const route = routeName(names, location);
   const name = route.name;
   if (!name) fail("No data to show.");
   if (!names.includes(name)) names.push(name);  // ?data= naming a local export the index doesn't list

@@ -35,6 +35,22 @@ SCALES = {
 }
 
 
+# render_still's --groups: (colour, strongest alpha) per group, drawn in this order (later on top). `usual` is
+# faded so a diverted path reads against it; groups not named here take `other`.
+GROUP_STYLE = {
+    "light": {"usual": (_rgb("#3f7bd6"), 0.7), "arrivals": (_rgb("#e36d2a"), 0.9),
+              "onward": (_rgb("#0f9488"), 0.95), "diverted": (_rgb("#d42a2a"), 1.0), "other": (_rgb("#7a2a9a"), 0.9)},
+    "dark": {"usual": (_rgb("#7aa7ec"), 0.7), "arrivals": (_rgb("#fbbf24"), 0.9),
+             "onward": (_rgb("#2dd4bf"), 0.95), "diverted": (_rgb("#ff5a5a"), 1.0), "other": (_rgb("#c084fc"), 0.9)},
+}
+GROUP_ORDER = ["usual", "other", "arrivals", "onward", "diverted"]
+
+
+def group_style(theme: str, group: str) -> tuple[tuple[int, int, int], float]:
+    styles = GROUP_STYLE[theme]
+    return styles.get(group, styles["other"])
+
+
 def alt_colours(alt_ft: np.ndarray, scale: str) -> np.ndarray:
     """RGB (N x 3 uint8) for altitudes in feet; unknown altitudes get the scale's middle colour."""
     stops = SCALES[scale]

@@ -37,10 +37,10 @@ import pyarrow.dataset as pads
 from PIL import Image
 from pyproj import Transformer
 
-from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, draw_labels, draw_legend, parse_layers
+from basemap import AERO_PATH, RUNWAY_CACHE, draw as draw_basemap, draw_key, draw_labels, draw_legend, draw_title, parse_layers
 from airports import airports_for_view
 from flights import select_flights
-from style import THEMES, alt_colours, density_alpha, over as style_over
+from style import GROUP_ORDER, THEMES, alt_colours, density_alpha, group_style, over as style_over
 from flightgeo import VIEWS, after_hold_mask, extent_for, parse_aspect, hold_mask, local_day_window, parse_time, view_and_tz, view_extent
 
 # Koblin-ish: faint blue lines, saturating to lavender and white at hubs/corridors.
@@ -61,6 +61,7 @@ HIGHLIGHT = {
 HOLD_PALETTE = "amber"  # aircraft while holding, with --holds
 AFTER_PALETTE = "gold"  # from leaving a hold to landing, when the holds table has land_t
 BASE_DIM = 0.6          # other traffic is dimmed to this, with --holds
+GROUP_LEG = 1 << 60     # leg ids of --groups spans start here, apart from every converter output's
 
 
 def load_points(path: Path, categories: list[str] | None, start: float | None, end: float | None,
@@ -160,18 +161,37 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
            how: str = "log", line_width: float = 0, log=lambda msg: None, basemap: list[str] | None = None,
            spans: pd.DataFrame | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE,
            holds: pd.DataFrame | None = None, theme: str | None = None, airports=None, labels=None,
-           legend: bool = True) -> np.ndarray:
+           legend: bool = True, groups: pd.DataFrame | None = None, title: str | None = None,
+           group_width: float = 1.5) -> np.ndarray:
     """Draw every leg in the window as a density image; returns an HxWx3 uint8 array.
     theme ("light"/"dark"): the t100 look instead: grey traffic on the theme background, aircraft that hold
     coloured by altitude from hold to landing, runways only near airports [(code, lat, lon)], IATA labels
     [(code, lat, lon)] and an altitude legend.
     basemap: layers drawn underneath; spans (icao, t0, t1): draw only those parts of those aircraft's tracks;
     holds (icao, t0, t1[, land_t]): draw aircraft in amber while they hold (and gold from then until land_t),
-    everything else dimmed."""
+    everything else dimmed.
+    groups (icao, t0, t1, group[, label]), with a theme: draw those spans of those aircraft in each group's colour
+    (style.GROUP_STYLE: usual, arrivals, onward, diverted; others alike) over the grey traffic, with a key of the
+    labels; spans are drawn whole even outside start..end (a usual route from the day before), in any category.
+    title: drawn in the top-left corner, with a theme."""
     t0 = time.time()
+    if (groups is not None or title) and theme is None:
+        raise ValueError("--groups and --title need --theme")
     is_bbox = view not in VIEWS.values()
     df = load(paths, categories, start, end, load_area(view, is_bbox), spans, with_icao=holds is not None,
               with_alt=theme is not None)
+    group = None
+    if groups is not None and len(groups):
+        gs = groups.sort_values(["icao", "t0"], kind="stable").reset_index(drop=True)  # select_spans' order
+        g = load(paths, None, float(gs["t0"].min()), float(gs["t1"].max()), load_area(view, is_bbox), gs,
+                 with_alt=True)
+        group = np.r_[np.full(len(df), None, dtype=object), gs["group"].to_numpy(object)[g["leg_id"].to_numpy()]]
+        g["leg_id"] = g["leg_id"] + GROUP_LEG
+        df = pd.concat([df, g[df.columns.intersection(g.columns)]], ignore_index=True)
+        if "label" in gs:
+            groups = gs.drop_duplicates("group").set_index("group")["label"].to_dict()
+        else:
+            groups = {k: k for k in gs["group"].unique()}
     if df.empty:
         raise ValueError("no points match the filters")
     log(f"loaded {len(df):,} points, {df['leg_id'].nunique():,} legs  ({time.time() - t0:.1f}s)")
@@ -192,7 +212,8 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
 
     if theme is not None:
         return _themed(theme, x, y, leg, alt, held, after, canvas, view, transformer, (x0, y0, x1, y1), width,
-                       height, basemap, aero, cache_dir, airports, labels, legend, line_width)
+                       height, basemap, aero, cache_dir, airports, labels, legend, line_width, group,
+                       groups if group is not None else None, title, group_width)
 
     def shade(sel, cmap):
         if sel is not None and not sel.any():
@@ -220,9 +241,11 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
 
 
 def _themed(theme, x, y, leg, alt, held, after, canvas, view, transformer, extent, width, height, basemap, aero,
-            cache_dir, airports, labels, legend, line_width) -> np.ndarray:
+            cache_dir, airports, labels, legend, line_width, group=None, group_labels=None, title=None,
+            group_width=1.5) -> np.ndarray:
     th = THEMES[theme]
     holder = (held | after) if held is not None else np.zeros(len(x), dtype=bool)
+    grouped = np.zeros(len(x), dtype=bool) if group is None else np.array([g is not None for g in group])
     runs = np.cumsum(np.r_[False, (leg[1:] != leg[:-1]) | (holder[1:] != holder[:-1])])
 
     def lines(sel, extra=None):
@@ -239,8 +262,9 @@ def _themed(theme, x, y, leg, alt, held, after, canvas, view, transformer, exten
                            theme=theme, airports=airports)
     else:
         rgb = np.full((height, width, 3), th["bg"], dtype=np.uint8)
-    if (~holder).any():
-        count = canvas.line(lines(~holder), "x", "y", agg=ds.count(), line_width=line_width).to_numpy()[::-1]
+    if (~holder & ~grouped).any():
+        count = canvas.line(lines(~holder & ~grouped), "x", "y", agg=ds.count(),
+                            line_width=line_width).to_numpy()[::-1]
         rgb = style_over(rgb, th["muted"], density_alpha(count, 0.25, 0.85))
     if holder.any():
         d = lines(holder, np.nan_to_num(alt, nan=np.nanmedian(alt) if np.isfinite(alt).any() else 10000.0))
@@ -249,13 +273,34 @@ def _themed(theme, x, y, leg, alt, held, after, canvas, view, transformer, exten
         mean = canvas.line(d, "x", "y", agg=ds.mean("v"), line_width=line_width).to_numpy()[::-1]
         colours = alt_colours(mean.ravel(), th["scale"]).reshape(height, width, 3)
         rgb = style_over(rgb, colours, density_alpha(count, 0.75))
+    key = []
+    if group is not None:
+        names = list(group_labels)
+        for name in sorted(names, key=lambda n: GROUP_ORDER.index(n) if n in GROUP_ORDER else 1):
+            sel = grouped & (group == name)
+            if not sel.any():
+                continue
+            colour, top = group_style(theme, name)
+            count = canvas.line(lines(sel), "x", "y", agg=ds.count(), line_width=group_width).to_numpy()[::-1]
+            rgb = style_over(rgb, colour, density_alpha(count, top * 0.8, top))
+            key.append((str(group_labels[name]), colour))
     img = Image.fromarray(rgb)
     size = max(12, width // 70)
     if labels:
         draw_labels(img, labels, transformer, extent, theme, size)
     if legend and holder.any():
         draw_legend(img, th["scale"], theme, size)
+    elif legend and key:
+        draw_key(img, key[::-1], theme, size)
+    if title:
+        draw_title(img, title, theme, size)
     return np.asarray(img)
+
+
+def read_groups(path: Path | None) -> pd.DataFrame | None:
+    if path is None:
+        return None
+    return pd.read_csv(path, dtype={"icao": str}) if path.suffix == ".csv" else pd.read_parquet(path)
 
 
 def main() -> None:
@@ -285,6 +330,10 @@ def main() -> None:
     ap.add_argument("--into", help="with --flights: flights into these airports (comma list)")
     ap.add_argument("--airline", help="with --flights: ICAO airline prefix of the callsign, e.g. JBU (comma list)")
     ap.add_argument("--type", help="with --flights: ICAO aircraft type, e.g. B738 or A388 (comma list)")
+    ap.add_argument("--groups", type=Path, help="with --theme: table (CSV or Parquet) of icao, t0, t1 (UTC seconds), "
+                    "group and optional label: draw each span in its group's colour (usual, arrivals, onward, "
+                    "diverted), whole even outside the time window, with a key; diversion_renders.py writes them")
+    ap.add_argument("--title", help="with --theme: a title in the top-left corner")
     ap.add_argument("--width", type=int, default=3000, help="image width in pixels (default 3000)")
     ap.add_argument("--categories", default=",".join(AIRLINER_CATEGORIES),
                     help="comma-separated ADS-B categories, or 'all' (default A3,A4,A5)")
@@ -343,8 +392,8 @@ def main() -> None:
     try:
         rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
                      opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
-                     holds=holds, theme=opts.theme,
-                     airports=tops, labels=tops)
+                     holds=holds, theme=opts.theme, airports=tops, labels=tops, groups=read_groups(opts.groups),
+                     title=opts.title)
     except ValueError as e:
         sys.exit(str(e))
     opts.out.parent.mkdir(parents=True, exist_ok=True)

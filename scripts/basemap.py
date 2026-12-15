@@ -243,6 +243,30 @@ def parse_layers(s: str | None) -> list[str]:
     return layers
 
 
+def draw_key(img: Image.Image, items: list[tuple[str, tuple]], theme: str, size: int) -> None:
+    """A key of coloured strokes and labels [(label, rgb)] in the bottom-left corner, in B612 Mono."""
+    th = THEMES[theme]
+    d = ImageDraw.Draw(img)
+    font = ImageFont.truetype(str(FONT), max(10, int(size * 0.8)))
+    halo = max(1, size // 8)
+    step = int(size * 1.4)
+    x0, y = size, img.size[1] - size - step * len(items)
+    for label, colour in items:
+        d.line([(x0, y + step // 2), (x0 + size * 2, y + step // 2)], fill=tuple(int(v) for v in colour),
+               width=max(3, size // 4))
+        d.text((x0 + size * 2 + size // 2, y + step // 2), label, font=font, fill=th["ink"], anchor="lm",
+               stroke_width=halo, stroke_fill=th["bg"])
+        y += step
+
+
+def draw_title(img: Image.Image, title: str, theme: str, size: int) -> None:
+    """A title in the top-left corner, in B612 Mono, in the theme's ink with a halo of the background."""
+    th = THEMES[theme]
+    d = ImageDraw.Draw(img)
+    font = ImageFont.truetype(str(FONT), int(size * 1.2))
+    d.text((size, size), title, font=font, fill=th["ink"], stroke_width=max(1, size // 6), stroke_fill=th["bg"])
+
+
 def draw_legend(img: Image.Image, scale: str, theme: str, size: int) -> None:
     """A small altitude bar in the bottom-left corner, labelled in B612 Mono."""
     from style import alt_colours, legend_range

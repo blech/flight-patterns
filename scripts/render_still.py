@@ -162,7 +162,7 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
            spans: pd.DataFrame | None = None, aero: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE,
            holds: pd.DataFrame | None = None, theme: str | None = None, airports=None, labels=None,
            legend: bool = True, groups: pd.DataFrame | None = None, title: str | None = None,
-           group_width: float = 1.5) -> np.ndarray:
+           group_width: float = 1.5, traffic: bool = True) -> np.ndarray:
     """Draw every leg in the window as a density image; returns an HxWx3 uint8 array.
     theme ("light"/"dark"): the t100 look instead: grey traffic on the theme background, aircraft that hold
     coloured by altitude from hold to landing, runways only near airports [(code, lat, lon)], IATA labels
@@ -173,13 +173,20 @@ def render(paths: list[Path], view: dict, width: int, categories, start, end, pa
     groups (icao, t0, t1, group[, label]), with a theme: draw those spans of those aircraft in each group's colour
     (style.GROUP_STYLE: usual, arrivals, onward, diverted; others alike) over the grey traffic, with a key of the
     labels; spans are drawn whole even outside start..end (a usual route from the day before), in any category.
-    title: drawn in the top-left corner, with a theme."""
+    title: drawn in the top-left corner, with a theme. traffic=False draws the groups alone, without other traffic."""
     t0 = time.time()
     if (groups is not None or title) and theme is None:
         raise ValueError("--groups and --title need --theme")
+    if not traffic and groups is None:
+        raise ValueError("--no-traffic needs --groups")
     is_bbox = view not in VIEWS.values()
-    df = load(paths, categories, start, end, load_area(view, is_bbox), spans, with_icao=holds is not None,
-              with_alt=theme is not None)
+    if traffic:
+        df = load(paths, categories, start, end, load_area(view, is_bbox), spans, with_icao=holds is not None,
+                  with_alt=theme is not None)
+    else:
+        df = pd.DataFrame({c: pd.Series(dtype=d) for c, d in
+                           (("leg_id", "int64"), ("icao", object), ("t", "float64"), ("lon", "float32"),
+                            ("lat", "float32"), ("alt", "float64"))})
     group = None
     if groups is not None and len(groups):
         gs = groups.sort_values(["icao", "t0"], kind="stable").reset_index(drop=True)  # select_spans' order
@@ -334,6 +341,7 @@ def main() -> None:
                     "group and optional label: draw each span in its group's colour (usual, arrivals, onward, "
                     "diverted), whole even outside the time window, with a key; diversion_renders.py writes them")
     ap.add_argument("--title", help="with --theme: a title in the top-left corner")
+    ap.add_argument("--no-traffic", action="store_true", help="with --groups: draw the groups alone")
     ap.add_argument("--width", type=int, default=3000, help="image width in pixels (default 3000)")
     ap.add_argument("--categories", default=",".join(AIRLINER_CATEGORIES),
                     help="comma-separated ADS-B categories, or 'all' (default A3,A4,A5)")
@@ -393,7 +401,7 @@ def main() -> None:
         rgb = render(opts.parquet, view, opts.width, categories, start, end, opts.palette, opts.how,
                      opts.line_width, log=lambda m: print(m, file=sys.stderr), basemap=layers, aero=opts.aero,
                      holds=holds, theme=opts.theme, airports=tops, labels=tops, groups=read_groups(opts.groups),
-                     title=opts.title)
+                     title=opts.title, traffic=not opts.no_traffic)
     except ValueError as e:
         sys.exit(str(e))
     opts.out.parent.mkdir(parents=True, exist_ok=True)

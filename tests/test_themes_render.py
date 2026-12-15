@@ -89,3 +89,15 @@ def test_groups_need_a_theme(tmp_path):
     from render_still import render
     with pytest.raises(ValueError):
         render([nyc_fixture(tmp_path / "p")], bbox_view(BBOX), 300, ["A3"], None, None, groups=DIVERTED)
+
+
+def test_groups_without_traffic(tmp_path):
+    from render_still import render
+    from style import GROUP_STYLE
+    view = bbox_view(BBOX)
+    img = render([nyc_fixture(tmp_path / "p")], view, 600, ["A3"], None, None, theme="light", groups=DIVERTED,
+                 traffic=False)
+    h, w = img.shape[:2]
+    assert near(patch(img, pixel(view, w, h, 41.9, -71.74), 8), GROUP_STYLE["light"]["diverted"][0], 40) >= 3
+    hold = patch(img, pixel(view, w, h, 40.95, -73.57), 12)
+    assert (hold.sum(axis=1) >= 760).all()                                           # no other traffic

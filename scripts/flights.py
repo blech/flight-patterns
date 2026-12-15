@@ -10,7 +10,8 @@ Usage:
 
 Each end of every leg is classified:
     airport  within --max-km of an airport and less than --max-alt above it (major airports first, then any
-             openflights one; altitude is barometric, above sea level, so it is compared with field elevation)
+             openflights one, but a small field nearer than the major and within 2 km wins: Boeing Field, not
+             Seattle-Tacoma; altitude is barometric, above sea level, so it is compared with field elevation)
     cut      within 120 s of 00:00 UTC: the day file ended (or began) mid-flight
     edge     within 50 km of the region's box: the aircraft left (or entered) the region
     low      below --max-alt (above sea level) but no airport near (a small field, or coverage lost low down)
@@ -48,6 +49,7 @@ import airports
 DAY = 86400
 CUT_S = 120          # a leg end this close to 00:00 UTC was cut by the day file
 EDGE_KM = 50.0       # a leg end this close to the region box left or entered the region
+AT_FIELD_KM = 2.0    # a leg end this close to a small field was at it, even with a major airport within reach
 KM_PER_DEG = 111.32
 AIRLINERS = ("A3", "A4", "A5")
 COLUMNS = ["leg_id", "t", "lat", "lon", "alt"]
@@ -105,7 +107,9 @@ def _elevations(t100_db) -> dict[str, float]:
 class Matcher:
     """Nearest airport to many points at once: `major` airports are tried first, then `others`. Each is
     (codes, lats, lons) or (codes, lats, lons, elevations_ft) as lists; a point matches an airport within
-    max_km that it is no more than max_alt above (or that reported no altitude)."""
+    max_km that it is no more than max_alt above (or that reported no altitude). An airport of `others` wins
+    over a major one if it is nearer and within AT_FIELD_KM: closer in than that the aircraft was at it, farther
+    out it was more likely on approach to the major (Le Bourget lies under approaches to Charles de Gaulle)."""
 
     def __init__(self, major, others, max_km=10.0, max_alt=2000.0):
         self.tiers = []
@@ -142,11 +146,9 @@ class Matcher:
         lon = np.asarray(lon, dtype=np.float64)
         alt = np.full(len(lat), np.nan) if alt is None else np.asarray(alt, dtype=np.float64)
         out = np.full(len(lat), None, dtype=object)
+        best = np.full(len(lat), np.inf)  # km to the airport in out
         todo = np.flatnonzero(np.isfinite(lat) & np.isfinite(lon))
         for codes, alat, alon, aelev in self.tiers:
-            if not len(todo):
-                break
-            found = []
             near = todo[~(alt[todo] > aelev.max() + self.max_alt)]  # skip ends above every airport (cruise)
             for k in range(0, len(near), chunk):
                 idx = near[k:k + chunk]
@@ -154,10 +156,10 @@ class Matcher:
                 high = alt[idx, None] > aelev[None, :] + self.max_alt  # nan altitude compares False: allowed
                 d[high] = np.inf
                 j = np.argmin(d, axis=1)
-                ok = d[np.arange(len(idx)), j] <= self.max_km
-                out[idx[ok]] = codes[j[ok]]
-                found.append(idx[ok])
-            todo = np.setdiff1d(todo, np.concatenate(found)) if found else todo
+                km = d[np.arange(len(idx)), j]
+                # a later tier replaces an earlier one's airport only when nearer and close enough to be at it
+                ok = (km <= self.max_km) & (~np.isfinite(best[idx]) | ((km < best[idx]) & (km <= AT_FIELD_KM)))
+                out[idx[ok]], best[idx[ok]] = codes[j[ok]], km[ok]
         return out
 
 

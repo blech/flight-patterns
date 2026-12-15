@@ -47,7 +47,9 @@ The output folder holds:
                        From the folders given and --before, the UTC day before them
     diversions-<h>.json  with --diversions (a CSV from diversions.py): the day's candidate diversions, for the
                        player's /diversions pages: {"flights": [{row, level, reason, origin, expected, dest, landed
-                       (UTC seconds), next (row of the flight it continued as, or -1), holds}, ...] in order of
+                       (UTC seconds), next (row of the flight it continued as, or -1), holds, entered (UTC
+                       seconds, when it first came inside its cluster's box), onward_landed (when the flight it
+                       continued as landed, or null)}, ...] in order of
                        landing, "clusters": {expected airport: {likely, possible, box (projected metres, round the
                        flights' last hour and their onward flights), start (UTC seconds, an hour before the first
                        landing)}}}
@@ -239,8 +241,11 @@ def diversions_table(csv: pd.DataFrame, flights: pd.DataFrame, fid: np.ndarray, 
     for r in m.itertuples():
         nxt = getattr(r, "next_flight", None)
         nrow = int(rows.get(int(nxt), -1)) if nxt is not None and not pd.isna(nxt) else -1
-        out.append(dict(row=int(r.row), level=r.level, reason=r.reason, origin=r.origin, expected=r.expected,
-                        dest=r.dest, landed=int(r.t1), next=nrow, holds=int(getattr(r, "holds", 0) or 0)))
+        origin = r.origin if isinstance(r.origin, str) else "?"  # first seen in the air (diversions.UNSEEN)
+        out.append(dict(row=int(r.row), level=r.level, reason=r.reason, origin=origin, expected=r.expected,
+                        dest=r.dest, landed=int(r.t1), next=nrow, holds=int(getattr(r, "holds", 0) or 0),
+                        entered=None,
+                        onward_landed=int(flights["t1"].iat[nrow]) if nrow >= 0 else None))
     clusters = {}
     for code in dict.fromkeys(d["expected"] for d in out):
         mine = [d for d in out if d["expected"] == code]
@@ -268,6 +273,11 @@ def diversions_table(csv: pd.DataFrame, flights: pd.DataFrame, fid: np.ndarray, 
             pw, ph = max(w * (1 + 2 * BOX_PAD), MIN_BOX_M), max(h * (1 + 2 * BOX_PAD), MIN_BOX_M)
             cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
             box = [round(cx - pw / 2), round(cy - ph / 2), round(cx + pw / 2), round(cy + ph / 2)]
+        for d in mine:  # when each first came inside the box: the page starts as the first comes into view
+            this = fid == flights["flight_id"].iat[d["row"]]
+            if box is not None:
+                this &= (x >= box[0]) & (x <= box[2]) & (y >= box[1]) & (y <= box[3]) & (t <= d["landed"])
+            d["entered"] = int(t[this].min()) if this.any() else None
         clusters[code] = dict(likely=sum(d["level"] == "likely" for d in mine),
                               possible=sum(d["level"] == "possible" for d in mine),
                               box=box, start=min(d["landed"] for d in mine) - DIVERSION_LEAD_S)

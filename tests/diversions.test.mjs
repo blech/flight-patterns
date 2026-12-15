@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { divBox, divClusters, divFlights, divRows, divStart } from "../web/diversions.js";
+import { divBox, divClusters, divEnd, divFlights, divGroups, divRows, divStart } from "../web/diversions.js";
 
 // as export_web.py writes diversions-<h>.json
 const DIV = {
@@ -45,4 +45,26 @@ test("the box and start of one cluster, or of the whole day's", () => {
   assert.equal(divStart({ ...DIV, flights: DIV.flights.slice(1) }, "SFO", false), 3000 - 3600);  // not the possible one
   assert.equal(divStart({ ...DIV, flights: DIV.flights.slice(1) }, "SFO", true), 1500 - 3600);
   assert.equal(divStart(DIV, "LAX", false), null);
+});
+
+test("start: a little before the first shown flight came into its box; without that, an hour before it landed", () => {
+  const div = { ...DIV, flights: DIV.flights.map((f, i) => ({ ...f, entered: i === 0 ? 100 : f.landed - 50 })) };
+  assert.equal(divStart(div, "SFO", false), 100 - 600);
+  assert.equal(divStart(div, "SAN", false), 1950 - 600);
+  assert.equal(divStart(DIV, "SAN", false), 2000 - 3600);  // an older export, without entered
+});
+
+test("end: when the last shown onward flight landed, or the last diversion if none flew on", () => {
+  const div = { ...DIV, flights: DIV.flights.map((f) => ({ ...f, onward_landed: f.next >= 0 ? f.landed + 5000 : null })) };
+  assert.equal(divEnd(div, "SFO", false), 3000 + 5000);
+  assert.equal(divEnd(div, "SFO", true), 3000 + 5000);
+  assert.equal(divEnd({ ...div, flights: div.flights.slice(1, 2) }, "SFO", true), 1500);
+  assert.equal(divEnd(div, "LAX", false), null);
+});
+
+test("clusters grouped by how many diverted, biggest first", () => {
+  const c = (airport, n) => ({ airport, n });
+  assert.deepEqual(divGroups([c("JFK", 36), c("EWR", 30), c("LGA", 22), c("PHL", 9), c("ORD", 9), c("SFO", 2),
+    c("BOS", 2), c("IAD", 1)]).map((g) => [g.n, g.clusters.map((x) => x.airport)]),
+  [[36, ["JFK"]], [30, ["EWR"]], [22, ["LGA"]], [9, ["PHL", "ORD"]], [2, ["SFO", "BOS"]], [1, ["IAD"]]]);
 });

@@ -411,7 +411,8 @@ def test_diversions_match_rows_and_onward_flights():
     csv, flights, fid, x, y, t = _div_inputs()
     out = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")
     assert out["flights"] == [dict(row=0, level="likely", reason="diverted", origin="ORD", expected="SFO", dest="FAT",
-                                   landed=7200, next=1, holds=2)]
+                                   landed=7200, next=1, holds=2, entered=5000,
+                                   onward_landed=11000)]
     c = out["clusters"]["SFO"]
     assert c["likely"] == 1 and c["possible"] == 0
     # the last hour before landing (t 5000 and 7000, not 1000) and the onward flight: x 500-700 km, padded, and at
@@ -419,6 +420,23 @@ def test_diversions_match_rows_and_onward_flights():
     x0, y0, x1, y1 = c["box"]
     assert x0 < 500_000 and x1 > 700_000 and x1 - x0 >= 250_000 and y0 < 100_000 and y1 > 130_000
     assert c["start"] == 7200 - 3600
+
+
+def test_diversion_from_an_unseen_origin_is_written_as_a_question_mark():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    csv["origin"] = [np.nan, "ATL"]
+    out = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")
+    assert out["flights"][0]["origin"] == "?"
+    json.dumps(out, allow_nan=False)
+
+
+def test_diversions_say_when_each_entered_the_box_and_its_onward_flight_landed():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    f = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")["flights"][0]
+    assert f["entered"] == 5000  # its first position inside the box (the one at t 1000 is outside)
+    assert f["onward_landed"] == 11000
 
 
 def test_diversions_without_a_day_take_every_matched_flight():

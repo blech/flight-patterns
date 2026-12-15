@@ -18,7 +18,7 @@ import { findFlight, flightKey, partKey } from "./link.js";
 import { airportPages, altText, continuations, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 import { dayPath, pathFor, routeName, split } from "./route.js";
-import { divBox, divClusters, divFlights, divRows, divStart } from "./diversions.js";
+import { divBox, divClusters, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -1774,6 +1774,16 @@ window.addEventListener("keydown", (e) => {
 // /diversions/<region>/<date>/<airport> (diversions.js): only the day's flights diverted from that airport (or from any,
 // without one) and the flights they carried on as are drawn, framed on them, from an hour before the first landed.
 
+const DIV_STOP_AFTER_S = 120;  // playback stops this long after the last diverted or onward flight landed
+
+// on a diversions page, the time playback stops (seconds after the current day's start), or null
+function divStopT() {
+  const d = state.day;
+  if (!state.div || !d || !d.div) return null;
+  const t = divEnd(d.div, state.div.airport, state.div.possible);
+  return t === null ? null : t - d.meta.start + DIV_STOP_AFTER_S;
+}
+
 // the airport part of the address: undefined off the diversions pages
 function divPath() {
   return state.div ? state.div.airport : undefined;
@@ -1834,15 +1844,22 @@ function showDiversions() {
     const clusters = divClusters(div, possible);
     head.replaceChildren(el("span", { textContent: clusters.length
       ? "Diverted flights, by the airport they were bound for" : "No diversions found for this day" }));
-    for (const c of clusters) {
-      const to = divFlights(div, c.airport, possible).map((f) => f.dest);
-      const by = [...new Set(to)].map((x) => [x, to.filter((y) => y === x).length]).sort((a, b) => b[1] - a[1]);
-      list.append(el("div", {},
-        el("a", { href: href(c.airport), onclick: go(c.airport) }, code(c.airport)),
-        el("span", { textContent: `${c.n} diverted` }),
-        el("span", { className: "muted" }, "to ", ...by.slice(0, 4).flatMap(([x, n], i) =>
-          [i ? ", " : "", code(x), n > 1 ? ` ${n}` : ""]), by.length > 4 ? ", …" : ""),
-        el("span")));
+    // by how many diverted: each of the bigger clusters on its own line, with where its flights went; the ones and
+    // twos, of which there are many, as one line of airports each
+    const link = (c) => el("a", { href: href(c.airport), onclick: go(c.airport) }, code(c.airport));
+    for (const g of divGroups(clusters)) {
+      list.append(el("div", { className: "count", textContent: `${g.n} diverted` }));
+      if (g.n <= 2) {
+        list.append(el("div", { className: "airports" }, ...g.clusters.flatMap((c, i) => [i ? ", " : "", link(c)])));
+        continue;
+      }
+      for (const c of g.clusters) {
+        const to = divFlights(div, c.airport, possible).map((f) => f.dest);
+        const by = [...new Set(to)].map((x) => [x, to.filter((y) => y === x).length]).sort((a, b) => b[1] - a[1]);
+        list.append(el("div", { className: "cluster" }, link(c),
+          el("span", { className: "muted" }, "to ", ...by.slice(0, 5).flatMap(([x, n], i) =>
+            [i ? ", " : "", code(x), n > 1 ? ` ${n}` : ""]), by.length > 5 ? ", …" : "")));
+      }
     }
     return;
   }
@@ -2027,7 +2044,12 @@ function frame(now) {
   if (state.meta) {
     const span = state.meta.end - state.meta.start;
     if (state.playing) {
+      const was = state.T, stop = divStopT();
       state.T += dt * state.speed;
+      if (stop !== null && was < stop && state.T >= stop) {  // a diversions page: the last of them has landed
+        state.T = stop;
+        setPlaying(false);
+      }
       if (state.end === "next") {
         if (!advanceDays()) stopAtEnd(span);  // the last day available
       } else if (state.T > span) {
@@ -2083,6 +2105,8 @@ function frame(now) {
     $("planes").hidden = true;  // it counts every plane, not the few drawn
     $("speed").value = "300";  // a cluster lasts an hour or two
     state.speed = 300;
+    $("end").closest("label").hidden = true;  // playback stops when the last of them has landed (divStopT)
+    setEnd("stop", false);
     togglePanel($("toggle-diversions"), $("diversions"), true);
   }
   if (!names.includes(name)) names.push(name);  // ?data= naming a local export the index doesn't list

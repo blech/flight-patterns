@@ -9,9 +9,10 @@ Usage:
     uv run scripts/diversions.py analysis/flights-us-*.parquet --days 2026-11-12..2026-11-15 --holds analysis/holds.parquet
 
 Reads flights tables from flights.py (airliners, A3-A5, with an airline callsign). A flight's expected destination is
-where flights with its callsign from the same origin went on the --history local days before (03:00 to 03:00 in the
+where flights with its callsign from the same origin (or, for one first seen in the air, such as an international
+arrival first seen offshore, from no known origin) went on the --history local days before (03:00 to 03:00 in the
 region's time zone), if one airport has at least --min-seen of them and --share of all of them; later days are not
-used, so a flight is judged only by what came before it. Both ends must be airports (flights.py's `airport` kind):
+used, so a flight is judged only by what came before it. The end must be an airport (flights.py's `airport` kind):
 an ending in a coverage gap, at the region's edge or at 00:00 UTC is unknown, not a diversion.
 
 A flight that landed somewhere other than expected is
@@ -64,18 +65,27 @@ def local_day(f: pd.DataFrame) -> pd.Series:
     return out
 
 
+UNSEEN = "?"  # the origin key of a flight first seen in the air: from outside the region (an international arrival,
+              # first seen offshore) or out of coverage; its callsign alone says where it usually goes
+
+
+def _okey(f: pd.DataFrame) -> pd.Series:
+    return f["origin"].astype(object).where(f["origin"].notna(), UNSEEN)
+
+
 def _counts(f: pd.DataFrame) -> pd.DataFrame:
-    """Flights per callsign, origin, destination and local day (both ends known, not back to the origin)."""
-    k = f[f["origin"].notna() & f["dest"].notna() & (f["origin"] != f["dest"])]
-    return k.groupby(["callsign", "origin", "dest", "day"]).size().rename("n").reset_index()
+    """Flights per callsign, origin (UNSEEN if unknown), destination and local day (not back to the origin)."""
+    f = f.assign(okey=_okey(f))
+    k = f[f["dest"].notna() & (f["okey"] != f["dest"])]
+    return k.groupby(["callsign", "okey", "dest", "day"]).size().rename("n").reset_index()
 
 
 def usual(f: pd.DataFrame, history=14, min_seen=3, share=0.8) -> pd.DataFrame:
     """expected destination (or None), seen and total, indexed by flight_id, from the --history days before."""
     f = f.assign(day=local_day(f)) if "day" not in f else f
     counts = _counts(f)
-    k = f.loc[f["origin"].notna() & f["callsign"].notna(), ["flight_id", "callsign", "origin", "day"]]
-    m = k.merge(counts, on=["callsign", "origin"], suffixes=("", "_h"))
+    k = f.assign(okey=_okey(f)).loc[f["callsign"].notna(), ["flight_id", "callsign", "okey", "day"]]
+    m = k.merge(counts, on=["callsign", "okey"], suffixes=("", "_h"))
     lag = np.array([(a - b).days for a, b in zip(m["day"], m["day_h"])])
     m = m[(lag >= 1) & (lag <= history)]
     by = m.groupby(["flight_id", "dest"])["n"].sum().rename("seen").reset_index()
@@ -92,8 +102,8 @@ def usual(f: pd.DataFrame, history=14, min_seen=3, share=0.8) -> pd.DataFrame:
 def _elsewhere(c: pd.DataFrame, counts: pd.DataFrame, history: int) -> np.ndarray:
     """Whether flights with each candidate's callsign from its origin went to its destination on another day
     within history days either side."""
-    m = c[["flight_id", "callsign", "origin", "dest", "day"]].merge(
-        counts, on=["callsign", "origin", "dest"], suffixes=("", "_h"))
+    m = c.assign(okey=_okey(c))[["flight_id", "callsign", "okey", "dest", "day"]].merge(
+        counts, on=["callsign", "okey", "dest"], suffixes=("", "_h"))
     gap = np.array([abs((a - b).days) for a, b in zip(m["day"], m["day_h"])])
     hit = set(m.loc[(gap >= 1) & (gap <= history), "flight_id"])
     return c["flight_id"].isin(hit).to_numpy()

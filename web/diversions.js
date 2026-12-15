@@ -37,10 +37,29 @@ export function divBox(div, airport, possible) {
   return [0, 1, 2, 3].map((i) => (i < 2 ? Math.min : Math.max)(...boxes.map((b) => b[i])));
 }
 
-export const LEAD_S = 3600;  // as export_web.DIVERSION_LEAD_S
+export const LEAD_S = 3600;  // as export_web.DIVERSION_LEAD_S: a guess, for an export without `entered`
+export const ENTER_S = 600;  // start this long before the first flight came into its cluster's box, as its trail grows
 
-// when to start (UTC seconds): an hour before the first of the flights shown landed, or null
+// when to start (UTC seconds): a little before the first of the flights shown came into its cluster's box (about what
+// the page frames), or an hour before it landed if the export doesn't say; null if none is shown
 export function divStart(div, airport, possible) {
-  const landed = divFlights(div, airport, possible).map((f) => f.landed);
-  return landed.length ? Math.min(...landed) - LEAD_S : null;
+  const at = divFlights(div, airport, possible).map((f) => (f.entered ?? null) !== null ? f.entered - ENTER_S
+    : f.landed - LEAD_S);
+  return at.length ? Math.min(...at) : null;
+}
+
+// when to stop (UTC seconds): the last landing of the flights shown or the flights they carried on as, or null
+export function divEnd(div, airport, possible) {
+  const at = divFlights(div, airport, possible).map((f) => Math.max(f.landed, f.onward_landed ?? -Infinity));
+  return at.length ? Math.max(...at) : null;
+}
+
+// divClusters' list grouped by size: [{n, clusters}], biggest first
+export function divGroups(clusters) {
+  const groups = [];
+  for (const c of clusters) {
+    if (groups.at(-1)?.n === c.n) groups.at(-1).clusters.push(c);
+    else groups.push({ n: c.n, clusters: [c] });
+  }
+  return groups;
 }

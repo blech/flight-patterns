@@ -97,3 +97,14 @@ def test_holds_are_counted():
     d = find(frame(rows), min_seen=3, holds=holds)
     assert d["holds"].tolist() == [1]
     assert d["hold_min"].tolist() == [18]
+
+
+def test_flight_from_outside_the_region_is_judged_by_its_callsign():
+    # BAW117 is first seen offshore (no origin), lands at JFK most days; one day at BOS, then on to JFK
+    rows = history("BAW117", None, "JFK") + [
+        flight(0, "BAW117", None, "BOS", icao="c00002", block_h=1.0),
+        flight(0, "BAW117", "BOS", "JFK", icao="c00002", dep_h=3.0, block_h=1.0)]
+    d = find(frame(rows), min_seen=3)
+    assert d[["callsign", "expected", "dest", "level", "reason"]].values.tolist() == [
+        ["BAW117", "JFK", "BOS", "likely", "diverted"]]
+    assert d["origin"].isna().all()

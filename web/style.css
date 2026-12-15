@@ -226,6 +226,11 @@ header h1 {
 #ui #div-list button:hover, #ui #div-list button:focus-visible { background: #1c1c20; border-color: #55555c; outline: none; }
 #ui #div-list button[aria-current] { color: #7cc7ff; }
 #div-list .muted, #div-head .muted { color: var(--muted); }
+#div-list > .count { display: block; color: var(--muted); margin-top: 6px; }
+#div-list > .count:first-child { margin-top: 0; }
+#div-list > .airports { display: block; padding: 2px 0; }
+#div-list > .cluster > .muted { grid-column: 2 / -1; }
+#display > label[hidden] { display: none; }
 
 /* ------------------------------------------------------------ overlays */
 

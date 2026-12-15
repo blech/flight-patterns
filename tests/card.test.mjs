@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { airportPages, ending, farEnd, flightInfo, localDay, otherParts, timeText, seenText, durationText, altText } from "../web/card.js";
+import { airportPages, continuations, ending, farEnd, flightInfo, localDay, otherParts, timeText, seenText, durationText, altText } from "../web/card.js";
 
 const plain = (s) => s.replace(/ /g, " ");   // Intl puts a narrow space before AM and PM
 const a = Date.UTC(2026, 11, 10, 19, 2, 40), b = Date.UTC(2026, 11, 10, 21, 20, 5), NY = "America/New_York";
@@ -99,4 +99,13 @@ test("the local day a time falls in runs from 03:00", () => {
   assert.equal(localDay(at(2026, 10, 9, 18, 0), "Asia/Tokyo"), "2026-11-10");
   assert.equal(localDay(at(2027, 0, 1, 2, 0), "Europe/London"), "2026-12-31");
   assert.equal(localDay(at(2026, 2, 8, 7, 0), NY), "2026-03-08");   // the clocks go forward: 03:00 EDT
+});
+
+test("the flights a flight continued from and as", () => {
+  const flights = { continues: { next: [[3, "SFO", 1795030000], [5, "?", 1795031000]], prev: [[3, "MCI", 1795000000]] } };
+  assert.deepEqual(continuations(flights, 3), [
+    { end: "prev", airport: "MCI", t: 1795000000 }, { end: "next", airport: "SFO", t: 1795030000 }]);
+  assert.deepEqual(continuations(flights, 5), [{ end: "next", airport: "?", t: 1795031000 }]);
+  assert.deepEqual(continuations(flights, 1), []);
+  assert.deepEqual(continuations({}, 3), []);   // an export from before continuations
 });

@@ -113,3 +113,34 @@ def test_select_flights():
     assert select_flights(f, type="B738", into="ATL").index.tolist() == [2]
     with pytest.raises(ValueError):
         select_flights(f, route="JFK")
+
+
+def _fl(rows):
+    cols = ["flight_id", "icao", "callsign", "origin", "start_kind", "dest", "end_kind", "t0", "t1"]
+    return pd.DataFrame([dict(zip(cols, r)) for r in rows])
+
+
+def test_continuations_link_a_stop_under_one_callsign():
+    from flights import continuations
+    H = 3600.0
+    f = _fl([
+        (1, "a1", "UAL2051", "MCI", "airport", "FAT", "airport", 0, 3 * H),        # diverted to Fresno
+        (2, "a1", "UAL2051", "FAT", "airport", "SFO", "airport", 5 * H, 6 * H),    # then on to SFO
+        (3, "a1", "UAL2051", "SFO", "airport", "MCI", "airport", 7 * H, 10 * H),   # the next trip: SFO-MCI
+        (4, "b1", "DAL1546", "DTW", "airport", "BWI", "airport", 0, H),            # out and back: a turn
+        (5, "b1", "DAL1546", "BWI", "airport", "DTW", "airport", 2 * H, 3 * H),
+        (6, "c1", "SWA1912", "BWI", "airport", "MYR", "airport", 0, H),            # a through flight
+        (7, "c1", "SWA1912", "MYR", "airport", "BNA", "airport", 2 * H, 3 * H),
+        (8, "d1", "DAL5", "ATL", "airport", "ATL", "airport", 0, H),               # back to the origin, then on
+        (9, "d1", "DAL5", "ATL", "airport", "LGA", "airport", 2 * H, 4 * H),
+        (10, "e1", "JBU1", "BOS", "airport", "JFK", "airport", 0, H),              # another callsign
+        (11, "e1", "JBU2", "JFK", "airport", "SFO", "airport", 2 * H, 8 * H),
+        (12, "f1", "AAL1", "MIA", "airport", "DFW", "airport", 0, H),              # too long on the ground
+        (13, "f1", "AAL1", "DFW", "airport", "LAX", "airport", 14 * H, 17 * H),
+        (14, "g1", "UAL9", "DEN", "airport", None, "air", 0, H),                   # landing not seen
+        (15, "g1", "UAL9", "ORD", "airport", "BOS", "airport", 2 * H, 4 * H),
+    ])
+    nxt = continuations(f).set_index(f["flight_id"])
+    # 2 -> 3 returns to where the chain began (MCI): the trip back, not part of this one
+    assert nxt["next_flight"].dropna().to_dict() == {1: 2, 6: 7, 8: 9}
+    assert nxt["prev_flight"].dropna().to_dict() == {2: 1, 7: 6, 9: 8}

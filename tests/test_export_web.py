@@ -364,3 +364,25 @@ def test_before_folder_only_feeds_ends(tmp_path):
 def test_ends_beyond_int16(tmp_path):
     _, _, ends = _ends_export(tmp_path, {"day": [(7, START - 36000, 660, JFK, SEA)]})
     assert ends[0][1][0][0] == -36000
+
+
+def test_export_continuations(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10, dest="FAT")
+    f = pd.read_parquet(tmp_path / "f.parquet")
+    onward = dict(flight_id=2, origin="FAT", dest="SFO", airline="JBU", type="A320", callsign="JBU1", icao="a00001",
+                  t0=DAY_13 + 30000.7, t1=DAY_13 + 33600.0)
+    before = dict(onward, flight_id=3, origin="BOS", dest="JFK", t0=DAY_13 - 9000.0, t1=DAY_13 - 5000.2)
+    f = pd.concat([f.assign(t0=DAY_13 + 3600.0, t1=DAY_13 + 4800.0), pd.DataFrame([onward, before])],
+                  ignore_index=True)
+    f["next_flight"] = pd.array([2, pd.NA, 1], dtype="Int64")
+    f["prev_flight"] = pd.array([3, 1, pd.NA], dtype="Int64")
+    f.to_parquet(tmp_path / "f.parquet")
+    _, _, fl = _export(tmp_path, src, "web")
+    assert fl["columns"]["callsign"] == ["JBU1"]                      # only the flight drawn is a row
+    assert fl["continues"] == {"next": [[0, "SFO", int(DAY_13 + 30000)]], "prev": [[0, "BOS", int(DAY_13 - 5000.2)]]}
+
+
+def test_export_without_continuations(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10)
+    _, _, fl = _export(tmp_path, src, "web")
+    assert "continues" not in fl

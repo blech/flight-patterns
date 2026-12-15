@@ -89,3 +89,12 @@ export function airportPages({ europe, t100 }) {
   const base = "https://t100.husk.org/airports/", [eu, us] = [europe, t100].map((s) => new Set(s.split(" ")));
   return (code) => (eu.has(code) ? `${base}europe/${code}` : us.has(code) ? base + code : null);
 }
+
+// The flights this one continued from and as, under the same callsign after a landing (a diversion, or a through
+// flight): [{end: "prev" | "next", airport, t}], airport where the previous one began or the next one went ("?" if
+// unseen), t when the previous one was last seen or the next one first seen (UTC seconds).
+export function continuations({ continues }, row) {
+  if (!continues) return [];
+  return ["prev", "next"].flatMap((end) => continues[end].filter((c) => c[0] === row)
+    .map(([, airport, t]) => ({ end, airport, t })));
+}

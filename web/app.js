@@ -15,7 +15,7 @@
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
 import { findFlight, flightKey, partKey } from "./link.js";
-import { airportPages, altText, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
+import { airportPages, altText, continuations, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 import { dayPath, pathFor, routeName, split } from "./route.js";
 
@@ -1346,6 +1346,35 @@ function partLinks({ day, row }) {
     return [a];
   });
 }
+// links to the flights it continued from and as, under its callsign after a landing (a diversion, a through flight):
+// Continued from MCI, Continues to SFO. One on this day is selected in place, paused where it was first seen; one on
+// another day opens there like a part's link.
+function continueLinks({ day, row }) {
+  const { columns } = day.flights, name = columns.callsign?.[row], icao = columns.icao?.[row];
+  const region = split(day.name)[1];
+  return continuations(day.flights, row).flatMap(({ end, airport, t }) => {
+    const date = localDay(t, day.meta.tz), there = `${date}-${region}`;
+    if (!name || !icao || !state.names.includes(there)) return [];
+    const key = partKey(name, icao, t), when = timeText(t * 1000, day.meta.tz, state.dates, true);
+    const a = el("a", { href: partHref(`/${region}/${date}`, key),
+      title: end === "next" ? `Its next flight, first seen ${when}` : `Its previous flight, last seen ${when}` },
+    end === "next" ? "Continues to " : "Continued from ", code(airport));
+    a.dataset.flight = key;
+    if (there === day.name) {
+      a.onclick = (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+        const found = findFlight(day, key);
+        if (found === null || found === undefined) return;  // let the link load it
+        e.preventDefault();
+        const match = { day, row: found };
+        select(match, [match], [Infinity, Infinity]);
+        setPlaying(false);
+        state.T = Math.min(Math.max(state.sel.path.start, 0), day.meta.end - day.meta.start);
+      };
+    }
+    return [a];
+  });
+}
 function partHref(path, key) {
   const params = new URLSearchParams(location.search);
   for (const k of [...FILTERS, "data"]) params.delete(k);
@@ -1391,7 +1420,7 @@ function showCard() {
     card.append(list);
     return;
   }
-  const f = flightInfo(sel.day.flights, sel.row), parts = partLinks(sel);
+  const f = flightInfo(sel.day.flights, sel.row), parts = [...continueLinks(sel), ...partLinks(sel)];
   card.append(
     el("div", { className: "head" }, el("span", {}, callsign(f), f.type ? `, ${f.type}` : ""), close),
     el("div", {}, ...linkedRoute(f)), el("div", { id: "card-alt" }), el("div", { id: "card-seen" }),

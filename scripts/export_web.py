@@ -28,7 +28,11 @@ The output folder holds:
     flights-<h>.json   per flight: origin, dest, airline, type (indexes into the dictionaries beside them), callsign,
                        icao (the aircraft's address); with --links also links: {"regions": [names], "origin" and
                        "dest": [[row, index into regions, t], ...]}, the flights that began in or went on to another
-                       region and when they were first or last seen there (whole UTC seconds)
+                       region and when they were first or last seen there (whole UTC seconds); if the flights table
+                       has next_flight (flights.py), continues: {"next": [[row, airport, t], ...], "prev": [...]}, the
+                       flights that carried on under the same callsign after landing (a diversion, a through flight):
+                       where the next one went and when it was first seen, or where the previous one came from and
+                       when it was last seen
     chunk-NN-<h>.bin.gz  one per --chunk seconds, gzipped, little-endian:
                          uint32 leg_start[L]   first vertex of each leg in this chunk
                          int32  leg_flight[L]  row in flights.json, or -1
@@ -167,6 +171,23 @@ def flight_table(flights: pd.DataFrame) -> dict:
             [row, regions.index(r), int(t)]
             for row, (r, t) in enumerate(zip(flights[f"{end}_region"], flights[f"{end}_t"])) if isinstance(r, str)]
             for end in ("origin", "dest")}
+    if "next_dest" in flights:
+        out["continues"] = {end: [[row, code if isinstance(code, str) else "?", int(t)]
+                                  for row, (code, t) in enumerate(zip(flights[f"{end}_{a}"], flights[f"{end}_t"]))
+                                  if t == t]
+                            for end, a in (("next", "dest"), ("prev", "origin"))}
+    return out
+
+
+def continued(flights: pd.DataFrame, allf: pd.DataFrame) -> pd.DataFrame:
+    """flights with next_dest and next_t (when it was first seen), prev_origin and prev_t (when last seen), from the
+    whole flights table: the flights each continued as or from, which needn't be in this export."""
+    by_id = allf.set_index("flight_id")
+    out = flights.copy()
+    for end, col, t in (("next", "dest", "t0"), ("prev", "origin", "t1")):
+        ids = flights[f"{end}_flight"]
+        out[f"{end}_{col}"] = ids.map(by_id[col]).astype(object)
+        out[f"{end}_t"] = ids.map(by_id[t]).astype("float64")
     return out
 
 
@@ -453,10 +474,13 @@ def main(argv=None) -> None:
         pts = df[["source", "leg_id"]].merge(legs_map[["source", "leg_id", "flight_id"]], on=["source", "leg_id"], how="left")
         fid = pts["flight_id"].to_numpy(np.float64, na_value=np.nan)
         used = np.unique(fid[keep & np.isfinite(fid)]).astype(np.int64)
-        columns = ["flight_id", "origin", "dest", "airline", "type", "callsign", "icao"]
+        columns = ["flight_id", "origin", "dest", "airline", "type", "callsign", "icao", "t0", "t1", "next_flight",
+                   "prev_flight"]
         have = pq.read_schema(opts.flights).names
         allf = pd.read_parquet(opts.flights, columns=[c for c in columns if c in have])
         flights = allf.set_index("flight_id").loc[used].reset_index()
+        if "next_flight" in flights:
+            flights = continued(flights, allf)
         if opts.links:
             flights = apply_links(flights, pd.read_parquet(opts.links), opts.view)
         row = pd.Series(np.arange(len(used)), index=used)

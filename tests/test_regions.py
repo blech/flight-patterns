@@ -43,6 +43,8 @@ def test_redirects_cover_every_region():
     for name in REGIONS:
         assert (f"/{name}", "/index.html", "200") in rules, name
         assert (f"/{name}/*", "/index.html", "200") in rules, name
+    assert ("/diversions", "/index.html", "200") in rules
+    assert ("/diversions/*", "/index.html", "200") in rules
 
 
 def test_serve_routes_every_region():
@@ -52,6 +54,7 @@ def test_serve_routes_every_region():
     from region_config import REGIONS
     for name in REGIONS:
         assert serve.ROUTE.match(f"/{name}") and serve.ROUTE.match(f"/{name}/2026-12-10"), name
+    assert serve.ROUTE.match("/diversions") and serve.ROUTE.match("/diversions/us/2026-12-10/SFO")
     assert not serve.ROUTE.match("/about/")
 
 

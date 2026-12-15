@@ -45,6 +45,12 @@ The output folder holds:
                        after meta.start, negative before it, and a run is one piece of a path: where its leg
                        carries on into the day it repeats the day's own first or last vertex, so the two join.
                        From the folders given and --before, the UTC day before them
+    diversions-<h>.json  with --diversions (a CSV from diversions.py): the day's candidate diversions, for the
+                       player's /diversions pages: {"flights": [{row, level, reason, origin, expected, dest, landed
+                       (UTC seconds), next (row of the flight it continued as, or -1), holds}, ...] in order of
+                       landing, "clusters": {expected airport: {likely, possible, box (projected metres, round the
+                       flights' last hour and their onward flights), start (UTC seconds, an hour before the first
+                       landing)}}}
 <h> is the start of the file's SHA-1, so a day exported again never mixes with cached copies of its old files
 (meta.json lists the names; older exports named them chunk-NN.bin.gz and flights.json).
 --links (from link_flights.py) fills in airports seen only in another region's data; --linked-to is the newest UTC
@@ -202,6 +208,70 @@ def apply_links(flights: pd.DataFrame, links: pd.DataFrame, view: str) -> pd.Dat
         out[f"{end}_region"] = flights["flight_id"].map(mine[f"{end}_region"]).astype(object)
         out[f"{end}_t"] = flights["flight_id"].map(mine[f"{end}_t"])
     return out
+
+
+DIVERSION_LEAD_S = 3600  # a cluster's box covers each diverted flight's last hour, and its page starts this long
+                         # before the first landing
+MIN_BOX_M = 250_000      # rank_holds.MIN_WIDTH_KM: a cluster's box is at least this wide and high
+BOX_PAD = 0.15           # and padded by this share of its size on each side
+BOX_REACH_M = 600_000    # and covers only positions this near the expected airport (flights that turned back to a
+                         # far-off origin would otherwise stretch it across the continent)
+
+
+def diversions_table(csv: pd.DataFrame, flights: pd.DataFrame, fid: np.ndarray, x: np.ndarray, y: np.ndarray,
+                     t: np.ndarray, day: str | None = None) -> dict:
+    """The diversions.py candidates among this export's flights (those of the local day, if given): each matched to
+    its row by aircraft and the minute it was first seen, with the row of the flight it continued as (next_flight,
+    -1 if none or not in this export). Per expected airport, a cluster: how many of each level, a box (projected
+    metres) round the flights' last hour and their onward flights near the airport (where the onward flights landed,
+    or else the middle of the diversions' landings), and when its page starts (UTC seconds)."""
+    rows = pd.Series(np.arange(len(flights)), index=flights["flight_id"].to_numpy())
+    if day is not None:
+        csv = csv[csv["day"].astype(str) == day]
+    minute = pd.to_datetime(csv["t0"], format="%Y-%m-%dT%H:%MZ", utc=True, errors="coerce")
+    csv = csv.drop(columns=["t0", "t1", "callsign", "type"], errors="ignore").assign(
+        minute=((minute - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(minutes=1)).astype("Int64"))
+    f = flights.assign(row=np.arange(len(flights)), minute=(flights["t0"] // 60).astype("int64"))
+    m = csv.reset_index(drop=True).reset_index(names="line").merge(
+        f[["icao", "minute", "row", "t1", "flight_id", *(["next_flight"] if "next_flight" in f else [])]],
+        on=["icao", "minute"]).drop_duplicates("line").drop_duplicates("row").sort_values("t1")
+    out = []
+    for r in m.itertuples():
+        nxt = getattr(r, "next_flight", None)
+        nrow = int(rows.get(int(nxt), -1)) if nxt is not None and not pd.isna(nxt) else -1
+        out.append(dict(row=int(r.row), level=r.level, reason=r.reason, origin=r.origin, expected=r.expected,
+                        dest=r.dest, landed=int(r.t1), next=nrow, holds=int(getattr(r, "holds", 0) or 0)))
+    clusters = {}
+    for code in dict.fromkeys(d["expected"] for d in out):
+        mine = [d for d in out if d["expected"] == code]
+        sel = np.zeros(len(fid), dtype=bool)
+        ends, onward_ends = [], []
+        for d in mine:
+            this = fid == flights["flight_id"].iat[d["row"]]
+            sel |= this & (t >= d["landed"] - DIVERSION_LEAD_S) & (t <= d["landed"])
+            if this.any():
+                i = np.flatnonzero(this)[np.argmax(t[this])]
+                ends.append((x[i], y[i]))
+            if d["next"] >= 0:
+                nxt = fid == flights["flight_id"].iat[d["next"]]
+                sel |= nxt
+                if nxt.any():
+                    i = np.flatnonzero(nxt)[np.argmax(t[nxt])]
+                    onward_ends.append((x[i], y[i]))
+        if onward_ends or ends:
+            ax, ay = np.median(np.array(onward_ends or ends), axis=0)
+            sel &= np.hypot(x - ax, y - ay) <= BOX_REACH_M
+        box = None
+        if sel.any():
+            x0, x1, y0, y1 = x[sel].min(), x[sel].max(), y[sel].min(), y[sel].max()
+            w, h = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
+            pw, ph = max(w * (1 + 2 * BOX_PAD), MIN_BOX_M), max(h * (1 + 2 * BOX_PAD), MIN_BOX_M)
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            box = [round(cx - pw / 2), round(cy - ph / 2), round(cx + pw / 2), round(cy + ph / 2)]
+        clusters[code] = dict(likely=sum(d["level"] == "likely" for d in mine),
+                              possible=sum(d["level"] == "possible" for d in mine),
+                              box=box, start=min(d["landed"] for d in mine) - DIVERSION_LEAD_S)
+    return dict(flights=out, clusters=clusters)
 
 
 def chunks(tq, xq, yq, alt, leg, flight, start, chunk_s) -> list[dict]:
@@ -402,6 +472,8 @@ def main(argv=None) -> None:
     ap.add_argument("--before", type=Path, help="Parquet directory of the UTC day before the first, for the paths of "
                                                 "flights already in the air at the start (goes with --flights)")
     ap.add_argument("--links", type=Path, help="links table from link_flights.py (goes with --flights)")
+    ap.add_argument("--diversions", type=Path, help="CSV from diversions.py (goes with --flights): writes "
+                    "diversions-<h>.json for the player's /diversions pages")
     ap.add_argument("--linked-to", metavar="DATE", help="newest UTC day the links used, recorded in meta.json")
     ap.add_argument("--day", help="local date (YYYY-MM-DD), from --day-start to the same time next day")
     ap.add_argument("--day-start", default="03:00", help="local start time for --day (default 03:00)")
@@ -423,6 +495,8 @@ def main(argv=None) -> None:
     opts = ap.parse_args(argv)
     if opts.links and not opts.flights:
         ap.error("--links goes with --flights")
+    if opts.diversions and not opts.flights:
+        ap.error("--diversions goes with --flights")
 
     view, tz = view_and_tz(opts.view, None, None)
     transformer = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
@@ -466,7 +540,7 @@ def main(argv=None) -> None:
 
     # flight row per point: (source, converter leg_id) -> flight_id -> row in the exported table
     flight = np.full(len(df), -1, dtype=np.int64)
-    flights = ends = None
+    flights = ends = div = None
     if opts.flights:
         legs_path = opts.flights.with_name(opts.flights.stem + "_legs.parquet")
         timed = {"t0", "t1"} <= set(pq.read_schema(legs_path).names)
@@ -487,6 +561,9 @@ def main(argv=None) -> None:
         ok = np.isfinite(fid)
         flight[ok] = row.reindex(fid[ok].astype(np.int64)).fillna(-1).to_numpy(np.int64)
         log(f"{len(flights):,} flights; {(flight[keep] >= 0).mean():.1%} of vertices belong to one")
+        if opts.diversions:
+            div = diversions_table(pd.read_csv(opts.diversions), flights, fid, x, y, df["t"].to_numpy(), opts.day)
+            log(f"{len(div['flights']):,} diversions, at {len(div['clusters'])} expected airports")
         if timed:
             ends = path_ends([*([opts.before] if opts.before else []), *opts.parquet], legs_map, row, start, end,
                              categories, transformer, quant, opts.tolerance)
@@ -503,7 +580,7 @@ def main(argv=None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     # meta.json first: it names the files about to go, and a folder without one counts as unfinished
     for old in [out / "meta.json", *out.glob("chunk-*.bin.gz"), *out.glob("flights*.json"),
-                *out.glob("ends-*.bin.gz")]:
+                *out.glob("ends-*.bin.gz"), *out.glob("diversions-*.json")]:
         old.unlink(missing_ok=True)
     parts = chunks(tq, xq, yq, alt, lg, flight[sel], start, opts.chunk)
     chunk_meta, total = [], 0
@@ -530,6 +607,10 @@ def main(argv=None) -> None:
         name = content_name("ends", data, ".bin.gz")
         (out / name).write_bytes(data)
         meta["ends"] = dict(file=name, runs=ends["runs"], vertices=ends["vertices"], bytes=len(data))
+    if div is not None:
+        data = json.dumps(div, separators=(",", ":")).encode()
+        meta["diversions"] = content_name("diversions", data, ".json")
+        (out / meta["diversions"]).write_bytes(data)
     if opts.linked_to:
         meta["linked_to"] = opts.linked_to
     (out / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))

@@ -24,7 +24,11 @@ Picking this up in a new session? Read this first. It sits on the `diversions` b
 - Keep legs separate and link them (continuations), don't merge them.
 - adsb-geoparquet / overhead-routes: not replacing our parser (paths too thin, later); VRS routes as a fill for unknown ends is a possible later step (96.7% right, fills ~66% of unknown destinations).
 
-## Next (agreed direction, not started)
+## Diversions pages (started 2026-12-15, branch `worktree-diversions-page`)
+Built from `main` with `flight-continues`, `worktree-nearest-airport-fix` and `diversions` merged in (merging it brings all three). `export_web.py --diversions`, `web/diversions.js`, the `/diversions/...` routes and the player's diversions mode are in, with tests; CLAUDE.md (Browser player) describes them. Checked: unit tests, and an export of 18 Nov (`analysis/flights-us-2026-11-17-to-2026-11-19.parquet` in that worktree, rebuilt with continuations; `web/data/2026-11-18-us` there: 76 candidates at 35 airports, SFO 21 likely + 6 possible, box about 650 x 820 km). **Not yet seen running in a browser**: Chrome couldn't reach the dev server from that session. Open `python3 web/serve.py` in the worktree, then `/diversions/us/2026-11-18/SFO`.
+Still to do: look at it in Chrome and tune (framing, speed, list layout); an onward flight on the next local day (`next` is -1, the list says "flew on later"); update_web.py/the Action producing the CSV (needs ~2 weeks of flights tables); maybe a link from the ordinary card ("Diverted: see all of SFO's").
+
+## Next (agreed direction; first part now built, above)
 - Animate diversions with the player's own code on a separate address, `/diversions/<region>/<date>/<airport>`: same index.html/app.js; `web/_redirects`, `serve.py` and `route.js` learn the path; only the cluster's flights and their continuations drawn (filter lookup texture, others hidden not dimmed), framed on the cluster, starting an hour before the first diversion; a list of its flights instead of Filters. Data: a small diversions-<h>.json per export from diversions.py's CSV. Needs `flight-continues` merged first.
 - Perhaps later: Natural Earth 10m coastline when zoomed in (all zoomed views, separate change); render_movie.py with --groups for MP4s.
 

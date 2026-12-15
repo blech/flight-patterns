@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pathFor, routeName } from "../web/route.js";
+import { dayPath, pathFor, routeName } from "../web/route.js";
 
 // the index is sorted by name; Japan's newest (partial) day is dated a day ahead of the others'
 const NAMES = ["2026-12-12-europe", "2026-12-12-neasia", "2026-12-12-us", "2026-12-13-europe", "2026-12-13-neasia",
@@ -40,4 +40,27 @@ test("an address with a time or a flight names its day; otherwise the path stays
   }
   assert.equal(pathFor("/us/2026-12-13", day, true), "/us/2026-12-13");
   assert.equal(pathFor("/us/2026-12-13", day, false), "/us/2026-12-13");
+});
+
+test("/diversions/<region>/<date>/<airport>: a day's diversions to one airport; without it, all of the day's", () => {
+  assert.deepEqual(at("/diversions/us/2026-12-12/SFO"), { name: "2026-12-12-us", diversions: "SFO" });
+  assert.deepEqual(at("/diversions/us/2026-12-12/sfo/"), { name: "2026-12-12-us", diversions: "SFO" });
+  assert.deepEqual(at("/diversions/us/2026-12-12"), { name: "2026-12-12-us", diversions: "" });
+  assert.deepEqual(at("/diversions/europe"), { name: "2026-12-13-europe", diversions: "" });
+  assert.deepEqual(at("/diversions"), { name: "2026-12-13-us", diversions: "" });
+});
+
+test("diversions on a day not listed: the region's latest, still diversions", () => {
+  assert.deepEqual(at("/diversions/us/2020-01-01/SFO"),
+    { name: "2026-12-13-us", diversions: "", unlisted: true, path: "/diversions/us" });
+  assert.deepEqual(at("/diversions/world/2026-12-12"),
+    { name: "2026-12-13-us", diversions: "", unlisted: true, path: "/diversions" });
+});
+
+test("a diversions address keeps naming its day and airport", () => {
+  assert.equal(dayPath("2026-12-13-us", "SFO"), "/diversions/us/2026-12-13/SFO");
+  assert.equal(dayPath("2026-12-13-us", ""), "/diversions/us/2026-12-13");
+  assert.equal(dayPath("2026-12-13-us"), "/us/2026-12-13");
+  assert.equal(pathFor("/diversions/us", "2026-12-13-us", true, ""), "/diversions/us/2026-12-13");
+  assert.equal(pathFor("/diversions/us", "2026-12-13-us", false, ""), "/diversions/us");
 });

@@ -206,6 +206,26 @@ header h1 {
 #filters .hint { grid-column: 1 / -1; width: 0; min-width: 100%; }  /* wraps to the rows' width, doesn't set it */
 #display .row { grid-column: 2; display: flex; gap: 14px; padding: 2px 0; }  /* the Coastline and Grid switches */
 .hint { margin: 0; color: var(--muted); font-size: 11px; }
+/* the diversions pages' list: the clusters of a day, or one cluster's flights */
+#diversions { display: grid; gap: 6px; }
+#diversions[hidden] { display: none; }
+#diversions .code { font-family: "B612 Mono", monospace; }
+#div-head { display: flex; gap: 14px; align-items: baseline; color: #eee; }
+#div-head a, #div-list a { color: inherit; text-underline-offset: 3px; text-decoration-color: #888; }
+#div-head a:hover, #div-list a:hover { color: var(--accent); text-decoration-color: currentColor; }
+#div-list { display: grid; grid-template-columns: repeat(4, auto); max-height: 40vh; overflow-y: auto; }
+#div-list > * { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 12px; }
+#ui #div-list button {
+  min-height: 27px;
+  align-items: center;
+  text-align: left;
+  border-color: transparent;
+  background: none;
+  font-variant-numeric: tabular-nums;
+}
+#ui #div-list button:hover, #ui #div-list button:focus-visible { background: #1c1c20; border-color: #55555c; outline: none; }
+#ui #div-list button[aria-current] { color: #7cc7ff; }
+#div-list .muted, #div-head .muted { color: var(--muted); }
 
 /* ------------------------------------------------------------ overlays */
 

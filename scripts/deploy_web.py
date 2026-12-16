@@ -76,9 +76,12 @@ def sha1(data: bytes | Path) -> str:
     return hashlib.sha1(data.read_bytes() if isinstance(data, Path) else data).hexdigest()
 
 
+NOT_DAYS = {"holding"}  # folders under /data/ that are sections of the site, not a day's export
+
+
 def _day(path: str) -> str | None:
     m = DAY_RX.match(path)
-    return m.group(1) if m else None
+    return m.group(1) if m and m.group(1) not in NOT_DAYS else None
 
 
 def data_name(path: str) -> str | None:

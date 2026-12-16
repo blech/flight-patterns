@@ -70,6 +70,7 @@ LOOKBACK = timedelta(days=7)  # --live retries unpublished days this far before 
 REGION_TZ = {name: region_config.tz(name) for name in REGIONS}  # each region's local time zone
 DAY_START = region_config.DAY_START  # export_web's --day-start
 LINK_HOURS = 16  # a flight in the air when a local day ends can land this much later, in another region
+HOLDING_REGIONS = ("us", "europe")  # holding_web.HOLDING_REGIONS (this script needs no third-party packages)
 LIVE_BATCH = 4   # --live: most local days per batch; every region's Parquet (1.1 GB a UTC day) is on disk at once
 
 
@@ -271,9 +272,9 @@ def flights_table(region: str, folders: list[Path], opts, extra: tuple[str, ...]
 def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[str],
               extra: tuple[str, ...] = (), flights_extra: tuple[str, ...] = ()) -> list[str]:
     """One batch, each step for every region before the next: flights.py over span (with flights_extra),
-    link_flights.py over all the tables, then export_web.py (with extra) for each day in todo. Every region is
-    read and linked, whichever are exported. Returns the names of the data written (exports, and any basemap this
-    batch made)."""
+    link_flights.py over all the tables, then export_web.py (with extra) for each day in todo, and holding_web.py
+    after each whole day in HOLDING_REGIONS. Every region is read and linked, whichever are exported. Returns the
+    names of the data written (exports, any basemap this batch made, and "holding" if a holding day was written)."""
     def have(d: date, region: str) -> bool:
         return opts.dry_run or parquet_dir(d, region).exists()
 
@@ -298,6 +299,7 @@ def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[s
             failed.append(f"links {span[0]} to {span[-1]}")
 
     exported: list[str] = []
+    holding = False
     for region, run_days in todo.items():
         basemap = f"basemap-{region}.json.gz"
         had_basemap = (ROOT / "web" / "data" / basemap).exists()
@@ -320,8 +322,18 @@ def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[s
                 wrote = True
             else:
                 failed.append(f"{d}-{region}")
+                continue
+            if not partial and region in HOLDING_REGIONS:
+                if run(["uv", "run", "scripts/holding_web.py", "--region", region, "--day", str(d),
+                        "--flights", str(tables[region].relative_to(ROOT)),
+                        "--parquet", *[f"parquet/{x}-{region}" for x in u]], opts.dry_run):
+                    holding = True
+                else:
+                    failed.append(f"{d}-{region} (holding)")
         if wrote and not had_basemap and (ROOT / "web" / "data" / basemap).exists():
             exported.append(basemap)
+    if holding:
+        exported.append("holding")
     return exported
 
 
@@ -394,7 +406,7 @@ def live_run(opts, regions: list[str], failed: list[str]) -> list[str]:
 
 def deploy_cmd(target: str, exported: list[str]) -> list[str]:
     """deploy_web.py sending this run's exports and nothing else from web/data (the page alone if there are none)."""
-    only = [a for name in exported for a in ("--only", name)] or ["--no-data"]
+    only = [a for name in dict.fromkeys(exported) for a in ("--only", name)] or ["--no-data"]
     return ["uv", "run", "scripts/deploy_web.py", *(["--prod"] if target == "prod" else []), *only]
 
 

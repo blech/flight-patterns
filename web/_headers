@@ -8,3 +8,6 @@
 # A day's meta.json changes when a partial day is completed (its chunks and flights get new, content-based names)
 /data/*/meta.json
   Cache-Control: no-cache
+# The holding pages' record grows by a day each day; its day files, places and stills are content-named
+/data/holding/*/index.json
+  Cache-Control: no-cache

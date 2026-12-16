@@ -307,3 +307,20 @@ def test_build_completes_a_linked_partial_day_without_links(tmp_path):
     _linked_day(web, "d-us", None)
     _, blobs, _ = build(web, _day("d-us", chunks=16), ["d-us"], {"d-us"}, set(), live_linked={"d-us": "2026-12-09"})
     assert json.loads(blobs["/data/index.json"]) == {"datasets": ["d-us"], "partial": []}
+
+
+def test_build_sends_local_holding_and_keeps_the_live_holding_files(tmp_path):
+    # /data/holding/ is not a day: it has no meta.json, and it must neither be dropped nor replaced whole
+    import deploy_web
+    from deploy_web import build
+    assert deploy_web._day("/data/holding/us/index.json") is None
+    web = tmp_path / "web"
+    (web / "data" / "holding" / "us" / "days").mkdir(parents=True)
+    (web / "data" / "holding" / "us" / "index.json").write_text("{new}")
+    (web / "data" / "holding" / "us" / "days" / "d2-b.json").write_text("{d2}")
+    live = {**_day("a-us"), "/data/holding/us/index.json": "old", "/data/holding/us/days/d1-a.json": "d1"}
+    files, blobs, names = build(web, live, ["a-us"], set(), set(), only={"holding"})
+    assert names == ["a-us"]
+    assert files["/data/holding/us/days/d1-a.json"] == "d1"
+    assert "/data/holding/us/days/d2-b.json" in blobs and "/data/holding/us/index.json" in blobs
+    assert files["/data/holding/us/index.json"] != "old"

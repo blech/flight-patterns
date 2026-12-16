@@ -17,6 +17,16 @@ from pathlib import Path
 # region in regions.json
 REGIONS = json.loads((Path(__file__).resolve().parent / "regions.json").read_text())
 ROUTE = re.compile(rf"^/({'|'.join(map(re.escape, REGIONS))})(/[^?#]*)?(?:[?#].*)?$")
+HOLDING = re.compile(r"^/holding(/[^?#]*)?(?:[?#].*)?$")  # the holding pages are all holding/index.html
+
+
+def page_for(path: str) -> str | None:
+    """The page a single-page address is served by, as web/_redirects has Netlify do; None for any other path."""
+    if HOLDING.match(path):
+        return "/holding/index.html"
+    if ROUTE.match(path):
+        return "/index.html"
+    return None
 
 
 class NoCache(http.server.SimpleHTTPRequestHandler):
@@ -25,8 +35,9 @@ class NoCache(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def send_head(self):
-        if ROUTE.match(self.path) and not Path(self.translate_path(self.path)).is_file():
-            self.path = "/index.html"
+        page = page_for(self.path)
+        if page and not Path(self.translate_path(self.path)).is_file():
+            self.path = page
         return super().send_head()
 
 

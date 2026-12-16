@@ -68,6 +68,7 @@ def test_reprocessing_a_day_replaces_it(tmp_path):
     assert second["days"] == [day]
     assert list(second["files"]) == [day]
     assert second["areas"]["jfk"]["days"] == {day: [40.0, 2, 2, 20.0]}
+    assert len(second["areas"]["jfk"]["images"]) == 1
     assert first["files"][day] != second["files"][day]
     assert (tmp_path / "us" / second["files"][day]).exists()
 
@@ -84,6 +85,11 @@ def test_starts_from_the_live_index():
     assert got["files"]["d1"] == "days/d1-live.json" and got["files"]["d6"] == "days/d6-local!.json"
     assert got["areas"]["jfk"]["days"]["d2"] == [4.0, 1, 1, 1.0] and got["areas"]["jfk"]["days"]["d6"][0] == 6.0
     assert merge_index(None, local) == local and merge_index(live, None) == live
+    # an area only the local index has brings only the extra days' rows and images
+    local["areas"]["sfo"] = {"name": "S", "days": {"d2": [1, 1, 1, 1], "d6": [2, 1, 1, 1]},
+                             "images": {"d2": "img/d2.png", "d6": "img/d6.png"}}
+    got = merge_index(live, local)["areas"]["sfo"]
+    assert got["days"] == {"d6": [2, 1, 1, 1]} and got["images"] == {"d6": "img/d6.png"}
 
 
 def test_places_from_the_last_28_days(tmp_path):
@@ -114,6 +120,9 @@ def test_only_notable_areas_get_images(tmp_path):
     assert dayfile["areas"]["jfk"]["image"].startswith(f"img/{day}-jfk-")
     assert (tmp_path / "us" / dayfile["areas"]["jfk"]["image"]).exists()
     assert dayfile["areas"]["mia"]["image"] is None
+    # the index names each area's images, so an area's page needs no day files for its thumbnails
+    assert index["areas"]["jfk"]["images"] == {day: dayfile["areas"]["jfk"]["image"]}
+    assert index["areas"]["mia"]["images"] == {}
     top = dayfile["areas"]["jfk"]["top"][0]
     assert top["minutes"] == 70.0 and top["player"].startswith(f"/us/{day}?flight=AAL")
     assert len(dayfile["areas"]["jfk"]["holds"]) == 1 and dayfile["areas"]["jfk"]["holds"][0][5] == 18

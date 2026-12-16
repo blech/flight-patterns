@@ -12,3 +12,6 @@ https://flight-patterns.netlify.app/*  https://patterns.husk.org/:splat  301!
 /neasia/*   /index.html  200
 /world      /index.html  200
 /world/*    /index.html  200
+# The holding pages, /holding/<region>/<area>/<date>, are one page too
+/holding    /holding/index.html  200
+/holding/*  /holding/index.html  200

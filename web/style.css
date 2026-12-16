@@ -357,3 +357,48 @@ html.about body { overflow: visible; height: auto; }  /* the page scrolls, not b
 .about table { border-collapse: collapse; }
 .about th { text-align: left; font-weight: 600; padding: 3px 18px 3px 0; white-space: nowrap; color: #ddd; vertical-align: top; }
 .about td { padding: 3px 0; }
+
+/* ------------------------------------------------------------ holding pages (an about-style page) */
+.holding main { max-width: 760px; }
+.holding h2.title { font-size: 22px; margin-top: 0.6em; }
+.holding h3 { font-size: 15px; font-weight: 600; color: #ddd; margin: 1.6em 0 0.4em; }
+.holding .muted { color: var(--muted); }
+.holding .mono { font-family: "B612 Mono", ui-monospace, monospace; }
+.holding .n { text-align: right; font-variant-numeric: tabular-nums; }
+.holding table { width: 100%; }
+.holding table th, .holding table td { padding: 4px 10px 4px 0; vertical-align: middle; }
+.holding table thead th { color: var(--muted); font-weight: 400; font-size: 13px; border-bottom: 1px solid var(--line); }
+.holding table.figures { width: auto; }
+.holding table.figures th { color: #ddd; }
+.holding td.thumb { width: 96px; padding-right: 12px; }
+.holding td.thumb img { display: block; width: 96px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 3px; }
+.holding .regulars { columns: 2; padding-left: 1.1em; }
+.holding .chart svg, .holding .map svg { display: block; width: 100%; height: auto; }
+.holding .map svg { aspect-ratio: 680 / 420; background: #050506; border: 1px solid var(--line); border-radius: 4px; }
+.holding svg .bar { fill: var(--accent); opacity: 0.85; }
+.holding svg a:hover .bar { opacity: 1; fill: #ffd28a; }
+.holding svg .bar.zero { fill: var(--line); }
+.holding svg .usual { stroke: #ddd; stroke-dasharray: 4 3; stroke-width: 1; }
+.holding svg .axis { fill: var(--muted); font-size: 11px; }
+.holding svg .coast, .holding svg .states, .holding svg .runway { fill: none; vector-effect: non-scaling-stroke; }
+.holding svg .coast { stroke: #4a4a52; stroke-width: 1; }
+.holding svg .states { stroke: #2e2e34; stroke-width: 1; }
+.holding svg .runway { stroke: #8a8a92; stroke-width: 1.5; }
+.holding svg .spot { fill: var(--accent); fill-opacity: 0.35; stroke: var(--accent); stroke-width: 1;
+  vector-effect: non-scaling-stroke; }
+.holding svg .airport { fill: #ddd; }
+.holding svg .code { fill: #bbb; font-family: "B612 Mono", ui-monospace, monospace; }
+.holding .thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.holding .thumbs a { color: var(--text); text-decoration: none; font-size: 13px; }
+.holding .thumbs img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 3px;
+  margin-bottom: 4px; }
+.holding .still img { display: block; width: 100%; height: auto; border-radius: 4px; }
+.holding .daynav { display: flex; justify-content: space-between; margin: 0; }
+@media (max-width: 640px) {
+  .holding .regulars { columns: 1; }
+  .holding table.flights th:nth-child(6), .holding table.flights td:nth-child(6),
+  .holding table.flights th:nth-child(7), .holding table.flights td:nth-child(7) { display: none; }
+  .holding table.rank th:nth-child(5), .holding table.rank td:nth-child(5),
+  .holding table.rank th:nth-child(6), .holding table.rank td:nth-child(6) { display: none; }
+  .holding td.thumb, .holding td.thumb img { width: 64px; }
+}

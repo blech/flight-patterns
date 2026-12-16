@@ -72,3 +72,17 @@ def test_deploy_partial_chunks_by_region():
     assert partial_chunks("p-us") == range(16, 18)
     assert partial_chunks("2026-12-10-neasia") == range(6, 7)
     assert partial_chunks("2026-12-10-mars") == range(15, 24)  # a region regions.json doesn't list
+
+
+def test_holding_pages_are_one_page():
+    rules = {tuple(line.split()[:3]) for line in (ROOT / "web" / "_redirects").read_text().splitlines()
+             if line and not line.startswith("#")}
+    assert ("/holding", "/holding/index.html", "200") in rules
+    assert ("/holding/*", "/holding/index.html", "200") in rules
+    spec = importlib.util.spec_from_file_location("serve", ROOT / "web" / "serve.py")
+    serve = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(serve)
+    assert serve.page_for("/holding/us/jfk/2026-11-12") == "/holding/index.html"
+    assert serve.page_for("/holding") == "/holding/index.html"
+    assert serve.page_for("/us/2026-12-10?x=1") == "/index.html"
+    assert serve.page_for("/about/") is None and serve.page_for("/holding.js") is None

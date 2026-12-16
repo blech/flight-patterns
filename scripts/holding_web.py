@@ -14,8 +14,8 @@ Usage:
 
 Writes, under -o (web/data/holding)/<region>/:
   index.json            the record: processed days, each day's file, the places file, and per area (by the IATA code
-                        of its busiest airport, lower case) its name, time zone, position and per day
-                        [minutes, flights, peak, longest]. Starts from the live site's (--site), overlaid by local
+                        of its busiest airport, lower case) its name, time zone, position, per day
+                        [minutes, flights, peak, longest], and its stills by day. Starts from the live site's (--site), overlaid by local
                         days the site lacks, so a laptop run never drops days the Action published.
   days/<date>-<h>.json  per area: the measures, usual, score, landings and diverted, the image, the longest flights
                         (with player links) and every counted hold as [x, y, alt_min, alt_max, minutes, local hour]
@@ -122,10 +122,14 @@ def merge_index(live: dict | None, local: dict | None) -> dict | None:
     for d in extra:
         out["files"][d] = local["files"][d]
     for code, area in local["areas"].items():
-        mine = out["areas"].setdefault(code, {k: v for k, v in area.items() if k != "days"} | {"days": {}})
+        mine = out["areas"].setdefault(code, {k: v for k, v in area.items() if k not in ("days", "images")}
+                                       | {"days": {}, "images": {}})
+        mine.setdefault("images", {})
         for d in extra:
             if d in area["days"]:
                 mine["days"][d] = area["days"][d]
+            if d in area.get("images", {}):
+                mine["images"][d] = area["images"][d]
     return out
 
 
@@ -258,9 +262,13 @@ def process_day(region: str, day: str, holds: pd.DataFrame, flights: pd.DataFram
     index["files"][day] = name
     for area in index["areas"].values():
         area["days"].pop(day, None)
+        area.setdefault("images", {}).pop(day, None)
     for code, r in rows.items():
-        area = index["areas"].setdefault(code, {"name": r["name"], "tz": r["tz"], "x": None, "y": None, "days": {}})
+        area = index["areas"].setdefault(code, {"name": r["name"], "tz": r["tz"], "x": None, "y": None, "days": {},
+                                                "images": {}})
         area["name"], area["tz"] = r["name"], r["tz"]
+        if doc_areas[code]["image"]:
+            area["images"][day] = doc_areas[code]["image"]
         if (p := _area_point(code, airports)) is not None:
             x, y = tr.transform(p[1], p[0])
             area["x"], area["y"] = round(float(x)), round(float(y))

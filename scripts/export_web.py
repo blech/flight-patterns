@@ -241,7 +241,9 @@ def diversions_table(csv: pd.DataFrame, flights: pd.DataFrame, fid: np.ndarray, 
     for r in m.itertuples():
         nxt = getattr(r, "next_flight", None)
         nrow = int(rows.get(int(nxt), -1)) if nxt is not None and not pd.isna(nxt) else -1
-        origin = r.origin if isinstance(r.origin, str) else "?"  # first seen in the air (diversions.UNSEEN)
+        # first seen in the air (diversions.UNSEEN): the flights table may know it from another region (apply_links)
+        linked = flights["origin"].iat[int(r.row)] if "origin" in flights else None
+        origin = r.origin if isinstance(r.origin, str) else linked if isinstance(linked, str) else "?"
         out.append(dict(row=int(r.row), level=r.level, reason=r.reason, origin=origin, expected=r.expected,
                         dest=r.dest, landed=int(r.t1), next=nrow, holds=int(getattr(r, "holds", 0) or 0),
                         entered=None,

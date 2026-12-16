@@ -439,6 +439,14 @@ def test_diversions_say_when_each_entered_the_box_and_its_onward_flight_landed()
     assert f["onward_landed"] == 11000
 
 
+def test_diversion_origin_unseen_in_the_region_comes_from_the_linked_flights_table():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    csv["origin"] = [np.nan, "ATL"]
+    flights = flights.assign(origin=["LHR", None, "ATL"])  # as apply_links fills it in from another region
+    assert diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")["flights"][0]["origin"] == "LHR"
+
+
 def test_diversions_without_a_day_take_every_matched_flight():
     from export_web import diversions_table
     csv, flights, fid, x, y, t = _div_inputs()

@@ -1880,7 +1880,7 @@ function showDiversions() {
         showDiversions();
       } },
     el("span", {}, info.callsign ? code(info.callsign) : "No callsign"),
-    el("span", {}, code(f.origin), " → ", code(f.dest)),
+    el("span", {}, code(info.from), " → ", code(f.dest)),  // as the card has it (with origins found in other regions)
     el("span", { textContent: timeText(f.landed * 1000, d.meta.tz, state.dates) }),
     el("span", { className: "muted", textContent: f.reason === "returned" ? "returned"
       : f.next >= 0 ? "flew on" : f.level === "likely" ? "flew on later" : "possible" }));

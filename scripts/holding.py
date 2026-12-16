@@ -35,7 +35,7 @@ def counted(holds: pd.DataFrame, flights: pd.DataFrame) -> pd.DataFrame:
     m = m[(m["f_t0"] <= m["t0"] + 1) & (m["f_t1"] >= m["t1"] - 1)].drop_duplicates("_hold")
     m = m[m["category"].isin(AIRLINERS)]
     m = m[m["fcallsign"].fillna("").astype(str).str.strip().str.match(AIRLINE_CALLSIGN)]
-    o, d = m["origin"].fillna(""), m["dest"].fillna("")
+    o, d = m["origin"].astype(object).fillna(""), m["dest"].astype(object).fillna("")
     m = m[~((o != "") & (o == d))]
     return m.drop(columns=["_hold", "f_t0", "f_t1"]).reset_index(drop=True)
 

@@ -190,6 +190,15 @@ def holds_in_dir(path: str, index: int, params: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+DEFAULTS = dict(min_turn=360.0, max_loop_s=600.0, max_radius_km=15.0, min_radius_km=1.0, merge_gap_s=300.0,
+                max_step_s=60.0, max_climb_ft=3000.0)  # find_holds' defaults, as the command line has them
+
+
+def holds_for_dir(path: Path) -> pd.DataFrame:
+    """One converter output's holds with the default parameters."""
+    return holds_in_dir(str(path), 0, DEFAULTS)
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("parquet", type=Path, nargs="+", help="Parquet directories from traces_to_parquet.py")

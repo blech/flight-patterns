@@ -144,3 +144,10 @@ def test_cli_landing_cut_at_utc_midnight(tmp_path):
     out = tmp_path / "holds.parquet"
     main([str(tmp_path / "2026-11-12-us"), "-o", str(out)])
     assert pd.read_parquet(out).iloc[0].land_cut
+
+
+def test_holds_for_dir_uses_the_defaults(tmp_path):
+    from find_loops import holds_for_dir
+    write_parquet(tmp_path / "2026-11-12-us", racetrack(0, LAT, LON, 12000, 3, leg_id=7, icao="abc123"))
+    h = holds_for_dir(tmp_path / "2026-11-12-us")
+    assert len(h) == 1 and h["turns"].iloc[0] >= 2 and h["source"].iloc[0] == "2026-11-12-us"

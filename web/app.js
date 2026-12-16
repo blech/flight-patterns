@@ -18,7 +18,7 @@ import { findFlight, flightKey, partKey } from "./link.js";
 import { airportPages, altText, continuations, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 import { dayPath, pathFor, routeName, split } from "./route.js";
-import { divBox, divClusters, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
+import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -1963,6 +1963,12 @@ function overlays() {
   // ISO: always UTC, as 2026-11-13 19:35Z; otherwise the region's local time
   $("clock").textContent = state.dates === "iso" ? when.toISOString().slice(0, 16).replace("T", " ") + "Z"
     : clockFmt.format(when);
+  if (state.div) {
+    const n = divCounts(state.day.div, state.div.airport, state.div.possible, m.start + state.T);
+    const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+    set("div-diverted", `${n.diverted} diverted`);
+    set("div-continued", `${n.continued} continued`);
+  }
   const slider = $("time");
   if (document.activeElement !== slider) slider.value = Math.floor(state.T);
   slider.style.setProperty("--p", `${(100 * slider.value) / slider.max}%`);  // the played part of the track
@@ -2102,7 +2108,8 @@ function frame(now) {
     $("huskorg").querySelector("h1").textContent = "patterns.husk.org / diversions";
     $("toggle-filters").hidden = true;
     $("toggle-diversions").hidden = false;
-    $("planes").hidden = true;  // it counts every plane, not the few drawn
+    $("planes").hidden = true;  // it counts every plane, not the few drawn: a tally of the diversions instead
+    $("div-count").hidden = false;
     $("speed").value = "300";  // a cluster lasts an hour or two
     state.speed = 300;
     $("end").closest("label").hidden = true;  // playback stops when the last of them has landed (divStopT)

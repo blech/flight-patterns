@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { divBox, divClusters, divEnd, divFlights, divGroups, divRows, divStart } from "../web/diversions.js";
+import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "../web/diversions.js";
 
 // as export_web.py writes diversions-<h>.json
 const DIV = {
@@ -67,4 +67,13 @@ test("clusters grouped by how many diverted, biggest first", () => {
   assert.deepEqual(divGroups([c("JFK", 36), c("EWR", 30), c("LGA", 22), c("PHL", 9), c("ORD", 9), c("SFO", 2),
     c("BOS", 2), c("IAD", 1)]).map((g) => [g.n, g.clusters.map((x) => x.airport)]),
   [[36, ["JFK"]], [30, ["EWR"]], [22, ["LGA"]], [9, ["PHL", "ORD"]], [2, ["SFO", "BOS"]], [1, ["IAD"]]]);
+});
+
+test("the tally: shown flights landed elsewhere by a time, and of them those whose onward flight has landed", () => {
+  const div = { ...DIV, flights: DIV.flights.map((f) => ({ ...f, onward_landed: f.next >= 0 ? f.landed + 500 : null })) };
+  assert.deepEqual(divCounts(div, "SFO", false, 999), { diverted: 0, continued: 0 });
+  assert.deepEqual(divCounts(div, "SFO", false, 1000), { diverted: 1, continued: 0 });
+  assert.deepEqual(divCounts(div, "SFO", false, 3200), { diverted: 2, continued: 1 });
+  assert.deepEqual(divCounts(div, "SFO", true, 9999), { diverted: 3, continued: 2 });
+  assert.deepEqual(divCounts(div, "", false, 9999), { diverted: 3, continued: 3 });
 });

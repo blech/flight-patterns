@@ -239,9 +239,10 @@ header h1 {
   pointer-events: none;
   text-shadow: 0 0 3px #000;
 }
-#planes, #clock { bottom: 14px; font-size: 20px; font-variant-numeric: tabular-nums; }
-#planes { left: 18px; pointer-events: auto; }  /* so the two counts' titles show on hover */
-#planes span[title] { cursor: help; }
+#planes, #div-count, #clock { bottom: 14px; font-size: 20px; font-variant-numeric: tabular-nums; }
+#planes, #div-count { left: 18px; pointer-events: auto; }  /* so the counts' titles show on hover */
+#div-count[hidden] { display: none; }
+#planes span[title], #div-count span[title] { cursor: help; }
 #clock { right: 18px; }
 #ui input[aria-invalid] { border-color: #c0504d; }
 #status, #toast { top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 15px; }
@@ -361,7 +362,7 @@ kbd {
   #time { flex: 1 1 100%; width: auto; order: 10; }
   .bar.top { gap: 8px; }
   #ui select, #ui button, #ui .button { padding: 3px 5px; }
-  #planes, #clock { font-size: 15px; bottom: 40px; }
+  #planes, #div-count, #clock { font-size: 15px; bottom: 40px; }
   #credit { white-space: normal; width: 92vw; text-align: center; }
   #legend { bottom: 66px; width: 200px; }
   #card { left: 6px; right: 6px; bottom: 66px; max-width: none; }

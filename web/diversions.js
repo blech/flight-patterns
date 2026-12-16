@@ -63,3 +63,14 @@ export function divGroups(clusters) {
   }
   return groups;
 }
+
+// the running tally at time t (UTC seconds): how many of the flights shown had landed away from their airport, and how
+// many of those had then landed there on their onward flight
+export function divCounts(div, airport, possible, t) {
+  let diverted = 0, continued = 0;
+  for (const f of divFlights(div, airport, possible)) {
+    if (f.landed <= t) diverted++;
+    if (f.onward_landed !== null && f.onward_landed !== undefined && f.onward_landed <= t) continued++;
+  }
+  return { diverted, continued };
+}

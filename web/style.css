@@ -53,7 +53,10 @@ header h1 {
   margin: 0;
   padding: 0;
   padding-bottom: 9px;
+  transition: font-size 0.6s, line-height 0.6s, letter-spacing 0.6s;
 }
+/* with the controls hidden (H) or faded, the heading shrinks to the counter's and clock's size */
+body:has(#ui.hidden, #ui.idle) header h1 { font-size: 20px; line-height: 30px; letter-spacing: -0.02em; }
 
 /* ------------------------------------------------------------ controls */
 
@@ -328,6 +331,7 @@ kbd {
   /* one column: heading, tools, playback, the open panel */
   :root { --edge: 6px; }
   header h1 { font-size: 26px; }
+  body:has(#ui.hidden, #ui.idle) header h1 { font-size: 15px; line-height: 24px; }
   #ui { grid-template-columns: 1fr; grid-template-rows: var(--head) auto auto auto; }
   .bar { width: 100%; box-sizing: border-box; }
   .bar.top { grid-area: 2 / 1; justify-content: space-between; }

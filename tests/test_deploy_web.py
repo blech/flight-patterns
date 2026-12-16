@@ -307,3 +307,17 @@ def test_build_completes_a_linked_partial_day_without_links(tmp_path):
     _linked_day(web, "d-us", None)
     _, blobs, _ = build(web, _day("d-us", chunks=16), ["d-us"], {"d-us"}, set(), live_linked={"d-us": "2026-12-09"})
     assert json.loads(blobs["/data/index.json"]) == {"datasets": ["d-us"], "partial": []}
+
+
+def test_build_leaves_out_local_days_before_the_sites_first_unless_named(tmp_path, capsys):
+    # the site starts its coverage on a Monday; a laptop's earlier exports stay local unless asked for by name
+    from deploy_web import build
+    web = tmp_path / "web"
+    for name in ("2026-11-07-us", "2026-11-09-us", "2026-11-07-neasia"):
+        _local_day(web, name, 24, partial=False)
+    live = _day("2026-11-09-us")
+    files, blobs, names = build(web, live, ["2026-11-09-us"], set(), set())
+    assert names == ["2026-11-07-neasia", "2026-11-09-us"]  # no neasia live: nothing to start from
+    assert "2026-11-07-us" in capsys.readouterr().err
+    files, blobs, names = build(web, live, ["2026-11-09-us"], set(), set(), only={"2026-11-07-us"})
+    assert names == ["2026-11-07-us", "2026-11-09-us"]

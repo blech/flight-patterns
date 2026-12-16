@@ -150,6 +150,9 @@ def local_partial(paths: dict[str, Path]) -> set[str]:
     return out
 
 
+DATED = re.compile(r"^\d{4}-\d\d-\d\d-[a-z]+$")  # an export's name, <date>-<region>
+
+
 def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: set[str], remove: set[str],
           only: set[str] | None = None, live_linked: dict[str, str] | None = None):
     """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index.
@@ -173,6 +176,18 @@ def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: 
     for n in sorted(older):
         print(f"  leaving out local {n}: the site's copy has newer links to other regions", file=sys.stderr)
     stale |= older
+    # the site's coverage starts on a chosen day (a Monday) per region; a local export from before it stays local
+    # unless --only names it
+    first = {}
+    for n in live_names:
+        if DATED.match(n):
+            first[n[11:]] = min(first.get(n[11:], n[:10]), n[:10])
+    early = {n for n in {_day(p) for p in paths} - {None} - stale
+             if DATED.match(n) and n[:10] < first.get(n[11:], "") and not (only and n in only)}
+    for n in sorted(early):
+        print(f"  leaving out local {n}: it is before the site's first day ({first[n[11:]]}); --only {n} sends it",
+              file=sys.stderr)
+    stale |= early
     paths = {p: f for p, f in paths.items() if _day(p) not in stale}
     local_days = {_day(p) for p in paths} - {None}
     files = merge({p: sha1(f) for p, f in paths.items()}, live, remove)

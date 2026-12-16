@@ -75,7 +75,9 @@ def test_draw_ocean_bbox(tmp_path):
     assert img.shape == (200, 300, 3) and img.max() == 0
 
 
-def test_draw_missing_runway_file(tmp_path, capsys):
+def test_draw_missing_runway_file(tmp_path, capsys, monkeypatch):
+    import basemap
+    monkeypatch.setattr(basemap, "SNAPSHOT", tmp_path / "no-snapshot")
     img = _draw((-73.85, 40.6, -73.74, 40.67), ["runways"], aero=tmp_path / "missing.geojsonseq",
                 cache_dir=tmp_path)
     assert img.max() == 0
@@ -125,3 +127,20 @@ def test_labels_drawn_without_overlap():
             a, b = boxes[i], boxes[j]
             assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
     assert (np.asarray(img).sum(axis=2) < 500).sum() > 50
+
+
+def test_vendor_falls_back_to_ref(tmp_path):
+    from basemap import ROOT as BROOT, vendor_dir
+    assert vendor_dir(tmp_path / "missing") == BROOT / "ref" / "basemap"
+    assert vendor_dir(tmp_path) == tmp_path
+
+
+def test_runways_fall_back_to_the_snapshot(tmp_path):
+    from basemap import runways
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    inside, outside = [[-73.8, 40.63], [-73.79, 40.64]], [[2.5, 49.0], [2.6, 49.01]]
+    (snap / "runways-us.json").write_text(json.dumps([inside, outside]))
+    (snap / "runways-europe.json").write_text(json.dumps([outside]))
+    got = runways((-73.85, 40.6, -73.74, 40.67), tmp_path / "missing.geojsonseq", tmp_path / "cache", snapshot=snap)
+    assert got == [[tuple(p) for p in inside]]

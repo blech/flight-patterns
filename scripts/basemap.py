@@ -2,6 +2,8 @@
 
 Land: Natural Earth via world-atlas TopoJSON; states: us-atlas TopoJSON; both in ../t100/static/globe/vendor/.
 Runways: ../airportcity/build/aero.geojsonseq (OSM aeroway features), filtered by box and cached in analysis/runways/.
+Without those sibling projects (a GitHub Actions runner), ref/basemap/ stands in: the same TopoJSON files and, per
+region, the runways near its top airports (airport_snapshot.py --basemap writes them).
 """
 from __future__ import annotations
 
@@ -18,7 +20,15 @@ from PIL import Image, ImageDraw, ImageFont
 from style import FONT, THEMES
 
 ROOT = Path(__file__).resolve().parent.parent
-VENDOR = ROOT.parent / "t100" / "static" / "globe" / "vendor"
+SNAPSHOT = ROOT / "ref" / "basemap"
+
+
+def vendor_dir(sibling: Path) -> Path:
+    """The TopoJSON folder: the T-100 project's when it is there, else the committed snapshot."""
+    return sibling if sibling.exists() else SNAPSHOT
+
+
+VENDOR = vendor_dir(ROOT.parent / "t100" / "static" / "globe" / "vendor")
 LAND_50M, LAND_110M, STATES = VENDOR / "land-50m.json", VENDOR / "land-110m.json", VENDOR / "states-10m.json"
 AERO_PATH = ROOT.parent / "airportcity" / "build" / "aero.geojsonseq"
 RUNWAY_CACHE = ROOT / "analysis" / "runways"
@@ -97,13 +107,30 @@ def _cache_name(bbox) -> str:
     return "runways_" + "_".join(f"{v:.3f}" for v in bbox) + ".json"
 
 
-def runways(bbox, src: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE) -> list[list[tuple[float, float]]]:
-    """Runway centrelines (or outlines) with any vertex inside bbox."""
+def _snapshot_runways(bbox, snapshot: Path) -> list[list[tuple[float, float]]]:
+    w, s, e, n = bbox
+    out, seen = [], set()
+    for f in sorted(Path(snapshot).glob("runways-*.json")):
+        for ln in json.loads(f.read_text()):
+            key = tuple(map(tuple, ln))
+            if key not in seen and any(w <= x <= e and s <= y <= n for x, y in ln):
+                seen.add(key)
+                out.append([(float(x), float(y)) for x, y in ln])
+    return out
+
+
+def runways(bbox, src: Path = AERO_PATH, cache_dir: Path = RUNWAY_CACHE,
+            snapshot: Path | None = None) -> list[list[tuple[float, float]]]:
+    """Runway centrelines (or outlines) with any vertex inside bbox. Without src, the committed snapshot's runways
+    (only those near each region's top airports)."""
     cache = Path(cache_dir) / _cache_name(bbox)
     if cache.exists():
         return [[tuple(p) for p in ln] for ln in json.loads(cache.read_text())]
     src = Path(src)
     if not src.exists():
+        snapshot = SNAPSHOT if snapshot is None else snapshot
+        if list(Path(snapshot).glob("runways-*.json")):
+            return _snapshot_runways(bbox, snapshot)
         print(f"warning: runway source {src} not found; drawing no runways", file=sys.stderr)
         return []
     w, s, e, n = bbox

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["numpy", "pillow", "orjson"]
 # ///
 """Copy the parts of the T-100 project's databases that airports.py and flights.py read into two small SQLite
 files, ref/t100-snapshot.db and ref/t_avia-snapshot.db, committed so a machine without ../t100 (a GitHub Actions
@@ -11,6 +11,7 @@ which the player links to.
 Usage:
     uv run scripts/airport_snapshot.py        # from ../t100/t100.db and t_avia.db into ref/
     uv run scripts/airport_snapshot.py --pages-only   # just web/airport-pages.json
+    uv run scripts/airport_snapshot.py --basemap      # just ref/basemap/: coastlines and runways for stills
 
 Re-run when airports.US_YEAR or EUROPE_YEAR moves on; --pages-only when t100.husk.org has new airports.
 """
@@ -84,10 +85,42 @@ def make_snapshot(t100_db: Path, t_avia_db: Path, out_dir: Path) -> dict[str, in
     return counts
 
 
+BASEMAP_REGIONS = ("us", "europe")  # the regions holding_web.py renders stills for
+BASEMAP_FILES = ("land-50m.json", "land-110m.json", "states-10m.json")
+
+
+def basemap_snapshot(out_dir: Path, vendor: Path, aero: Path, near_km: float = 10.0, n: int = 100) -> dict[str, int]:
+    """Copy the TopoJSON files basemap.py reads and write runways-<region>.json: every runway line within near_km of
+    one of the region's top n airports, coordinates to 5 decimals. Returns lines written per region."""
+    import shutil
+    import basemap
+    import region_config
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name in BASEMAP_FILES:
+        shutil.copyfile(vendor / name, out_dir / name)
+    counts = {}
+    for region in BASEMAP_REGIONS:
+        near = [(a.code, a.lat, a.lon) for a in airports.major_airports(region, n=n)]
+        lines = [ln for ln in basemap.runways(tuple(region_config.REGIONS[region]["clip"]), aero)
+                 if basemap._near_any(ln, near, near_km)]
+        rounded = [[[round(x, 5), round(y, 5)] for x, y in ln] for ln in lines]
+        (out_dir / f"runways-{region}.json").write_text(json.dumps(rounded, separators=(",", ":")))
+        counts[region] = len(lines)
+    return counts
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pages-only", action="store_true", help="write web/airport-pages.json and not the snapshots")
+    ap.add_argument("--basemap", action="store_true", help="write ref/basemap/ (coastlines, runways) and nothing else")
     opts = ap.parse_args()
+    if opts.basemap:
+        import basemap
+        if basemap.VENDOR == basemap.SNAPSHOT or not basemap.AERO_PATH.exists():
+            sys.exit("needs ../t100/static/globe/vendor and ../airportcity/build/aero.geojsonseq")
+        for region, n in basemap_snapshot(basemap.SNAPSHOT, basemap.VENDOR, basemap.AERO_PATH).items():
+            print(f"runways-{region}.json: {n:,} lines")
+        return
     src_t100, src_avia = airports.T100_SOURCE, airports.T_AVIA_SOURCE
     if not (src_t100.exists() and src_avia.exists()):
         sys.exit(f"needs {src_t100} and {src_avia}")

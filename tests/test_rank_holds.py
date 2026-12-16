@@ -224,3 +224,21 @@ def test_bbox_at_least_250_km_wide():
     e = ev.iloc[0]
     kx = KM_PER_DEG * math.cos(math.radians((e.bbox_s + e.bbox_n) / 2))
     assert (e.bbox_e - e.bbox_w) * kx >= 249.9
+
+
+def test_event_window_follows_holders_to_landing():
+    from rank_holds import event_window
+    peak = t("2026-11-12", "18:10")
+    rows = []
+    for k, ac in enumerate("abc"):
+        h = hold(ac, t("2026-11-12", "18:00") + k * 60, 20)
+        h.update(land_t=t("2026-11-12", f"19:{k * 5:02d}"), land_lat=40.64, land_lon=-73.78, land_code="JFK",
+                 land_area="31703", land_cut=False)
+        rows.append(h)
+    w = pd.DataFrame(rows)
+    ev = event_window(w, peak, (40.64, -73.78), "31703")
+    assert ev["t_start"] == peak - 3600
+    assert ev["t_end"] == t("2026-11-12", "19:10")
+    assert ev["bbox_w"] < -73.78 < ev["bbox_e"] and ev["bbox_s"] < 40.64 < ev["bbox_n"]
+    assert ev["bbox_w"] < -73.6 < ev["bbox_e"] and ev["bbox_s"] < 40.9 < ev["bbox_n"]
+    assert ev["landings"] == {"JFK": 3} and ev["diverted"] == {}

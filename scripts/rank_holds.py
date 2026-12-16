@@ -240,6 +240,34 @@ def area_peaks(holds: pd.DataFrame, places_df: pd.DataFrame, days: list[str], da
     return out
 
 
+def event_window(w: pd.DataFrame, peak_t: float, airport: tuple[float, float] | None, area: str,
+                 window_s: float = 7200, cap_s: float = 10800, aspect: float | None = 16 / 9) -> dict:
+    """One area's event around peak_t, from w, its holds overlapping the first window_s (with land_t, land_lat,
+    land_lon, land_code, land_area, land_cut). The window starts window_s/2 before the peak and runs until every
+    aircraft in w has landed (at most cap_s after the peak, or the cap outright if a landing was cut at midnight);
+    the box covers the holds, the airport (lat, lon) and the landings. landings and diverted: {code: aircraft} that
+    landed inside and outside the area."""
+    t_end = peak_t + window_s / 2
+    last = w.sort_values("t1").drop_duplicates("icao", keep="last")
+    if "land_t" in last:
+        if last.get("land_cut", pd.Series(False, index=last.index)).fillna(False).astype(bool).any():
+            t_end = peak_t + cap_s
+        else:
+            t_end = min(max(t_end, float(last["land_t"].max())), peak_t + cap_s)
+    lats, lons = list(w["lat"]), list(w["lon"])
+    if airport:
+        lats.append(airport[0])
+        lons.append(airport[1])
+    landed = last[last["land_code"].notna()] if "land_code" in last else last.iloc[0:0]
+    lats += list(landed["land_lat"]) if len(landed) else []
+    lons += list(landed["land_lon"]) if len(landed) else []
+    bw, bs, be, bn = _bbox(lats, lons, aspect=aspect)
+    here = landed[landed["land_area"] == area]["land_code"].value_counts()
+    away = landed[landed["land_area"] != area]["land_code"].value_counts()
+    return dict(t_start=peak_t - window_s / 2, t_end=t_end, bbox_w=bw, bbox_s=bs, bbox_e=be, bbox_n=bn,
+                landings={str(c): int(n) for c, n in here.items()}, diverted={str(c): int(n) for c, n in away.items()})
+
+
 def events(places_df: pd.DataFrame, holds: pd.DataFrame, airports: list[Airport], days: list[str],
            window_s: float = 7200, top: int = 20, cap_s: float = 10800, aspect: float | None = 16 / 9,
            peaks: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -259,40 +287,23 @@ def events(places_df: pd.DataFrame, holds: pd.DataFrame, airports: list[Airport]
             busiest[a.area] = a
     rows = []
     for r in best.itertuples():
-        t_start, t_hold_end = r.peak_t - window_s / 2, r.peak_t + window_s / 2
-        w = holds[(area_of == r.area) & (holds["t1"] >= t_start) & (holds["t0"] <= t_hold_end)]
+        t_hold_end = r.peak_t + window_s / 2
+        w = holds[(area_of == r.area) & (holds["t1"] >= r.peak_t - window_s / 2) & (holds["t0"] <= t_hold_end)]
         main_place = int(w["place_id"].value_counts().idxmax())
         p = pl.loc[main_place]
-        # follow every aircraft that held to its landing, within the cap
-        last = w.sort_values("t1").drop_duplicates("icao", keep="last")
-        t_end = t_hold_end
-        if "land_t" in last:
-            if last.get("land_cut", pd.Series(False, index=last.index)).any():
-                t_end = r.peak_t + cap_s
-            else:
-                t_end = min(max(t_end, float(last["land_t"].max())), r.peak_t + cap_s)
-        lats, lons = list(w["lat"]), list(w["lon"])
         main_code = busiest[r.area].code if r.area in busiest else p["airport"]
         info = (busiest[r.area].lat, busiest[r.area].lon) if r.area in busiest else \
             (airport_info(main_code)[2:4] if airport_info(main_code) else None)
-        if info:
-            lats.append(info[0])
-            lons.append(info[1])
-        landed = last[last["land_code"].notna()] if "land_code" in last else last.iloc[0:0]
-        lats += list(landed["land_lat"]) if len(landed) else []
-        lons += list(landed["land_lon"]) if len(landed) else []
-        bw, bs, be, bn = _bbox(lats, lons, aspect=aspect)
-        here = landed[landed["land_area"] == r.area]["land_code"].value_counts()
-        away = landed[landed["land_area"] != r.area]["land_code"].value_counts()
+        win = event_window(w, r.peak_t, info, r.area, window_s, cap_s, aspect)
         other = above[(above["area"] == r.area) & (above["day"] != r.day)]["day"].nunique()
         rows.append(dict(region=p["region"], area=r.area, area_name=p["area_name"], place_id=main_place, day=r.day,
                          peak_t=r.peak_t, peak=int(r.peak), usual_peak=float(r.usual_peak), score=float(r.score),
-                         other_days_above=int(other), t_start=t_start, t_end=t_end,
-                         bbox_w=bw, bbox_s=bs, bbox_e=be, bbox_n=bn,
+                         other_days_above=int(other), t_start=win["t_start"], t_end=win["t_end"],
+                         bbox_w=win["bbox_w"], bbox_s=win["bbox_s"], bbox_e=win["bbox_e"], bbox_n=win["bbox_n"],
                          alt_min=float(w["alt_min"].min()), alt_max=float(w["alt_max"].max()),
                          airport=main_code, tz=p["tz"], lat=float(w["lat"].mean()), lon=float(w["lon"].mean()),
-                         landings=" · ".join(f"{c} {n}" for c, n in here.items()),
-                         diverted=" · ".join(f"{c} {n}" for c, n in away.items())))
+                         landings=" · ".join(f"{c} {n}" for c, n in win["landings"].items()),
+                         diverted=" · ".join(f"{c} {n}" for c, n in win["diverted"].items())))
     ev = pd.DataFrame(rows)
     if ev.empty:
         return ev

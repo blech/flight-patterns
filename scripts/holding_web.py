@@ -45,6 +45,7 @@ import region_config
 from airports import Airport, airport_info, major_airports
 from flightgeo import VIEWS, extent_for
 from holding import assign_areas, counted, day_rows, notable, usual
+from holding_index import merge_index
 from rank_holds import _leader_clusters, event_window, local_day
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,27 +111,6 @@ def empty_index(region: str) -> dict:
     _, _, extent = _region_geo(region)
     return {"version": 1, "region": region, "tz": region_config.tz(region), "extent": [round(v) for v in extent],
             "days": [], "files": {}, "places": None, "areas": {}}
-
-
-def merge_index(live: dict | None, local: dict | None) -> dict | None:
-    """The live index, plus the days only the local one has (with their rows and files)."""
-    if not live or not local:
-        return live or local
-    out = json.loads(json.dumps(live))
-    extra = [d for d in local["days"] if d not in set(live["days"])]
-    out["days"] = sorted(set(live["days"]) | set(extra))
-    for d in extra:
-        out["files"][d] = local["files"][d]
-    for code, area in local["areas"].items():
-        mine = out["areas"].setdefault(code, {k: v for k, v in area.items() if k not in ("days", "images")}
-                                       | {"days": {}, "images": {}})
-        mine.setdefault("images", {})
-        for d in extra:
-            if d in area["days"]:
-                mine["days"][d] = area["days"][d]
-            if d in area.get("images", {}):
-                mine["images"][d] = area["images"][d]
-    return out
 
 
 def _fetch(site: str, path: str) -> bytes | None:
@@ -274,7 +254,7 @@ def process_day(region: str, day: str, holds: pd.DataFrame, flights: pd.DataFram
             area["x"], area["y"] = round(float(x)), round(float(y))
         area["days"][day] = [r["minutes"], r["flights"], r["peak"], r["longest"]["minutes"]]
     index["areas"] = {c: v for c, v in index["areas"].items() if v["days"]}
-    index["places"] = write_places(region, index, out, day, site)
+    index["places"] = write_places(region, index, out, index["days"][-1], site)
     (root / "index.json").write_bytes(_dump(index))
     return doc
 

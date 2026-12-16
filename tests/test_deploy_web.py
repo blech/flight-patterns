@@ -324,3 +324,25 @@ def test_build_sends_local_holding_and_keeps_the_live_holding_files(tmp_path):
     assert files["/data/holding/us/days/d1-a.json"] == "d1"
     assert "/data/holding/us/days/d2-b.json" in blobs and "/data/holding/us/index.json" in blobs
     assert files["/data/holding/us/index.json"] != "old"
+
+
+def test_deploy_merges_the_live_holding_index_into_the_local_one(tmp_path):
+    # a laptop's index made before the Action published another day must not drop that day
+    from deploy_web import merge_live_holding
+    local_dir = tmp_path / "web" / "data" / "holding" / "us"
+    local_dir.mkdir(parents=True)
+    local = {"days": ["d1", "d2"], "files": {"d1": "L1", "d2": "L2"}, "places": "pl",
+             "areas": {"x": {"name": "X", "days": {"d1": [1], "d2": [2]}, "images": {}}}}
+    live = {"days": ["d1", "d3"], "files": {"d1": "V1", "d3": "V3"}, "places": "pv",
+            "areas": {"x": {"name": "X", "days": {"d1": [9], "d3": [3]}, "images": {"d3": "i3"}}}}
+    (local_dir / "index.json").write_text(json.dumps(local))
+    got = {}
+
+    def fetch(url):
+        got[url] = True
+        return json.dumps(live).encode()
+    merge_live_holding(tmp_path / "web", fetch, "https://site")
+    out = json.loads((local_dir / "index.json").read_text())
+    assert list(got) == ["https://site/data/holding/us/index.json"]
+    assert out["days"] == ["d1", "d2", "d3"] and out["files"]["d1"] == "L1" and out["files"]["d3"] == "V3"
+    assert out["areas"]["x"]["images"] == {"d3": "i3"} and out["places"] == "pv"

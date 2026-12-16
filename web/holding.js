@@ -65,15 +65,19 @@ async function front(only) {
     flown roughly level, in a few minutes and a few kilometres, by a flight on its way somewhere else; the figures
     count the minutes spent circling. <a href="/about#holding">More about the method</a>.</p>`];
   for (const region of only ? [only] : REGIONS) {
-    let ix;
+    // each region on its own: one missing file shouldn't blank the others
+    let ix, latest, dayFile;
     try {
       ix = await load(region);
+      latest = ix.days.at(-1);
+      dayFile = latest && await json(`${base(region)}/${ix.files[latest]}`);
     } catch {
+      dayFile = null;
+    }
+    if (!dayFile) {
       html.push(`<h2>${esc(regionNames[region] || region)}</h2><p>No holding data yet.</p>`);
       continue;
     }
-    const latest = ix.days.at(-1);
-    const dayFile = await json(`${base(region)}/${ix.files[latest]}`);
     const rows = rank(ix, dayFile).slice(0, TOP_ROWS);
     html.push(`<h2>${esc(regionNames[region] || region)}, ${day(latest)}</h2>`);
     html.push(`<table class="rank"><thead><tr><th></th><th>Area</th><th class="n">Held</th><th class="n">Usual</th>

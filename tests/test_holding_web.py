@@ -155,3 +155,25 @@ def test_missing_altitudes_and_airports_are_null(tmp_path):
     area = json.loads((tmp_path / "us" / index["files"][day]).read_text())["areas"]["jfk"]
     assert area["top"][0]["origin"] is None and area["top"][0]["alt_min"] is None
     assert area["holds"][0][2] is None
+
+
+def test_places_run_to_the_newest_day_when_an_older_one_is_redone(tmp_path):
+    for k in range(1, 6):
+        run_day(tmp_path, f"2026-11-0{k}", holds_at(f"2026-11-0{k}", AIRPORTS[0], 2, 10))
+    index = run_day(tmp_path, "2026-11-02", holds_at("2026-11-02", AIRPORTS[0], 1, 10))
+    places = json.loads((tmp_path / "us" / index["places"]).read_text())
+    assert places["to"] == "2026-11-05"
+
+
+def test_merge_index_primary_wins_and_places_follow_the_newest_day():
+    from holding_index import merge_index
+    a = {"days": ["d1", "d3"], "files": {"d1": "a1", "d3": "a3"}, "places": "pa",
+         "areas": {"x": {"name": "X", "days": {"d1": [1], "d3": [3]}, "images": {}}}}
+    b = {"days": ["d1", "d2"], "files": {"d1": "b1", "d2": "b2"}, "places": "pb",
+         "areas": {"x": {"name": "X", "days": {"d1": [10], "d2": [20]}, "images": {}}}}
+    m = merge_index(a, b)
+    assert m["days"] == ["d1", "d2", "d3"] and m["files"] == {"d1": "a1", "d2": "b2", "d3": "a3"}
+    assert m["areas"]["x"]["days"] == {"d1": [1], "d2": [20], "d3": [3]} and m["places"] == "pa"
+    b["days"].append("d4")
+    b["files"]["d4"] = "b4"
+    assert merge_index(a, b)["places"] == "pb"   # the secondary has the newest day

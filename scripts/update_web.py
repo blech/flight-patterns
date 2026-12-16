@@ -186,12 +186,15 @@ def published_by_region(names: list[str]) -> dict[str, set[date]]:
 
 def plan_live(published: dict[str, set[date]], partial: dict[str, set[date]], newest_utc: date,
               regions: list[str], days: tuple[date, date] | None, max_days: int, force: bool,
-              linked: dict[str, dict[date, date]] | None = None) -> dict[str, list[Due]]:
+              linked: dict[str, dict[date, date]] | None = None,
+              holding: dict[str, set[date]] | None = None) -> dict[str, list[Due]]:
     """Local days to export per region, earliest first, at most max_days: whole where UTC day D+1 is out, partial
     for D = newest_utc. Without days: from a week before the newest published day, every day not published whole
     (a partial day is left alone until it can be completed). With days: that range, skipping days published whole
     (or partial days that would stay partial) unless force. With linked (per region, the newest UTC day each day's
-    links used), a whole day linked less far than link_day, or not at all, counts as unpublished once that is out."""
+    links used), a whole day linked less far than link_day, or not at all, counts as unpublished once that is out.
+    With holding (per region, the days in the live holding index), a whole day of a HOLDING_REGIONS region missing
+    from it counts as unpublished too, so a day whose holding failed is done again (once the region has any)."""
     out = {}
     for region in regions:
         pub = published.get(region, set())
@@ -200,6 +203,9 @@ def plan_live(published: dict[str, set[date]], partial: dict[str, set[date]], ne
             to = linked.get(region, {})
             complete = {d for d in complete
                         if link_day(region, d) > newest_utc or to.get(d, date.min) >= link_day(region, d)}
+        held = (holding or {}).get(region)
+        if region in HOLDING_REGIONS and held:
+            complete = {d for d in complete if d in held}
         if days:
             first, last = days
             cand = [first + k * DAY for k in range((last - first).days + 1)]
@@ -380,7 +386,8 @@ def live_run(opts, regions: list[str], failed: list[str]) -> list[str]:
     if opts.days:
         listed = releases.parse_days(opts.days)
         days_range = (min(listed), max(listed))
-    plan = plan_live(published, partial, newest, regions, days_range, opts.max_days, opts.force, linked)
+    holding = {r: livesite.holding_days(r) for r in regions if r in HOLDING_REGIONS}
+    plan = plan_live(published, partial, newest, regions, days_range, opts.max_days, opts.force, linked, holding)
     for region, days in plan.items():
         if days:
             print(f"{region}: exporting {describe(days)}", file=sys.stderr)

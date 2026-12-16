@@ -153,6 +153,22 @@ def local_partial(paths: dict[str, Path]) -> set[str]:
     return out
 
 
+def merge_live_holding(web: Path, fetch, site: str) -> None:
+    """Merge each live holding index into the local one before it is sent (local days win, live-only days are kept),
+    so a laptop's index made before the Action published another day doesn't drop that day."""
+    from holding_index import merge_index
+    for path in sorted((web / "data" / "holding").glob("*/index.json")):
+        url = f"{site}/data/holding/{path.parent.name}/index.json"
+        try:
+            live = json.loads(fetch(url))
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            continue
+        merged = merge_index(json.loads(path.read_text()), live)
+        path.write_text(json.dumps(merged, separators=(",", ":")))
+
+
 def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: set[str], remove: set[str],
           only: set[str] | None = None, live_linked: dict[str, str] | None = None):
     """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index.
@@ -298,6 +314,8 @@ def main(argv=None) -> None:
     if opts.no_data and opts.only:
         ap.error("--no-data and --only don't go together")
     remove = set(opts.remove)
+    if not opts.no_data and (not opts.only or "holding" in opts.only):
+        merge_live_holding(opts.web, livesite.fetch, livesite.SITE_URL)
     client = Netlify(*credentials())
     live = client.live_files()
     doc = livesite.live_doc()

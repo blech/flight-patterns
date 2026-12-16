@@ -32,6 +32,18 @@ def live_doc(base: str = SITE_URL) -> dict:
             "partial": set(data.get("partial", [])), "linked": dict(data.get("linked", {}))}
 
 
+def holding_days(region: str, base: str = SITE_URL) -> set:
+    """The local days (dates) the live holding index of a region has processed; empty if it has none yet."""
+    from datetime import date
+    try:
+        doc = json.loads(fetch(f"{base}/data/holding/{region}/index.json"))
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        return set()
+    return {date.fromisoformat(d) for d in doc.get("days", [])}
+
+
 def live_listing(base: str = SITE_URL) -> tuple[list[str], set[str]]:
     """Export names the live data/index.json lists, and those of them still partial (([], set()) if the site has
     none yet)."""

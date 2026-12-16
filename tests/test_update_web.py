@@ -426,6 +426,7 @@ def _live(monkeypatch, root, newest, doc, **kw):
     import update_web
     cmds, failed = _runner(monkeypatch, root), []
     monkeypatch.setattr(livesite, "live_doc", lambda: doc)
+    monkeypatch.setattr(livesite, "holding_days", lambda region: kw.pop("holding", {}).get(region, set()))
     monkeypatch.setattr(releases, "newest_published", lambda today: newest)
     regions = kw.pop("regions", list(REGIONS))
     return update_web.live_run(_opts(**kw), regions, failed), cmds, failed
@@ -509,3 +510,18 @@ def test_holding_regions_match():
     import holding_web
     import update_web
     assert update_web.HOLDING_REGIONS == holding_web.HOLDING_REGIONS
+
+
+def test_plan_live_redoes_whole_days_missing_from_holding():
+    # a day whose export went up but whose holding_web.py failed is exported again, so holding gets another go
+    from update_web import plan_live
+    pub = {r: days("2026-11-12", "2026-12-09") for r in ("us", "neasia")}
+    whole = days("2026-11-12", "2026-12-08")
+    linked = {r: to_next(whole) for r in ("us", "neasia")}
+
+    def plan(holding):
+        return plan_live(pub, {}, date(2026, 12, 9), ["us", "neasia"], None, 14, False, linked, holding)
+    japan = [(date(2026, 12, 10), True)]   # its newest partial day, as ever: Japan has no holding
+    assert plan({"us": set(whole) - {date(2026, 12, 5)}}) == {"us": [(date(2026, 12, 5), False)], "neasia": japan}
+    # a region with no holding published yet is left to a back-fill; regions without holding aren't affected
+    assert plan({"us": set(), "neasia": {date(2026, 12, 1)}}) == {"us": [], "neasia": japan}

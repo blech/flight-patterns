@@ -16,6 +16,7 @@
 
 import { findFlight, flightKey, partKey } from "./link.js";
 import { airportPages, altText, continuations, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
+import { ALT_STEP, ALT_TOP, band, bandParam, bandText, parseBand } from "./band.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 import { dayPath, pathFor, routeName, split } from "./route.js";
 import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
@@ -78,7 +79,7 @@ const state = {
   // meta and flights are the current day's; days holds every loaded day (previous, current, next) in time order
   dates: "text",  // "text" (Fri, 20 Nov 2026; 2:35 PM) or "iso" (2026-11-20; 14:35)
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
-  center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", end: "loop",
+  center: [0, 0], zoom: 1, fit: 1, filterActive: false, others: "dim", colour: "single", end: "loop",
   basemap: null, coast: true, runways: "major", grid: false,
   // the clicked flight: {day, row, path, have, matches (all the click found), at (where, in metres), view ("flight" or "others")};
   // and one pointed at in the card's list: {day, row, path, have}
@@ -131,6 +132,7 @@ uniform vec2 u_center;   // metres
 uniform vec2 u_scale;    // clip units per metre
 uniform float u_t0;      // chunk start, seconds after the export's start
 uniform bool u_filter;
+uniform bool u_byFlight;  // a filter on flights (route, airline, ...): the lookup texture says which; else all of them
 uniform highp usampler2D u_sel;
 out float v_t;
 out float v_alt;
@@ -141,7 +143,9 @@ void main() {
   gl_Position = vec4((m - u_center) * u_scale, 0.0, 1.0);
   v_t = u_t0 + a_t;
   v_sel = 0.0;
-  if (u_filter && a_flight != 0xffffffffu) {
+  if (u_filter && !u_byFlight) {
+    v_sel = 1.0;
+  } else if (u_filter && a_flight != 0xffffffffu) {
     v_sel = float(texelFetch(u_sel, ivec2(int(a_flight % ${SEL_W}u), int(a_flight / ${SEL_W}u)), 0).r);
   }
 }`, `#version 300 es
@@ -150,17 +154,20 @@ uniform float u_T;
 uniform float u_trail;
 uniform float u_fade;
 uniform bool u_filter;
-uniform bool u_only;     // draw only the selection (a diversions page), not the rest dimmed
+uniform vec2 u_band;     // the altitude band, thousands of feet (the whole range without one)
+uniform bool u_only;     // draw only the selection, not the rest dimmed
 in float v_t;
 in float v_alt;
 flat in float v_sel;
 out vec4 o;
 void main() {
   float age = u_T - v_t;
-  if (age < 0.0 || age > u_trail || (u_only && v_sel < 0.5)) discard;
+  // a selected flight counts only inside the band, at the altitude interpolated here, so trails clip at its edges
+  bool sel = v_sel > 0.5 && v_alt >= u_band.x && v_alt <= u_band.y;
+  if (age < 0.0 || age > u_trail || (u_only && !sel)) discard;
   float w = pow(1.0 - age / u_trail, u_fade);
   // B: weighted altitude of whatever gets colour by altitude (selected flights, or everything with no filter)
-  if (v_sel > 0.5) o = vec4(0.0, w, w * v_alt, 0.0);
+  if (sel) o = vec4(0.0, w, w * v_alt, 0.0);
   else o = vec4(w, 0.0, u_filter ? 0.0 : w * v_alt, 0.0);
 }`);
 
@@ -331,12 +338,17 @@ function writePath(name, how) {
   history[how === "push" ? "pushState" : "replaceState"](null, "", address(dayPath(name, divPath()), params, location.hash));
 }
 
-// Same rules as flights.select_flights: route is either direction; every field given must match.
+// Same rules as flights.select_flights: route is either direction; every field given must match. The altitude band
+// (altBand) applies to each point of a trail, not to flights: the shader and pickAt test it.
 function applyFilters() {
   const form = new FormData($("filters"));
   const f = Object.fromEntries([...form.entries()].map(([k, v]) => [k, v.trim()]));
   const params = new URLSearchParams(location.search);
   for (const k of FILTERS) f[k] ? params.set(k, f[k].toUpperCase()) : params.delete(k);
+  altBand = showBand();
+  altBand ? params.set("alt", bandParam(altBand)) : params.delete("alt");
+  state.others = $("others").value;
+  state.others === "hide" ? params.set("others", "hide") : params.delete("others");
   writeQuery(params);
 
   filterSpec = FILTERS.some((k) => f[k]) ? f : null;
@@ -345,11 +357,29 @@ function applyFilters() {
   showSelection();
 }
 
-let filterSpec = null;
+let filterSpec = null;  // the flight fields, or null
+let altBand = null;     // [low, high] feet (high Infinity for no ceiling), or null
+
+// the band as the sliders have it, shown on their track and in the readout
+function showBand() {
+  const lo = Number($("alt-lo").value), hi = Number($("alt-hi").value);
+  const track = $("alt-track");
+  track.style.setProperty("--lo", `${(100 * lo) / ALT_TOP}%`);
+  track.style.setProperty("--hi", `${(100 * hi) / ALT_TOP}%`);
+  track.classList.toggle("lo-top", lo > ALT_TOP / 2);
+  const b = band(lo, hi);
+  $("alt-out").value = bandText(b);
+  return b;
+}
+
+// a filter on flights that the current day can apply (it needs the day's flights table); a diversions page is one
+const byFlight = () => !!((filterSpec || state.div) && state.day && state.day.flights);
+// other traffic not drawn at all: Other traffic set to Hidden while a filter is on
+const hideOthers = () => state.filterActive && state.others === "hide";
 
 function showSelection() {
   const d = state.day;
-  state.filterActive = !!((filterSpec || state.div) && d && d.flights);
+  state.filterActive = byFlight() || !!altBand;
   // a route needs both ends: outline the box until it has them
   const route = $("filters").elements.route;
   const bad = route.value.trim() !== "" && route.value.split("-").length !== 2;
@@ -1168,7 +1198,7 @@ function pickAt(sx, sy, radiusPx) {
   const mPerPx = (window.devicePixelRatio || 1) / pxPerMetre();
   const at = screenToWorld(sx, sy);
   return state.days.filter((d) => d.meta && d.flights).flatMap((d) => candidates(d, dayT(d), at, {
-    mPerPx, radiusPx, trail: TRAIL_S, accept: state.filterActive ? (row) => d.mask[row] === 1 : undefined,
+    mPerPx, radiusPx, trail: TRAIL_S, accept: byFlight() ? (row) => d.mask[row] === 1 : undefined, band: altBand,
   })).sort((a, b) => a.score - b.score);
 }
 
@@ -1324,7 +1354,7 @@ for (const ev of ["pointermove", "pointerdown", "pointerup", "pointerleave"]) ca
 
 function checkHover(now) {
   const on = mouse && !ui.classList.contains("hidden");
-  const key = on ? [mouse.x, mouse.y, state.T, ...state.center, state.zoom, JSON.stringify(filterSpec),
+  const key = on ? [mouse.x, mouse.y, state.T, ...state.center, state.zoom, JSON.stringify(filterSpec), bandParam(altBand),
     ...state.days.map((d) => d.name + d.have)].join() : "";
   if (key === hover.key || (on && now - hover.at < HOVER_MS)) return;
   hover = { at: now, key };
@@ -1721,6 +1751,15 @@ function checkIdle(now) {
   else if (now - lastActive > IDLE_MS) ui.classList.add("idle");
 }
 
+// the band's thumbs can't cross: the one moved stops a step short of the other
+for (const [id, other, sign] of [["alt-lo", "alt-hi", -1], ["alt-hi", "alt-lo", 1]]) {
+  $(id).addEventListener("input", () => {
+    const v = Number($(id).value), o = Number($(other).value);
+    if (sign * (v - o) < ALT_STEP) $(id).value = o + sign * ALT_STEP;
+    showBand();
+  });
+}
+
 let filterTimer = 0;
 $("filters").addEventListener("input", () => {
   clearTimeout(filterTimer);
@@ -1763,8 +1802,8 @@ window.addEventListener("keydown", (e) => {
   } else if (e.code === "Space") {
     e.preventDefault();
     togglePlay();
-  } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
-    e.preventDefault();
+  } else if ((e.code === "ArrowRight" || e.code === "ArrowLeft") && !e.target.closest(".band-track")) {
+    e.preventDefault();  // (the altitude band's thumbs step with the arrows themselves)
     state.T += e.code === "ArrowRight" ? 300 : -300;
     noteView();
   }
@@ -1991,7 +2030,9 @@ function draw() {
   gl.uniform1f(trails.u.u_trail, TRAIL_S);
   gl.uniform1f(trails.u.u_fade, FADE);
   gl.uniform1i(trails.u.u_filter, state.filterActive ? 1 : 0);  // used by both stages
-  gl.uniform1i(trails.u.u_only, state.div ? 1 : 0);
+  gl.uniform1i(trails.u.u_byFlight, byFlight() ? 1 : 0);
+  gl.uniform2f(trails.u.u_band, altBand ? altBand[0] / 1000 : -1, altBand && altBand[1] !== Infinity ? altBand[1] / 1000 : 1e6);
+  gl.uniform1i(trails.u.u_only, state.div || hideOthers() ? 1 : 0);  // a diversions page draws only its flights
   gl.activeTexture(gl.TEXTURE0);
   gl.uniform1i(trails.u.u_sel, 0);
   // every loaded day, each at the current time in its own clock (the previous day's last trails, the next's first)
@@ -2083,6 +2124,12 @@ function frame(now) {
   for (const k of FILTERS) {
     if (params.get(k) && !divPage) $("filters").elements[k].value = params.get(k);
   }
+  const linkBand = parseBand(params.get("alt"));
+  if (linkBand) {
+    $("alt-lo").value = linkBand[0];
+    $("alt-hi").value = linkBand[1] === Infinity ? ALT_TOP : linkBand[1];
+  }
+  if (params.get("others") === "hide") $("others").value = "hide";
   setColour(params.get("colour"));
   const noMap = params.get("map") === "0";
   setMapLayers({
@@ -2115,6 +2162,10 @@ function frame(now) {
     $("end").closest("label").hidden = true;  // playback stops when the last of them has landed (divStopT)
     setEnd("stop", false);
     togglePanel($("toggle-diversions"), $("diversions"), true);
+    // the Filters panel is hidden here, so a band from the link would clip the trails with no way to undo it
+    $("alt-lo").value = 0;
+    $("alt-hi").value = ALT_TOP;
+    altBand = showBand();
   }
   if (!names.includes(name)) names.push(name);  // ?data= naming a local export the index doesn't list
   state.names = names;
@@ -2125,7 +2176,7 @@ function frame(now) {
   await regions;
   fillMenus();
   showDay(name);
-  if (FILTERS.some((k) => params.get(k))) togglePanel($("toggle-filters"), $("filters"), true);
+  if (!state.div && (FILTERS.some((k) => params.get(k)) || linkBand)) togglePanel($("toggle-filters"), $("filters"), true);
   resize();
   requestAnimationFrame(frame);
   // start mid-morning, when the sky is filling up; a link with a time (#1435, or the old ?t=1435) opens paused there

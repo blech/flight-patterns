@@ -204,7 +204,58 @@ body:has(#ui.hidden, #ui.idle) header h1 { font-size: 20px; line-height: 30px; l
   grid-template-columns: subgrid;
   column-gap: 10px;
 }
-#filters input, #display select { min-width: 0; width: 100%; box-sizing: border-box; }
+#filters input, #filters select, #display select { min-width: 0; width: 100%; box-sizing: border-box; }
+/* the altitude band: two range inputs on one track, only their thumbs taking the pointer; --lo and --hi (percent)
+   fill the chosen span */
+#filters .band-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 10px; align-items: center; }
+#filters .band { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+#filters .band output { color: var(--muted); font-size: 11px; }
+.band-track {
+  position: relative;
+  height: 20px;
+  background: linear-gradient(to right, #4a4a52 var(--lo, 0%), #b8b8c0 var(--lo, 0%), #b8b8c0 var(--hi, 100%),
+    #4a4a52 var(--hi, 100%)) center / 100% 4px no-repeat;
+  border-radius: 2px;
+}
+#ui .band-track input {
+  -webkit-appearance: none;
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  pointer-events: none;
+}
+#ui .band-track.lo-top #alt-lo { z-index: 1; }  /* both thumbs at the top: the floor is the one that can move */
+#ui .band-track input::-webkit-slider-runnable-track { height: 4px; background: transparent; }
+#ui .band-track input::-moz-range-track { height: 4px; background: transparent; }
+#ui .band-track input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  pointer-events: auto;
+  cursor: pointer;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: #f2f2f2;
+  border: none;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.5);
+}
+#ui .band-track input::-moz-range-thumb {
+  pointer-events: auto;
+  cursor: pointer;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #f2f2f2;
+  border: none;
+}
+#ui .band-track input:focus-visible { outline: none; }
+#ui .band-track input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--accent); }
+#ui .band-track input:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--accent); }
 #filters #clear { grid-column: 2; justify-self: start; }
 #filters .hint { grid-column: 1 / -1; width: 0; min-width: 100%; }  /* wraps to the rows' width, doesn't set it */
 #display .row { grid-column: 2; display: flex; gap: 14px; padding: 2px 0; }  /* the Coastline and Grid switches */

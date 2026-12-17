@@ -148,3 +148,24 @@ test("only a path cut by the day needs its ends", () => {
   assert.ok(needsEnds({ start: 40000, end: 86400 - 7000 }, 86400));
   assert.ok(!needsEnds({ start: 7400, end: 86400 - 7400 }, 86400));
 });
+
+test("an altitude band finds only the part of a segment inside it", () => {
+  // climbing from 0 to 40,000 ft along x = 0..10000 m: 10,000 ft is reached at x = 2500
+  const d = day(chunk(0, [[1, [[0, 0, 1000, 0], [900, 10000, 1000, 200]]]]));
+  const low = { ...opts, band: [0, 10000] }, high = { ...opts, band: [20000, Infinity] };
+  assert.equal(candidates(d, 900, [1000, 1000], low).length, 1);
+  assert.equal(candidates(d, 900, [5000, 1000], low).length, 0);
+  assert.equal(candidates(d, 900, [1000, 1000], high).length, 0);
+  assert.equal(candidates(d, 900, [8000, 1000], high).length, 1);
+  // just past the band's edge, the distance is to the edge
+  const [m] = candidates(d, 900, [2550, 1000], low);
+  assert.ok(Math.abs(m.px - 5) < 1e-6);
+  // no band: as before
+  assert.equal(candidates(d, 900, [5000, 1000], opts).length, 1);
+});
+
+test("a level segment is in a band or not as a whole", () => {
+  const d = day(chunk(0, [[1, [[0, 0, 1000, 175], [900, 9000, 1000, 175]]]]));
+  assert.equal(candidates(d, 900, [4500, 1000], { ...opts, band: [20000, Infinity] }).length, 1);
+  assert.equal(candidates(d, 900, [4500, 1000], { ...opts, band: [0, 10000] }).length, 0);
+});

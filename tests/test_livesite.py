@@ -28,3 +28,11 @@ def test_live_doc_before_anything_is_published(monkeypatch):
         raise urllib.error.HTTPError(url, 404, "not found", {}, None)
     monkeypatch.setattr(livesite, "fetch", missing)
     assert livesite.live_doc("https://x") == {"datasets": [], "partial": set(), "linked": {}}
+
+
+def test_index_doc_lists_days_with_diversions(tmp_path):
+    from livesite import index_doc
+    for name, meta in (("2026-12-07-us", {"diversions": "diversions-ab.json"}), ("2026-12-08-us", {})):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "meta.json").write_text(json.dumps(meta))
+    assert index_doc(tmp_path)["diversions"] == ["2026-12-07-us"]

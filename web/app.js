@@ -18,7 +18,7 @@ import { findFlight, flightKey, partKey } from "./link.js";
 import { airportPages, altText, continuations, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { ALT_STEP, ALT_TOP, band, bandParam, bandText, parseBand } from "./band.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
-import { dayPath, pathFor, routeName, split } from "./route.js";
+import { dayPath, pathFor, routeName, split, diversionDays } from "./route.js";
 import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
 const TRAIL_S = 15 * 60;
@@ -2142,7 +2142,8 @@ function frame(now) {
   const regions = fetchJSON("/regions.json").then((r) => { REGIONS = r; }, () => {});
   let names = [];
   try {
-    names = (await fetchJSON("/data/index.json", { cache: "no-cache" })).datasets;
+    // the diversions pages' calendar, ‹ › and latest day go by the days with diversions
+    names = diversionDays(await fetchJSON("/data/index.json", { cache: "no-cache" }), location);
   } catch {
     if (!params.get("data")) fail("No data/index.json: run scripts/export_web.py first.");
   }

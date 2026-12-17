@@ -321,3 +321,18 @@ def test_build_leaves_out_local_days_before_the_sites_first_unless_named(tmp_pat
     assert "2026-11-07-us" in capsys.readouterr().err
     files, blobs, names = build(web, live, ["2026-11-09-us"], set(), set(), only={"2026-11-07-us"})
     assert names == ["2026-11-07-us", "2026-11-09-us"]
+
+
+def test_build_index_lists_days_with_a_diversions_file(tmp_path):
+    # from the deploy's own files, so a day the Action re-exported without one drops out of the list
+    from deploy_web import build
+    web = tmp_path / "web"
+    _local_day(web, "a-us", 24, partial=False)
+    (web / "data" / "a-us" / "diversions-0a1b2c3d4e.json").write_text("{}")
+    live = {**_day("b-us"), "/data/b-us/diversions-1234567890.json": "x", **_day("c-us")}
+    _, blobs, _ = build(web, live, ["b-us", "c-us"], set(), set())
+    assert json.loads(blobs["/data/index.json"])["diversions"] == ["a-us", "b-us"]
+    for f in (web / "data" / "a-us").glob("diversions-*"):  # exported again, without diversions
+        f.unlink()
+    _, blobs, _ = build(web, live, ["b-us", "c-us"], set(), set())
+    assert json.loads(blobs["/data/index.json"])["diversions"] == ["b-us"]

@@ -119,6 +119,7 @@ def partial_chunks(name: str) -> range:
         return PARTIAL_CHUNKS
     year = int(name[:4]) if name[:4].isdigit() else None
     return region_config.partial_hours(region, year)
+DIVERSIONS_RX = re.compile(r"^/data/([^/]+)/diversions-[0-9a-f]+\.json$")
 CHUNK_RX = re.compile(r"^/data/([^/]+)/chunk-\d+(?:-[0-9a-f]+)?\.bin\.gz$")
 
 
@@ -196,7 +197,10 @@ def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: 
     check_kept(live_names, names, remove)
     check_complete(files, names, partial)
     linked = {n: to for n in names if (to := (linked if n in local_days else live_linked).get(n))}
-    index = json.dumps({"datasets": names, "partial": sorted(partial)} | ({"linked": linked} if linked else {})).encode()
+    # the days with a diversions file, from the deploy's own files: a day re-exported without one drops out
+    div = sorted({m.group(1) for p in files if (m := DIVERSIONS_RX.match(p))} & set(names))
+    index = json.dumps({"datasets": names, "partial": sorted(partial)} | ({"linked": linked} if linked else {})
+                       | ({"diversions": div} if div else {})).encode()
     files[INDEX] = sha1(index)
     blobs: dict[str, bytes | Path] = {p: f for p, f in paths.items() if p in files}
     blobs[INDEX] = index

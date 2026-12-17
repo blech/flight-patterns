@@ -29,6 +29,15 @@ export function routeName(names, { pathname, search }) {
 }
 
 // diversions: as routeName gives it (undefined: the ordinary player)
+// The days a page offers, from index.json: on the diversions pages only those with a diversions file (index.diversions),
+// unless the index is older than that list or has none at all.
+export function diversionDays(index, location) {
+  const names = index.datasets || [];
+  if (routeName(names, location).diversions === undefined || !index.diversions || !index.diversions.length) return names;
+  const have = new Set(index.diversions);
+  return names.filter((n) => have.has(n));
+}
+
 export function dayPath(name, diversions) {
   const [date, region] = split(name);
   if (diversions === undefined) return `/${region}/${date}`;

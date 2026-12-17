@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dayPath, pathFor, routeName } from "../web/route.js";
+import { dayPath, diversionDays, pathFor, routeName } from "../web/route.js";
 
 // the index is sorted by name; Japan's newest (partial) day is dated a day ahead of the others'
 const NAMES = ["2026-12-12-europe", "2026-12-12-neasia", "2026-12-12-us", "2026-12-13-europe", "2026-12-13-neasia",
@@ -63,4 +63,14 @@ test("a diversions address keeps naming its day and airport", () => {
   assert.equal(dayPath("2026-12-13-us"), "/us/2026-12-13");
   assert.equal(pathFor("/diversions/us", "2026-12-13-us", true, ""), "/diversions/us/2026-12-13");
   assert.equal(pathFor("/diversions/us", "2026-12-13-us", false, ""), "/diversions/us");
+});
+
+test("diversions pages offer only the days with a diversions file; an old index without the list, every day", () => {
+  const index = { datasets: NAMES, diversions: ["2026-12-12-us", "2026-12-12-europe"] };
+  const loc = { pathname: "/diversions/us", search: "" };
+  assert.deepEqual(diversionDays(index, loc), ["2026-12-12-europe", "2026-12-12-us"]);
+  assert.equal(routeName(diversionDays(index, loc), loc).name, "2026-12-12-us");
+  assert.deepEqual(diversionDays(index, { pathname: "/us", search: "" }), NAMES);  // the ordinary pages: all
+  assert.deepEqual(diversionDays({ datasets: NAMES }, loc), NAMES);
+  assert.deepEqual(diversionDays({ datasets: NAMES, diversions: [] }, loc), NAMES);  // none at all: don't go blank
 });

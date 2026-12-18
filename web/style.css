@@ -314,6 +314,13 @@ body:has(#ui.hidden, #ui.idle) header h1 { font-size: 20px; line-height: 30px; l
 #legend-ticks span { position: absolute; top: 2px; transform: translateX(-50%); }
 #legend-ticks span:first-child { transform: none; }
 #legend-title { color: #777; margin-top: 2px; }
+#legend > [hidden] { display: none; }
+#legend-climb { display: flex; gap: 12px; }
+#legend-climb i { display: inline-block; width: 16px; height: 8px; border-radius: 2px; margin-right: 5px; }
+#legend-direction { width: max-content; text-align: center; line-height: 14px; }
+#legend-direction div { display: flex; align-items: center; gap: 5px; }
+#legend-direction b { font-weight: 400; }
+#legend-wheel { width: 42px; height: 42px; border-radius: 50%; }
 
 /* ------------------------------------------------------------ the selected flight's card */
 
@@ -422,6 +429,7 @@ kbd {
   #legend { bottom: 66px; width: 200px; }
   #card { left: 6px; right: 6px; bottom: 66px; max-width: none; }
   body:has(#legend:not([hidden])) #card { bottom: 112px; }  /* above the altitude key */
+  body:has(#legend:not([hidden]) #legend-direction:not([hidden])) #card { bottom: 146px; }  /* the compass is taller */
 }
 
 /* ------------------------------------------------------------ about page */

@@ -5,6 +5,8 @@
 // and looks up the palettes. Selection is a per-flight lookup texture, so filtering never touches the vertices.
 // Altitude colour: B accumulates weight x altitude (thousands of feet, to stay inside half-float range), and the
 // tone pass divides by the matching weight to colour each pixel by the weighted mean altitude of its trails.
+// Climb and direction colours work the same way on B and A: the weight climbing and descending, or the weighted
+// direction as a vector, so opposite ways cancel to grey (motion.js has the colours and each segment's values).
 // Basemap (data/basemap-<view>.json.gz): coastline and state lines drawn over the tone-mapped trails with MAX
 // blending (basemap.py's np.maximum compositing), runways and IATA labels (B612 Mono, a 2D canvas on top) fading
 // in as you zoom.
@@ -18,9 +20,11 @@ import { findFlight, flightKey, partKey } from "./link.js";
 import { airportPages, altText, continuations, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { ALT_STEP, ALT_TOP, band, bandParam, bandText, parseBand } from "./band.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
+import { CLIMB_RGB, climbRgb, climbs, directionRgb, MIXED_RGB, WHEEL } from "./motion.js";
 import { dayPath, pathFor, routeName, split, diversionDays } from "./route.js";
 import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
+const COLOURS = ["single", "altitude", "climb", "direction"];  // Display's Colour; the shaders' u_mode is the index
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
 const EXPOSURE = 0.6;   // render_movie.py's default, tuned at 960 px wide
@@ -127,6 +131,7 @@ layout(location = 1) in float a_y;
 layout(location = 2) in float a_t;
 layout(location = 3) in uint a_flight;
 layout(location = 4) in float a_alt;     // altitude / 200 ft
+layout(location = 5) in vec4 a_motion;   // of the segment ending here: direction (east, north), climb (-1, 0, 1)
 uniform vec4 u_quant;    // x0, y0, width, height of the quantisation box, metres
 uniform vec2 u_center;   // metres
 uniform vec2 u_scale;    // clip units per metre
@@ -137,7 +142,9 @@ uniform highp usampler2D u_sel;
 out float v_t;
 out float v_alt;
 flat out float v_sel;
+flat out vec3 v_motion;  // flat takes a segment's last vertex, the one that has its values
 void main() {
+  v_motion = a_motion.xyz;
   v_alt = a_alt * 0.2;  // thousands of feet
   vec2 m = u_quant.xy + vec2(a_x, a_y) * u_quant.zw;
   gl_Position = vec4((m - u_center) * u_scale, 0.0, 1.0);
@@ -156,6 +163,8 @@ uniform float u_fade;
 uniform bool u_filter;
 uniform vec2 u_band;     // the altitude band, thousands of feet (the whole range without one)
 uniform bool u_only;     // draw only the selection, not the rest dimmed
+uniform int u_mode;      // index into COLOURS
+flat in vec3 v_motion;
 in float v_t;
 in float v_alt;
 flat in float v_sel;
@@ -166,10 +175,15 @@ void main() {
   bool sel = v_sel > 0.5 && v_alt >= u_band.x && v_alt <= u_band.y;
   if (age < 0.0 || age > u_trail || (u_only && !sel)) discard;
   float w = pow(1.0 - age / u_trail, u_fade);
-  // B: weighted altitude of whatever gets colour by altitude (selected flights, or everything with no filter)
-  if (sel) o = vec4(0.0, w, w * v_alt, 0.0);
-  else o = vec4(w, 0.0, u_filter ? 0.0 : w * v_alt, 0.0);
+  // B and A: what the colour comes from, weighted, for whatever gets one (selected flights, or everything with no filter)
+  vec2 c = vec2(v_alt, 0.0);
+  if (u_mode == 2) c = vec2(v_motion.z > 0.5, v_motion.z < -0.5);
+  else if (u_mode == 3) c = v_motion.xy;
+  if (sel) o = vec4(0.0, w, w * c);
+  else o = vec4(w, 0.0, u_filter ? vec2(0.0) : w * c);
 }`);
+
+const glRgb = (c) => `vec3(${c.map((v) => (v / 255).toFixed(4)).join(", ")})`;
 
 const tone = program(`#version 300 es
 void main() {
@@ -183,7 +197,7 @@ uniform sampler2D u_hl;
 uniform float u_exposure;
 uniform float u_dim;
 uniform float u_gain;
-uniform bool u_altMode;
+uniform int u_mode;
 uniform bool u_filter;
 uniform sampler2D u_alt;
 out vec4 o;
@@ -191,23 +205,36 @@ vec3 lut(sampler2D t, float v) {
   float x = 1.0 - exp(-v * u_exposure);
   return texelFetch(t, ivec2(min(int(x * 255.0), 255), 0), 0).rgb;
 }
-// altitude colour for weighted altitude sum b over weight w, at brightness from w
-vec3 altColour(float b, float w, float gain) {
+const vec3 WHEEL[6] = vec3[6](${WHEEL.map(glRgb).join(", ")});
+// the colour for a weighted mean: altitude, shares climbing and descending, or direction (see the trails shader)
+vec3 hue(vec2 m) {
+  if (u_mode == 1) return texelFetch(u_alt, ivec2(clamp(int(m.x / ${ALT_MAX_KFT}.0 * 511.0), 0, 511), 0), 0).rgb;
+  if (u_mode == 2) {
+    return ${glRgb(CLIMB_RGB.up)} * m.x + ${glRgb(CLIMB_RGB.down)} * m.y
+      + ${glRgb(CLIMB_RGB.level)} * max(0.0, 1.0 - m.x - m.y);
+  }
+  float len = length(m);
+  if (len < 1e-4) return ${glRgb(MIXED_RGB)};
+  float h = fract(atan(m.x, m.y) / 6.2831853 + 1.0) * 6.0;
+  int k = int(h) % 6;
+  return mix(${glRgb(MIXED_RGB)}, mix(WHEEL[k], WHEEL[(k + 1) % 6], fract(h)), min(len, 1.0));
+}
+// the colour for weighted sums b over weight w, at brightness from w
+vec3 tint(vec2 b, float w, float gain) {
   if (w <= 0.0) return vec3(0.0);
-  float kft = b / w;
-  vec3 c = texelFetch(u_alt, ivec2(clamp(int(kft / ${ALT_MAX_KFT}.0 * 511.0), 0, 511), 0), 0).rgb;
+  vec3 c = hue(b / w);
   float v = 1.0 - exp(-w * u_exposure * gain);
   // dim trails darken towards black; the brightest (busiest) pixels lift towards white, like the palettes' heads
   return mix(c * v, vec3(1.0), smoothstep(0.85, 1.0, v) * 0.6);
 }
 void main() {
   vec4 a = texelFetch(u_acc, ivec2(gl_FragCoord.xy), 0);
-  if (!u_altMode) {
+  if (u_mode == 0) {
     o = vec4(max(lut(u_base, a.r) * u_dim, lut(u_hl, a.g * u_gain)), 1.0);
   } else if (!u_filter) {
-    o = vec4(altColour(a.b, a.r, 2.0), 1.0);
+    o = vec4(tint(a.ba, a.r, 2.0), 1.0);
   } else {
-    o = vec4(max(lut(u_base, a.r) * u_dim, altColour(a.b, a.g, u_gain)), 1.0);
+    o = vec4(max(lut(u_base, a.r) * u_dim, tint(a.ba, a.g, u_gain)), 1.0);
   }
 }`);
 
@@ -630,6 +657,15 @@ function uploadChunk(meta, info, buf) {
   gl.enableVertexAttribArray(4);
   gl.vertexAttribPointer(4, 1, gl.UNSIGNED_BYTE, false, 0, 6 * N);
 
+  // kept on the CPU too, for counting the aircraft in view (planesInView) and finding flights (pick.js)
+  const cpu = {
+    legStart, legFlight, x: new Uint16Array(buf, 8 * L, N), y: new Uint16Array(buf, 8 * L + 2 * N, N),
+    t: new Int16Array(buf, 8 * L + 4 * N, N), alt: new Uint8Array(buf, 8 * L + 6 * N, N),
+  };
+
+  // direction and climb of the segment ending at each vertex, as signed bytes
+  const motion = new Int8Array(4 * N);
+  const qw = meta.quant[2] - meta.quant[0], qh = meta.quant[3] - meta.quant[1];
   // flight per vertex, from flight per leg
   const flight = new Uint32Array(N);
   const index = new Uint32Array(N + L);
@@ -637,7 +673,16 @@ function uploadChunk(meta, info, buf) {
   for (let l = 0; l < L; l++) {
     const a = legStart[l], b = l + 1 < L ? legStart[l + 1] : N;
     flight.fill(legFlight[l] < 0 ? NO_FLIGHT : legFlight[l], a, b);
-    for (let v = a; v < b; v++) index[k++] = v;
+    const climb = climbs(cpu.t, cpu.alt, a, b, 200);
+    for (let v = a; v < b; v++) {
+      index[k++] = v;
+      if (v === a) continue;
+      const dx = (cpu.x[v] - cpu.x[v - 1]) * qw, dy = (cpu.y[v] - cpu.y[v - 1]) * qh;
+      const len = Math.hypot(dx, dy) || 1;
+      motion[4 * v] = Math.round((127 * dx) / len);
+      motion[4 * v + 1] = Math.round((127 * dy) / len);
+      motion[4 * v + 2] = 127 * climb[v - a];
+    }
     index[k++] = 0xffffffff;  // primitive restart: WebGL2 always restarts strips on the maximum index
   }
   const fbuf = gl.createBuffer();
@@ -645,17 +690,17 @@ function uploadChunk(meta, info, buf) {
   gl.bufferData(gl.ARRAY_BUFFER, flight, gl.STATIC_DRAW);
   gl.enableVertexAttribArray(3);
   gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 0, 0);
+  const mbuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, mbuf);
+  gl.bufferData(gl.ARRAY_BUFFER, motion, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(5);
+  gl.vertexAttribPointer(5, 4, gl.BYTE, true, 0, 0);
 
   const ibo = gl.createBuffer();
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  // kept on the CPU too, for counting the aircraft in view (planesInView) and finding flights (pick.js)
-  const cpu = {
-    legStart, legFlight, x: new Uint16Array(buf, 8 * L, N), y: new Uint16Array(buf, 8 * L + 2 * N, N),
-    t: new Int16Array(buf, 8 * L + 4 * N, N), alt: new Uint8Array(buf, 8 * L + 6 * N, N),
-  };
-  return { t0: info.t0 - meta.start, vao, count: k, buffers: [vbo, fbuf, ibo], cpu };
+  return { t0: info.t0 - meta.start, vao, count: k, buffers: [vbo, fbuf, mbuf, ibo], cpu };
 }
 
 function dropDay(d) {
@@ -1559,46 +1604,49 @@ function toCanvas(x, y) {
 function strokePath(path, T, width, alpha) {
   const dpr = window.devicePixelRatio || 1;
   const now = positionAt(path, T);
-  const flown = [], ahead = [], gaps = [];  // [x0, y0, x1, y1, altitude]
+  const flown = [], ahead = [], gaps = [];  // [x0, y0, x1, y1, colour or null]
   let prev = null;
+  const mode = state.colour;
   for (const p of path.pieces) {
+    const climb = mode === "climb" ? climbs(p.t, p.alt) : null;
     if (prev) gaps.push([prev.x.at(-1), prev.y.at(-1), p.x[0], p.y[0]]);
     prev = p;
     for (let i = 1; i < p.t.length; i++) {
-      const alt = (p.alt[i - 1] + p.alt[i]) / 2;
+      const rgb = mode === "altitude" ? altRgb((p.alt[i - 1] + p.alt[i]) / 2) : climb ? climbRgb(climb[i])
+        : mode === "direction" ? directionRgb(p.x[i] - p.x[i - 1], p.y[i] - p.y[i - 1]) : null;
       const a = [p.x[i - 1], p.y[i - 1]], b = [p.x[i], p.y[i]];
-      if (p.t[i] <= T) flown.push([...a, ...b, alt]);
-      else if (p.t[i - 1] >= T) ahead.push([...a, ...b, alt]);
+      if (p.t[i] <= T) flown.push([...a, ...b, rgb]);
+      else if (p.t[i - 1] >= T) ahead.push([...a, ...b, rgb]);
       else {
-        flown.push([...a, now.x, now.y, alt]);
-        ahead.push([now.x, now.y, ...b, alt]);
+        flown.push([...a, now.x, now.y, rgb]);
+        ahead.push([now.x, now.y, ...b, rgb]);
       }
     }
   }
-  const stroke = (segs, w, opacity, byAlt) => {
+  const stroke = (segs, w, opacity, coloured) => {
     pctx.lineWidth = w * dpr;
     pctx.globalAlpha = opacity;
     pctx.strokeStyle = PATH_COLOUR;
     pctx.beginPath();
     let x = null, y = null;
-    for (const [x0, y0, x1, y1, alt] of segs) {
-      if (byAlt) {
+    for (const [x0, y0, x1, y1, rgb] of segs) {
+      if (coloured) {
         pctx.beginPath();
-        pctx.strokeStyle = `rgb(${altRgb(alt)})`;
+        pctx.strokeStyle = `rgb(${rgb})`;
       }
-      if (byAlt || x0 !== x || y0 !== y) pctx.moveTo(...toCanvas(x0, y0));
+      if (coloured || x0 !== x || y0 !== y) pctx.moveTo(...toCanvas(x0, y0));
       pctx.lineTo(...toCanvas(x1, y1));
-      if (byAlt) pctx.stroke();
+      if (coloured) pctx.stroke();
       [x, y] = [x1, y1];
     }
-    if (!byAlt) pctx.stroke();
+    if (!coloured) pctx.stroke();
   };
-  const byAlt = state.colour === "altitude";
-  stroke(ahead, 1.5, 0.35, byAlt);
+  const coloured = mode !== "single";
+  stroke(ahead, 1.5, 0.35, coloured);
   pctx.setLineDash([4 * dpr, 4 * dpr]);
   stroke(gaps, 1, 0.5, false);
   pctx.setLineDash([]);
-  stroke(flown, width, alpha, byAlt);
+  stroke(flown, width, alpha, coloured);
   pctx.globalAlpha = 1;
 }
 
@@ -1629,11 +1677,12 @@ function stopAtEnd(span) {
 }
 
 function setColour(mode) {
-  state.colour = mode === "altitude" ? "altitude" : "single";
+  state.colour = COLOURS.includes(mode) ? mode : "single";
   $("colour").value = state.colour;
-  $("legend").hidden = state.colour !== "altitude";
+  $("legend").hidden = state.colour === "single";
+  for (const k of $("legend").children) k.hidden = k.dataset.colour !== state.colour;
   const params = new URLSearchParams(location.search);
-  state.colour === "altitude" ? params.set("colour", "altitude") : params.delete("colour");
+  state.colour !== "single" ? params.set("colour", state.colour) : params.delete("colour");
   writeQuery(params);
 }
 $("colour").addEventListener("change", (e) => setColour(e.target.value));
@@ -1686,13 +1735,15 @@ function setDates(mode, write = true) {
 }
 $("dates").addEventListener("change", (e) => setDates(e.target.value));
 
-// the legend: FR24's bands as a gradient, labelled in thousands of feet
+// the legends: FR24's bands as a gradient, labelled in thousands of feet; the climb colours; the compass wheel
 (function legend() {
   const top = 43000;
   const stops = FR24.map(([ft, c]) => `${c} ${((ft / top) * 100).toFixed(1)}%`).join(", ");
   $("legend-bar").style.background = `linear-gradient(to right, ${stops})`;
   $("legend-ticks").innerHTML = [0, 10, 20, 30, 40]
     .map((k) => `<span style="left:${((k * 1000) / top) * 100}%">${k ? k + "k" : "0"}</span>`).join("");
+  for (const i of document.querySelectorAll("#legend-climb i")) i.style.background = `rgb(${CLIMB_RGB[i.dataset.climb]})`;
+  $("legend-wheel").style.background = `conic-gradient(${[...WHEEL, WHEEL[0]].map((c) => `rgb(${c})`).join(", ")})`;
 })();
 $("speed").addEventListener("change", (e) => (state.speed = +e.target.value));
 $("time").addEventListener("input", (e) => {
@@ -2030,6 +2081,7 @@ function draw() {
   gl.uniform1f(trails.u.u_trail, TRAIL_S);
   gl.uniform1f(trails.u.u_fade, FADE);
   gl.uniform1i(trails.u.u_filter, state.filterActive ? 1 : 0);  // used by both stages
+  gl.uniform1i(trails.u.u_mode, COLOURS.indexOf(state.colour));
   gl.uniform1i(trails.u.u_byFlight, byFlight() ? 1 : 0);
   gl.uniform2f(trails.u.u_band, altBand ? altBand[0] / 1000 : -1, altBand && altBand[1] !== Infinity ? altBand[1] / 1000 : 1e6);
   gl.uniform1i(trails.u.u_only, state.div || hideOthers() ? 1 : 0);  // a diversions page draws only its flights
@@ -2073,8 +2125,8 @@ function draw() {
   gl.uniform1f(tone.u.u_exposure, EXPOSURE * ((x1 - x0) * state.fit / 960) * Math.sqrt(state.zoom));
   gl.uniform1f(tone.u.u_dim, dimOthers() ? BASE_DIM : 1.0);
   gl.uniform1f(tone.u.u_gain, HL_GAIN);
-  gl.uniform1i(tone.u.u_altMode, state.colour === "altitude" ? 1 : 0);
-  // with a filter or a clicked flight, only those keep their altitude colours: other traffic is the dimmed single colour
+  gl.uniform1i(tone.u.u_mode, COLOURS.indexOf(state.colour));
+  // with a filter or a clicked flight, only those keep their altitude (climb, direction) colours: other traffic is the dimmed single colour
   gl.uniform1i(tone.u.u_filter, dimOthers() ? 1 : 0);
   gl.activeTexture(gl.TEXTURE3);
   gl.bindTexture(gl.TEXTURE_2D, altLut);

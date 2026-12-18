@@ -3,7 +3,8 @@
 # (<hash>--flight-patterns.netlify.app) are other hosts, so they still serve their own copy.
 https://flight-patterns.netlify.app/*  https://patterns.husk.org/:splat  301!
 # The player's days live at /<region>/<date> (and /<region> for its latest): all one page, served as index.html
-# (a rewrite: the address stays). Real files win, so /data/... and /about/ are untouched. web/serve.py does the same.
+# (a rewrite: the address stays). So are the diversions pages,
+# /diversions/<region>/<date>/<airport>. Real files win, so /data/... and /about/ are untouched. web/serve.py does the same.
 /us         /index.html  200
 /us/*       /index.html  200
 /europe     /index.html  200
@@ -15,3 +16,5 @@ https://flight-patterns.netlify.app/*  https://patterns.husk.org/:splat  301!
 # The holding pages, /holding/<region>/<area>/<date>, are one page too
 /holding    /holding/index.html  200
 /holding/*  /holding/index.html  200
+/diversions    /index.html  200
+/diversions/*  /index.html  200

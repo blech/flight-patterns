@@ -26,6 +26,7 @@
   <div class="bar top">
     <nav class="tools">
       <button type="button" id="toggle-filters" aria-expanded="false" aria-controls="filters" title="Filters (F)">Filters</button>
+      <button type="button" id="toggle-diversions" aria-expanded="false" aria-controls="diversions" title="Diversions (F)" hidden>Diversions</button>
       <button type="button" id="toggle-display" aria-expanded="false" aria-controls="display" title="Display (D)">Display</button>
       <a class="button" href="/about/">About</a>
       <button type="button" id="show-keys" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
@@ -60,9 +61,31 @@
     <label>Into <input name="into" placeholder="ATL" list="airports" size="6"></label>
     <label>Airline <input name="airline" placeholder="JBU" list="airlines" size="6"></label>
     <label>Type <input name="type" placeholder="B738" list="types" size="6"></label>
+    <div class="band-row" role="group" aria-labelledby="alt-name">
+      <span id="alt-name">Altitude</span>
+      <div class="band">
+        <div class="band-track" id="alt-track">
+          <input type="range" id="alt-lo" min="0" max="45000" step="500" value="0" aria-label="Lowest altitude, feet">
+          <input type="range" id="alt-hi" min="0" max="45000" step="500" value="45000" aria-label="Highest altitude, feet (the top: no ceiling)">
+        </div>
+        <output id="alt-out" for="alt-lo alt-hi">Any altitude</output>
+      </div>
+    </div>
+    <label title="While a filter is on, traffic it leaves out is dimmed or not drawn">Other traffic
+      <select id="others">
+        <option value="dim" selected>Dimmed</option>
+        <option value="hide">Hidden</option>
+      </select>
+    </label>
     <button type="button" id="clear">Clear</button>
-    <p class="hint">Airport (IATA), airline and aircraft type (ICAO) codes; commas for several, as in JFK,LGA,EWR-SFO.</p>
+    <p class="hint">Airport (IATA), airline and aircraft type (ICAO) codes; commas for several, as in JFK,LGA,EWR-SFO. Altitude keeps only the parts of each trail inside the band.</p>
   </form>
+  <div id="diversions" class="bar panel" hidden>
+    <div id="div-head"></div>
+    <div id="div-list"></div>
+    <label title="Also flights that landed away from their usual airport with no onward flight seen"><input type="checkbox" id="div-possible"> Include possible diversions</label>
+    <p class="hint">Airline flights that landed away from the airport their callsign usually flies to, and their onward flights. Possible ones weren't seen flying on.</p>
+  </div>
   <div id="display" class="bar panel" hidden>
     <label>Colour
       <select id="colour">
@@ -127,6 +150,7 @@
   <div id="legend-title">altitude, ft (Flightradar24 colours)</div>
 </div>
 <div id="planes" class="overlay"><span id="in-view" hidden><span id="planes-view" title="Planes in view"></span> / </span><span id="planes-all" title="Planes over whole region"></span></div>
+<div id="div-count" class="overlay" hidden><span id="div-diverted" title="Flights that have landed away from the airport they were bound for, so far"></span>, <span id="div-continued" title="Of those, the ones whose onward flight has landed there, so far"></span></div>
 <div id="clock" class="overlay"></div>
 <div id="hover" class="overlay" hidden></div>
 <div id="status" class="overlay"></div>

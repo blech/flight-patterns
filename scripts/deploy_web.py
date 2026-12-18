@@ -45,10 +45,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 import livesite
 import region_config
+import update_web
 
 ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.netlify.com/api/v1"
@@ -122,6 +124,7 @@ def partial_chunks(name: str) -> range:
         return PARTIAL_CHUNKS
     year = int(name[:4]) if name[:4].isdigit() else None
     return region_config.partial_hours(region, year)
+DIVERSIONS_RX = re.compile(r"^/data/([^/]+)/diversions-[0-9a-f]+\.json$")
 CHUNK_RX = re.compile(r"^/data/([^/]+)/chunk-\d+(?:-[0-9a-f]+)?\.bin\.gz$")
 
 
@@ -169,6 +172,17 @@ def merge_live_holding(web: Path, fetch, site: str) -> None:
         path.write_text(json.dumps(merged, separators=(",", ":")))
 
 
+DATED = re.compile(r"^\d{4}-\d\d-\d\d-[a-z]+$")  # an export's name, <date>-<region>
+
+
+def links_needed(name: str, live: str) -> str:
+    """How far a local day must be linked to replace the site's copy, linked to live: as far, or to link_day, after
+    which its links can't change (a later date only says which days were linked in one batch)."""
+    if not DATED.match(name) or name[11:] not in region_config.REGIONS:
+        return live
+    return min(live, update_web.link_day(name[11:], date.fromisoformat(name[:10])).isoformat())
+
+
 def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: set[str], remove: set[str],
           only: set[str] | None = None, live_linked: dict[str, str] | None = None):
     """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index.
@@ -188,10 +202,22 @@ def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: 
         print(f"  leaving out local {n}: it is partial, and the site has it whole", file=sys.stderr)
     live_linked, linked = live_linked or {}, local_linked(paths)
     older = {n for n in {_day(p) for p in paths} - {None} - stale - live_partial
-             if n in live_names and linked.get(n, "") < live_linked.get(n, "")}
+             if n in live_names and linked.get(n, "") < links_needed(n, live_linked.get(n, ""))}
     for n in sorted(older):
         print(f"  leaving out local {n}: the site's copy has newer links to other regions", file=sys.stderr)
     stale |= older
+    # the site's coverage starts on a chosen day (a Monday) per region; a local export from before it stays local
+    # unless --only names it
+    first = {}
+    for n in live_names:
+        if DATED.match(n):
+            first[n[11:]] = min(first.get(n[11:], n[:10]), n[:10])
+    early = {n for n in {_day(p) for p in paths} - {None} - stale
+             if DATED.match(n) and n[:10] < first.get(n[11:], "") and not (only and n in only)}
+    for n in sorted(early):
+        print(f"  leaving out local {n}: it is before the site's first day ({first[n[11:]]}); --only {n} sends it",
+              file=sys.stderr)
+    stale |= early
     paths = {p: f for p, f in paths.items() if _day(p) not in stale}
     local_days = {_day(p) for p in paths} - {None}
     files = merge({p: sha1(f) for p, f in paths.items()}, live, remove)
@@ -200,7 +226,10 @@ def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: 
     check_kept(live_names, names, remove)
     check_complete(files, names, partial)
     linked = {n: to for n in names if (to := (linked if n in local_days else live_linked).get(n))}
-    index = json.dumps({"datasets": names, "partial": sorted(partial)} | ({"linked": linked} if linked else {})).encode()
+    # the days with a diversions file, from the deploy's own files: a day re-exported without one drops out
+    div = sorted({m.group(1) for p in files if (m := DIVERSIONS_RX.match(p))} & set(names))
+    index = json.dumps({"datasets": names, "partial": sorted(partial)} | ({"linked": linked} if linked else {})
+                       | ({"diversions": div} if div else {})).encode()
     files[INDEX] = sha1(index)
     blobs: dict[str, bytes | Path] = {p: f for p, f in paths.items() if p in files}
     blobs[INDEX] = index

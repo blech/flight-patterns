@@ -15,9 +15,11 @@
 // map and the labels, other traffic dims, and a card (card.js has its words) says what it is.
 
 import { findFlight, flightKey, partKey } from "./link.js";
-import { airportPages, altText, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
+import { airportPages, altText, continuations, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
+import { ALT_STEP, ALT_TOP, band, bandParam, bandText, parseBand } from "./band.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
-import { dayPath, pathFor, routeName, split } from "./route.js";
+import { dayPath, pathFor, routeName, split, diversionDays } from "./route.js";
+import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
@@ -77,11 +79,13 @@ const state = {
   // meta and flights are the current day's; days holds every loaded day (previous, current, next) in time order
   dates: "text",  // "text" (Fri, 20 Nov 2026; 2:35 PM) or "iso" (2026-11-20; 14:35)
   meta: null, flights: null, day: null, days: [], names: [], T: 0, playing: false, speed: 1800,
-  center: [0, 0], zoom: 1, fit: 1, filterActive: false, colour: "single", end: "loop",
+  center: [0, 0], zoom: 1, fit: 1, filterActive: false, others: "dim", colour: "single", end: "loop",
   basemap: null, coast: true, runways: "major", grid: false,
   // the clicked flight: {day, row, path, have, matches (all the click found), at (where, in metres), view ("flight" or "others")};
   // and one pointed at in the card's list: {day, row, path, have}
   sel: null, preview: null,
+  // on a diversions page (/diversions/...): {day (the export's name), airport ("" for all of the day's), possible}
+  div: null,
 };
 
 function fail(msg) {
@@ -128,6 +132,7 @@ uniform vec2 u_center;   // metres
 uniform vec2 u_scale;    // clip units per metre
 uniform float u_t0;      // chunk start, seconds after the export's start
 uniform bool u_filter;
+uniform bool u_byFlight;  // a filter on flights (route, airline, ...): the lookup texture says which; else all of them
 uniform highp usampler2D u_sel;
 out float v_t;
 out float v_alt;
@@ -138,7 +143,9 @@ void main() {
   gl_Position = vec4((m - u_center) * u_scale, 0.0, 1.0);
   v_t = u_t0 + a_t;
   v_sel = 0.0;
-  if (u_filter && a_flight != 0xffffffffu) {
+  if (u_filter && !u_byFlight) {
+    v_sel = 1.0;
+  } else if (u_filter && a_flight != 0xffffffffu) {
     v_sel = float(texelFetch(u_sel, ivec2(int(a_flight % ${SEL_W}u), int(a_flight / ${SEL_W}u)), 0).r);
   }
 }`, `#version 300 es
@@ -147,16 +154,20 @@ uniform float u_T;
 uniform float u_trail;
 uniform float u_fade;
 uniform bool u_filter;
+uniform vec2 u_band;     // the altitude band, thousands of feet (the whole range without one)
+uniform bool u_only;     // draw only the selection, not the rest dimmed
 in float v_t;
 in float v_alt;
 flat in float v_sel;
 out vec4 o;
 void main() {
   float age = u_T - v_t;
-  if (age < 0.0 || age > u_trail) discard;
+  // a selected flight counts only inside the band, at the altitude interpolated here, so trails clip at its edges
+  bool sel = v_sel > 0.5 && v_alt >= u_band.x && v_alt <= u_band.y;
+  if (age < 0.0 || age > u_trail || (u_only && !sel)) discard;
   float w = pow(1.0 - age / u_trail, u_fade);
   // B: weighted altitude of whatever gets colour by altitude (selected flights, or everything with no filter)
-  if (v_sel > 0.5) o = vec4(0.0, w, w * v_alt, 0.0);
+  if (sel) o = vec4(0.0, w, w * v_alt, 0.0);
   else o = vec4(w, 0.0, u_filter ? 0.0 : w * v_alt, 0.0);
 }`);
 
@@ -324,15 +335,20 @@ function writePath(name, how) {
   const params = new URLSearchParams(location.search);
   params.delete("data");  // the old form, ?data=<date>-<region>
   params.delete("flight");  // it belongs to the day being left
-  history[how === "push" ? "pushState" : "replaceState"](null, "", address(dayPath(name), params, location.hash));
+  history[how === "push" ? "pushState" : "replaceState"](null, "", address(dayPath(name, divPath()), params, location.hash));
 }
 
-// Same rules as flights.select_flights: route is either direction; every field given must match.
+// Same rules as flights.select_flights: route is either direction; every field given must match. The altitude band
+// (altBand) applies to each point of a trail, not to flights: the shader and pickAt test it.
 function applyFilters() {
   const form = new FormData($("filters"));
   const f = Object.fromEntries([...form.entries()].map(([k, v]) => [k, v.trim()]));
   const params = new URLSearchParams(location.search);
   for (const k of FILTERS) f[k] ? params.set(k, f[k].toUpperCase()) : params.delete(k);
+  altBand = showBand();
+  altBand ? params.set("alt", bandParam(altBand)) : params.delete("alt");
+  state.others = $("others").value;
+  state.others === "hide" ? params.set("others", "hide") : params.delete("others");
   writeQuery(params);
 
   filterSpec = FILTERS.some((k) => f[k]) ? f : null;
@@ -341,11 +357,29 @@ function applyFilters() {
   showSelection();
 }
 
-let filterSpec = null;
+let filterSpec = null;  // the flight fields, or null
+let altBand = null;     // [low, high] feet (high Infinity for no ceiling), or null
+
+// the band as the sliders have it, shown on their track and in the readout
+function showBand() {
+  const lo = Number($("alt-lo").value), hi = Number($("alt-hi").value);
+  const track = $("alt-track");
+  track.style.setProperty("--lo", `${(100 * lo) / ALT_TOP}%`);
+  track.style.setProperty("--hi", `${(100 * hi) / ALT_TOP}%`);
+  track.classList.toggle("lo-top", lo > ALT_TOP / 2);
+  const b = band(lo, hi);
+  $("alt-out").value = bandText(b);
+  return b;
+}
+
+// a filter on flights that the current day can apply (it needs the day's flights table); a diversions page is one
+const byFlight = () => !!((filterSpec || state.div) && state.day && state.day.flights);
+// other traffic not drawn at all: Other traffic set to Hidden while a filter is on
+const hideOthers = () => state.filterActive && state.others === "hide";
 
 function showSelection() {
   const d = state.day;
-  state.filterActive = !!(filterSpec && d && d.flights);
+  state.filterActive = byFlight() || !!altBand;
   // a route needs both ends: outline the box until it has them
   const route = $("filters").elements.route;
   const bad = route.value.trim() !== "" && route.value.split("-").length !== 2;
@@ -356,6 +390,14 @@ function showSelection() {
 // a day's selection texture from filterSpec (dictionaries differ between days, so each day has its own)
 function selectFlights(d) {
   const fl = d.flights, f = filterSpec;
+  if (state.div && fl) {  // a diversions page: its flights, whatever the filters say
+    const mask = new Uint8Array(fl.n);
+    for (const row of divRows(divFlights(d.div, d.name === state.div.day ? state.div.airport : "", state.div.possible))) {
+      mask[row] = 1;
+    }
+    d.mask = mask;
+    return uploadSelection(d.selTex, mask);
+  }
   if (!f || !fl) return;
   const { origin, dest, airline, type } = fl.columns;
   const ap = fl.dicts.airports;
@@ -639,10 +681,12 @@ async function loadDay(name, T, quiet) {
   const base = `/data/${name}/`;
   const meta = await fetchJSON(base + "meta.json", { cache: "no-cache" });  // changes when a partial day is completed
   const flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
+  // on a diversions page, the day's diversions (none: an export without them, or a failed fetch)
+  const div = state.div && meta.diversions ? await fetchJSON(base + meta.diversions).catch(() => null) : null;
   if (d.dropped) return d;
-  if (typeof T === "function") T = T(meta);  // a time that needs the export's clock (a link's ?t=)
+  if (typeof T === "function") T = T(meta, div);  // a time that needs the export's clock (a link's ?t=)
   d.T = T;
-  Object.assign(d, { meta, flights, chunks: new Array(meta.chunks.length).fill(null) });
+  Object.assign(d, { meta, flights, div, chunks: new Array(meta.chunks.length).fill(null) });
   selectFlights(d);
   const order = meta.chunks.map((c, i) => i)
     .sort((a, b) => Math.abs(meta.chunks[a].t0 - meta.start - T) - Math.abs(meta.chunks[b].t0 - meta.start - T));
@@ -690,6 +734,7 @@ async function loadEnds(d) {
 
 // make d the current day, keeping the overlays and URL in step
 function setCurrent(d, how = "replace") {
+  if (state.div && state.div.day !== d.name) Object.assign(state.div, { day: d.name, airport: "" });
   state.day = d;
   state.meta = d.meta;
   state.flights = d.flights;
@@ -699,6 +744,7 @@ function setCurrent(d, how = "replace") {
   writePath(d.name, how);
   fillDatalists();
   showSelection();
+  showDiversions();
   loadBasemap(d.meta.view || "us");
 }
 
@@ -879,13 +925,20 @@ async function loadDataset(name, how = "keep") {
   $("status").textContent = `Loading ${name}…`;
   const at = linkTime;  // only the first day loaded takes the link's time
   linkTime = null;
-  const d = await loadDay(name, at ? (meta) => clockToT(meta, name, at) ?? state.T : state.T);
+  // a diversions page without a time in its link starts an hour before its first diversion
+  const airport = () => (state.div && state.div.day === name ? state.div.airport : "");
+  const divT = (meta, div) => {
+    const t = divStart(div, airport(), state.div.possible);
+    return t === null ? state.T : Math.max(0, t - meta.start);
+  };
+  const d = await loadDay(name, at ? (meta) => clockToT(meta, name, at) ?? state.T : state.div ? divT : state.T);
   if (token !== loadToken) return dropDay(d);
   state.days = [d];
-  state.T = Math.min(at ? d.T : state.T, d.meta.end - d.meta.start);
+  state.T = Math.min(at || state.div ? d.T : state.T, d.meta.end - d.meta.start);
   setCurrent(d, how);
   applyFilters();  // the form may hold filters from the URL
   fitView(!sameRegion);
+  if (state.div && !(hashPending && parseHash().view)) frameDiversions();
   if (hashPending) readHash();
   hashPending = false;
   noteView();
@@ -1007,7 +1060,7 @@ function writeHash() {
   if (!home) parts.push(state.zoom.toFixed(2), (state.center[0] / 1000).toFixed(2), (state.center[1] / 1000).toFixed(2));
   const h = parts.length ? "#" + parts.join("/") : "";
   const flight = !!state.sel && new URLSearchParams(location.search).has("flight");
-  const path = pathFor(location.pathname, state.day.name, paused || flight);
+  const path = pathFor(location.pathname, state.day.name, paused || flight, divPath());
   if (h !== location.hash || path !== location.pathname) history.replaceState(null, "", path + location.search + h);
 }
 // the current time as the clock shows it, to the minute; the very end of a day is written as a minute before it,
@@ -1049,8 +1102,14 @@ window.addEventListener("hashchange", () => {
 // back and forward between days: the address names the day, its hash the moment and view
 window.addEventListener("popstate", () => {
   if (!state.day) return;
-  const { name } = routeName(state.names, location);
+  const { name, diversions } = routeName(state.names, location);
+  if ((diversions !== undefined) !== !!state.div) return location.reload();  // into or out of the diversions pages
+  if (state.div && name === state.day.name && diversions !== state.div.airport) {
+    return setDivAirport(diversions, "keep");
+  }
   if (!name || name === state.day.name) return;
+  if (state.div) state.div.day = name;
+  if (state.div) state.div.airport = diversions;
   const at = parseHash().time;
   linkTime = at;
   hashPending = true;
@@ -1139,7 +1198,7 @@ function pickAt(sx, sy, radiusPx) {
   const mPerPx = (window.devicePixelRatio || 1) / pxPerMetre();
   const at = screenToWorld(sx, sy);
   return state.days.filter((d) => d.meta && d.flights).flatMap((d) => candidates(d, dayT(d), at, {
-    mPerPx, radiusPx, trail: TRAIL_S, accept: state.filterActive ? (row) => d.mask[row] === 1 : undefined,
+    mPerPx, radiusPx, trail: TRAIL_S, accept: byFlight() ? (row) => d.mask[row] === 1 : undefined, band: altBand,
   })).sort((a, b) => a.score - b.score);
 }
 
@@ -1222,7 +1281,7 @@ function writeFlight() {
   const key = sel && sel.day === state.day ? flightKey(sel.day, sel.row) : null;
   if (key === params.get("flight")) return;
   key ? params.set("flight", key) : params.delete("flight");
-  writeQuery(params, key ? pathFor(location.pathname, sel.day.name, true) : location.pathname);
+  writeQuery(params, key ? pathFor(location.pathname, sel.day.name, true, divPath()) : location.pathname);
 }
 
 // As the linked day arrives: select the link's flight once it is certain which it is. A link with no time goes to the
@@ -1295,7 +1354,7 @@ for (const ev of ["pointermove", "pointerdown", "pointerup", "pointerleave"]) ca
 
 function checkHover(now) {
   const on = mouse && !ui.classList.contains("hidden");
-  const key = on ? [mouse.x, mouse.y, state.T, ...state.center, state.zoom, JSON.stringify(filterSpec),
+  const key = on ? [mouse.x, mouse.y, state.T, ...state.center, state.zoom, JSON.stringify(filterSpec), bandParam(altBand),
     ...state.days.map((d) => d.name + d.have)].join() : "";
   if (key === hover.key || (on && now - hover.at < HOVER_MS)) return;
   hover = { at: now, key };
@@ -1346,6 +1405,35 @@ function partLinks({ day, row }) {
     return [a];
   });
 }
+// links to the flights it continued from and as, under its callsign after a landing (a diversion, a through flight):
+// Continued from MCI, Continues to SFO. One on this day is selected in place, paused where it was first seen; one on
+// another day opens there like a part's link.
+function continueLinks({ day, row }) {
+  const { columns } = day.flights, name = columns.callsign?.[row], icao = columns.icao?.[row];
+  const region = split(day.name)[1];
+  return continuations(day.flights, row).flatMap(({ end, airport, t }) => {
+    const date = localDay(t, day.meta.tz), there = `${date}-${region}`;
+    if (!name || !icao || !state.names.includes(there)) return [];
+    const key = partKey(name, icao, t), when = timeText(t * 1000, day.meta.tz, state.dates, true);
+    const a = el("a", { href: partHref(`/${region}/${date}`, key),
+      title: end === "next" ? `Its next flight, first seen ${when}` : `Its previous flight, last seen ${when}` },
+    end === "next" ? "Continues to " : "Continued from ", code(airport));
+    a.dataset.flight = key;
+    if (there === day.name) {
+      a.onclick = (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+        const found = findFlight(day, key);
+        if (found === null || found === undefined) return;  // let the link load it
+        e.preventDefault();
+        const match = { day, row: found };
+        select(match, [match], [Infinity, Infinity]);
+        setPlaying(false);
+        state.T = Math.min(Math.max(state.sel.path.start, 0), day.meta.end - day.meta.start);
+      };
+    }
+    return [a];
+  });
+}
 function partHref(path, key) {
   const params = new URLSearchParams(location.search);
   for (const k of [...FILTERS, "data"]) params.delete(k);
@@ -1391,7 +1479,7 @@ function showCard() {
     card.append(list);
     return;
   }
-  const f = flightInfo(sel.day.flights, sel.row), parts = partLinks(sel);
+  const f = flightInfo(sel.day.flights, sel.row), parts = [...continueLinks(sel), ...partLinks(sel)];
   card.append(
     el("div", { className: "head" }, el("span", {}, callsign(f), f.type ? `, ${f.type}` : ""), close),
     el("div", {}, ...linkedRoute(f)), el("div", { id: "card-alt" }), el("div", { id: "card-seen" }),
@@ -1618,7 +1706,7 @@ $("time").addEventListener("input", (e) => {
 const ui = $("ui");
 
 // one panel at a time: opening one closes the other
-const PANELS = [["toggle-filters", "filters"], ["toggle-display", "display"]];
+const PANELS = [["toggle-filters", "filters"], ["toggle-display", "display"], ["toggle-diversions", "diversions"]];
 function togglePanel(button, panel, open = panel.hidden) {
   for (const [b, p] of PANELS) {
     const on = open && $(p) === panel;
@@ -1628,6 +1716,7 @@ function togglePanel(button, panel, open = panel.hidden) {
 }
 $("toggle-filters").addEventListener("click", (e) => togglePanel(e.currentTarget, $("filters")));
 $("toggle-display").addEventListener("click", (e) => togglePanel(e.currentTarget, $("display")));
+$("toggle-diversions").addEventListener("click", (e) => togglePanel(e.currentTarget, $("diversions")));
 
 let toastTimer = 0;
 function toast(msg) {
@@ -1662,6 +1751,15 @@ function checkIdle(now) {
   else if (now - lastActive > IDLE_MS) ui.classList.add("idle");
 }
 
+// the band's thumbs can't cross: the one moved stops a step short of the other
+for (const [id, other, sign] of [["alt-lo", "alt-hi", -1], ["alt-hi", "alt-lo", 1]]) {
+  $(id).addEventListener("input", () => {
+    const v = Number($(id).value), o = Number($(other).value);
+    if (sign * (v - o) < ALT_STEP) $(id).value = o + sign * ALT_STEP;
+    showBand();
+  });
+}
+
 let filterTimer = 0;
 $("filters").addEventListener("input", () => {
   clearTimeout(filterTimer);
@@ -1692,7 +1790,7 @@ window.addEventListener("keydown", (e) => {
   } else if (keys.open) {
     return;  // the dialog handles Escape itself
   } else if (e.code === "KeyF") {
-    togglePanel($("toggle-filters"), $("filters"));
+    state.div ? togglePanel($("toggle-diversions"), $("diversions")) : togglePanel($("toggle-filters"), $("filters"));
   } else if (e.code === "KeyD") {
     togglePanel($("toggle-display"), $("display"));
   } else if (e.code === "BracketLeft" || e.code === "BracketRight") {
@@ -1704,11 +1802,138 @@ window.addEventListener("keydown", (e) => {
   } else if (e.code === "Space") {
     e.preventDefault();
     togglePlay();
-  } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
-    e.preventDefault();
+  } else if ((e.code === "ArrowRight" || e.code === "ArrowLeft") && !e.target.closest(".band-track")) {
+    e.preventDefault();  // (the altitude band's thumbs step with the arrows themselves)
     state.T += e.code === "ArrowRight" ? 300 : -300;
     noteView();
   }
+});
+
+// ---------------------------------------------------------------- the diversions pages
+// /diversions/<region>/<date>/<airport> (diversions.js): only the day's flights diverted from that airport (or from any,
+// without one) and the flights they carried on as are drawn, framed on them, from an hour before the first landed.
+
+const DIV_STOP_AFTER_S = 120;  // playback stops this long after the last diverted or onward flight landed
+
+// on a diversions page, the time playback stops (seconds after the current day's start), or null
+function divStopT() {
+  const d = state.day;
+  if (!state.div || !d || !d.div) return null;
+  const t = divEnd(d.div, state.div.airport, state.div.possible);
+  return t === null ? null : t - d.meta.start + DIV_STOP_AFTER_S;
+}
+
+// the airport part of the address: undefined off the diversions pages
+function divPath() {
+  return state.div ? state.div.airport : undefined;
+}
+
+// zoom to the box round the shown diversions, in the space beside the open panel or below it
+function frameDiversions() {
+  const box = state.day && divBox(state.day.div, state.div.airport, state.div.possible);
+  if (!box) return;
+  const gap = 24, W = innerWidth, H = innerHeight, dpr = window.devicePixelRatio || 1;
+  const top = $("play").closest(".bar").getBoundingClientRect().bottom + gap;
+  const panel = $("diversions").hidden ? null : $("diversions").getBoundingClientRect();
+  const areas = [[gap, top, W - gap, H - 60]];
+  if (panel) areas.unshift([gap, top, panel.left - gap, H - 60], [gap, panel.bottom + gap, W - gap, H - 60]);
+  const path = { pieces: [{ x: [box[0], box[2]], y: [box[1], box[3]] }] };
+  const v = fitPath(path, [W, H], areas, state.fit / dpr, MAX_ZOOM);
+  state.zoom = v.zoom;
+  state.center = v.center;
+  clampCenter();
+}
+
+// another cluster of the day ("": all of them): redraw, reframe, and play from an hour before its first diversion
+function setDivAirport(airport, how = "push") {
+  const d = state.day;
+  state.div.airport = airport;
+  if (how !== "keep") {
+    const params = new URLSearchParams(location.search);
+    params.delete("flight");
+    history[how === "push" ? "pushState" : "replaceState"](null, "", address(dayPath(d.name, airport), params, ""));
+  }
+  clearSelection();
+  selectFlights(d);
+  showDiversions();
+  frameDiversions();
+  const t = divStart(d.div, airport, state.div.possible);
+  if (t !== null) state.T = Math.min(Math.max(t - d.meta.start, 0), d.meta.end - d.meta.start);
+  setPlaying(true);
+}
+
+// the panel: the day's clusters, or one cluster's flights
+function showDiversions() {
+  if (!state.div || !state.day) return;
+  const d = state.day, { airport, possible } = state.div, div = d.div;
+  const head = $("div-head"), list = $("div-list");
+  $("div-possible").checked = possible;
+  list.replaceChildren();
+  const go = (code) => (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+    e.preventDefault();
+    setDivAirport(code);
+  };
+  const href = (code) => address(dayPath(d.name, code), new URLSearchParams(location.search), "");
+  if (!div) {
+    head.replaceChildren(el("span", { textContent: "No diversions found for this day" }));
+    return;
+  }
+  if (!airport) {
+    const clusters = divClusters(div, possible);
+    head.replaceChildren(el("span", { textContent: clusters.length
+      ? "Diverted flights, by the airport they were bound for" : "No diversions found for this day" }));
+    // by how many diverted: each of the bigger clusters on its own line, with where its flights went; the ones and
+    // twos, of which there are many, as one line of airports each
+    const link = (c) => el("a", { href: href(c.airport), onclick: go(c.airport) }, code(c.airport));
+    for (const g of divGroups(clusters)) {
+      list.append(el("div", { className: "count", textContent: `${g.n} diverted` }));
+      if (g.n <= 2) {
+        list.append(el("div", { className: "airports" }, ...g.clusters.flatMap((c, i) => [i ? ", " : "", link(c)])));
+        continue;
+      }
+      for (const c of g.clusters) {
+        const to = divFlights(div, c.airport, possible).map((f) => f.dest);
+        const by = [...new Set(to)].map((x) => [x, to.filter((y) => y === x).length]).sort((a, b) => b[1] - a[1]);
+        list.append(el("div", { className: "cluster" }, link(c),
+          el("span", { className: "muted" }, "to ", ...by.slice(0, 5).flatMap(([x, n], i) =>
+            [i ? ", " : "", code(x), n > 1 ? ` ${n}` : ""]), by.length > 5 ? ", …" : "")));
+      }
+    }
+    return;
+  }
+  const flights = divFlights(div, airport, possible);
+  head.replaceChildren(
+    el("span", {}, `${flights.length} bound for `, code(airport), " landed elsewhere"),
+    el("a", { href: href(""), onclick: go(""), title: "Every airport with diversions this day" }, "All of the day's"));
+  const fl = d.flights;
+  for (const f of flights) {
+    const info = flightInfo(fl, f.row);
+    const show = () => { state.preview = held({ day: d, row: f.row }); }, unshow = () => { state.preview = null; };
+    const current = state.sel && state.sel.day === d && state.sel.row === f.row;
+    const row = el("button", { type: "button", onpointerenter: show, onfocus: show, onpointerleave: unshow, onblur: unshow,
+      title: f.level === "likely" ? "" : "Possible: no onward flight seen",
+      onclick: () => {
+        const match = { day: d, row: f.row };
+        select(match, [match], [Infinity, Infinity]);
+        showDiversions();
+      } },
+    el("span", {}, info.callsign ? code(info.callsign) : "No callsign"),
+    el("span", {}, code(info.from), " → ", code(f.dest)),  // as the card has it (with origins found in other regions)
+    el("span", { textContent: timeText(f.landed * 1000, d.meta.tz, state.dates) }),
+    el("span", { className: "muted", textContent: f.reason === "returned" ? "returned"
+      : f.next >= 0 ? "flew on" : f.level === "likely" ? "flew on later" : "possible" }));
+    if (current) row.setAttribute("aria-current", "true");
+    list.append(row);
+  }
+}
+$("div-possible").addEventListener("change", (e) => {
+  state.div.possible = e.target.checked;
+  const params = new URLSearchParams(location.search);
+  e.target.checked ? params.set("possible", "1") : params.delete("possible");
+  writeQuery(params);
+  selectFlights(state.day);
+  showDiversions();
 });
 
 // ---------------------------------------------------------------- frame
@@ -1777,6 +2002,12 @@ function overlays() {
   // ISO: always UTC, as 2026-11-13 19:35Z; otherwise the region's local time
   $("clock").textContent = state.dates === "iso" ? when.toISOString().slice(0, 16).replace("T", " ") + "Z"
     : clockFmt.format(when);
+  if (state.div) {
+    const n = divCounts(state.day.div, state.div.airport, state.div.possible, m.start + state.T);
+    const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+    set("div-diverted", `${n.diverted} diverted`);
+    set("div-continued", `${n.continued} continued`);
+  }
   const slider = $("time");
   if (document.activeElement !== slider) slider.value = Math.floor(state.T);
   slider.style.setProperty("--p", `${(100 * slider.value) / slider.max}%`);  // the played part of the track
@@ -1799,6 +2030,9 @@ function draw() {
   gl.uniform1f(trails.u.u_trail, TRAIL_S);
   gl.uniform1f(trails.u.u_fade, FADE);
   gl.uniform1i(trails.u.u_filter, state.filterActive ? 1 : 0);  // used by both stages
+  gl.uniform1i(trails.u.u_byFlight, byFlight() ? 1 : 0);
+  gl.uniform2f(trails.u.u_band, altBand ? altBand[0] / 1000 : -1, altBand && altBand[1] !== Infinity ? altBand[1] / 1000 : 1e6);
+  gl.uniform1i(trails.u.u_only, state.div || hideOthers() ? 1 : 0);  // a diversions page draws only its flights
   gl.activeTexture(gl.TEXTURE0);
   gl.uniform1i(trails.u.u_sel, 0);
   // every loaded day, each at the current time in its own clock (the previous day's last trails, the next's first)
@@ -1857,7 +2091,12 @@ function frame(now) {
   if (state.meta) {
     const span = state.meta.end - state.meta.start;
     if (state.playing) {
+      const was = state.T, stop = divStopT();
       state.T += dt * state.speed;
+      if (stop !== null && was < stop && state.T >= stop) {  // a diversions page: the last of them has landed
+        state.T = stop;
+        setPlaying(false);
+      }
       if (state.end === "next") {
         if (!advanceDays()) stopAtEnd(span);  // the last day available
       } else if (state.T > span) {
@@ -1881,9 +2120,16 @@ function frame(now) {
 
 (async () => {
   const params = new URLSearchParams(location.search);
+  const divPage = location.pathname === "/diversions" || location.pathname.startsWith("/diversions/");
   for (const k of FILTERS) {
-    if (params.get(k)) $("filters").elements[k].value = params.get(k);
+    if (params.get(k) && !divPage) $("filters").elements[k].value = params.get(k);
   }
+  const linkBand = parseBand(params.get("alt"));
+  if (linkBand) {
+    $("alt-lo").value = linkBand[0];
+    $("alt-hi").value = linkBand[1] === Infinity ? ALT_TOP : linkBand[1];
+  }
+  if (params.get("others") === "hide") $("others").value = "hide";
   setColour(params.get("colour"));
   const noMap = params.get("map") === "0";
   setMapLayers({
@@ -1896,13 +2142,32 @@ function frame(now) {
   const regions = fetchJSON("/regions.json").then((r) => { REGIONS = r; }, () => {});
   let names = [];
   try {
-    names = (await fetchJSON("/data/index.json", { cache: "no-cache" })).datasets;
+    // the diversions pages' calendar, ‹ › and latest day go by the days with diversions
+    names = diversionDays(await fetchJSON("/data/index.json", { cache: "no-cache" }), location);
   } catch {
     if (!params.get("data")) fail("No data/index.json: run scripts/export_web.py first.");
   }
   const route = routeName(names, location);
   const name = route.name;
   if (!name) fail("No data to show.");
+  if (route.diversions !== undefined) {
+    state.div = { day: name, airport: route.diversions, possible: params.get("possible") === "1" };
+    document.title = "Diversions · Flight Patterns";
+    $("huskorg").querySelector("h1").textContent = "patterns.husk.org / diversions";
+    $("toggle-filters").hidden = true;
+    $("toggle-diversions").hidden = false;
+    $("planes").hidden = true;  // it counts every plane, not the few drawn: a tally of the diversions instead
+    $("div-count").hidden = false;
+    $("speed").value = "300";  // a cluster lasts an hour or two
+    state.speed = 300;
+    $("end").closest("label").hidden = true;  // playback stops when the last of them has landed (divStopT)
+    setEnd("stop", false);
+    togglePanel($("toggle-diversions"), $("diversions"), true);
+    // the Filters panel is hidden here, so a band from the link would clip the trails with no way to undo it
+    $("alt-lo").value = 0;
+    $("alt-hi").value = ALT_TOP;
+    altBand = showBand();
+  }
   if (!names.includes(name)) names.push(name);  // ?data= naming a local export the index doesn't list
   state.names = names;
   if (route.unlisted) {  // a day or region with no data: say so, and show the latest instead
@@ -1912,7 +2177,7 @@ function frame(now) {
   await regions;
   fillMenus();
   showDay(name);
-  if (FILTERS.some((k) => params.get(k))) togglePanel($("toggle-filters"), $("filters"), true);
+  if (!state.div && (FILTERS.some((k) => params.get(k)) || linkBand)) togglePanel($("toggle-filters"), $("filters"), true);
   resize();
   requestAnimationFrame(frame);
   // start mid-morning, when the sky is filling up; a link with a time (#1435, or the old ?t=1435) opens paused there

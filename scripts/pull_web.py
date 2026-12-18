@@ -44,11 +44,12 @@ def pull_day(base: str, name: str, data: Path, fetch=livesite.fetch) -> int:
     day.mkdir(parents=True, exist_ok=True)
     # an older copy (a partial day pulled before it was completed): meta.json first, so a pull cut short is redone
     for old in [day / "meta.json", *day.glob("chunk-*.bin.gz"), *day.glob("flights*.json"),
-                *day.glob("ends-*.bin.gz")]:
+                *day.glob("ends-*.bin.gz"), *day.glob("diversions-*.json")]:
         old.unlink(missing_ok=True)
     total = 0
     for file in [c["file"] for c in meta["chunks"]] + [meta["flights"]] + (
-            [meta["ends"]["file"]] if meta.get("ends") else []):
+            [meta["ends"]["file"]] if meta.get("ends") else []) + (
+            [meta["diversions"]] if meta.get("diversions") else []):
         body = fetch(f"{url}/{file}")
         (day / file).write_bytes(body)
         total += len(body)

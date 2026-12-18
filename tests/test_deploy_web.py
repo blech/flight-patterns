@@ -346,3 +346,44 @@ def test_deploy_merges_the_live_holding_index_into_the_local_one(tmp_path):
     assert list(got) == ["https://site/data/holding/us/index.json"]
     assert out["days"] == ["d1", "d2", "d3"] and out["files"]["d1"] == "L1" and out["files"]["d3"] == "V3"
     assert out["areas"]["x"]["images"] == {"d3": "i3"} and out["places"] == "pv"
+
+
+def test_build_leaves_out_local_days_before_the_sites_first_unless_named(tmp_path, capsys):
+    # the site starts its coverage on a Monday; a laptop's earlier exports stay local unless asked for by name
+    from deploy_web import build
+    web = tmp_path / "web"
+    for name in ("2026-11-07-us", "2026-11-09-us", "2026-11-07-neasia"):
+        _local_day(web, name, 24, partial=False)
+    live = _day("2026-11-09-us")
+    files, blobs, names = build(web, live, ["2026-11-09-us"], set(), set())
+    assert names == ["2026-11-07-neasia", "2026-11-09-us"]  # no neasia live: nothing to start from
+    assert "2026-11-07-us" in capsys.readouterr().err
+    files, blobs, names = build(web, live, ["2026-11-09-us"], set(), set(), only={"2026-11-07-us"})
+    assert names == ["2026-11-07-us", "2026-11-09-us"]
+
+
+def test_build_index_lists_days_with_a_diversions_file(tmp_path):
+    # from the deploy's own files, so a day the Action re-exported without one drops out of the list
+    from deploy_web import build
+    web = tmp_path / "web"
+    _local_day(web, "a-us", 24, partial=False)
+    (web / "data" / "a-us" / "diversions-0a1b2c3d4e.json").write_text("{}")
+    live = {**_day("b-us"), "/data/b-us/diversions-1234567890.json": "x", **_day("c-us")}
+    _, blobs, _ = build(web, live, ["b-us", "c-us"], set(), set())
+    assert json.loads(blobs["/data/index.json"])["diversions"] == ["a-us", "b-us"]
+    for f in (web / "data" / "a-us").glob("diversions-*"):  # exported again, without diversions
+        f.unlink()
+    _, blobs, _ = build(web, live, ["b-us", "c-us"], set(), set())
+    assert json.loads(blobs["/data/index.json"])["diversions"] == ["b-us"]
+
+
+@pytest.mark.parametrize("mine, sent", [("2026-11-25", False), ("2026-11-27", True), ("2026-11-28", True)])
+def test_build_sends_a_day_with_final_links_over_one_linked_further(tmp_path, capsys, mine, sent):
+    # links can't change after the next UTC day, so a later linked_to only says how the site's days were batched
+    from deploy_web import build
+    web = tmp_path / "web"
+    name = "2026-11-26-us"
+    _linked_day(web, name, mine)
+    _, blobs, _ = build(web, _day(name), [name], set(), set(), live_linked={name: "2026-11-29"})
+    assert (f"/data/{name}/meta.json" in blobs) == sent
+    assert (name in capsys.readouterr().err) != sent

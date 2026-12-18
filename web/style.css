@@ -14,7 +14,7 @@ html, body {
   height: 100%;
   background: #000;
   color: var(--text);
-  font: 13px/1.3 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  font: 13px/1.3 "Helvetica Neue", -apple-system, BlinkMacSystemFont, sans-serif;
   overflow: hidden;
 }
 
@@ -53,7 +53,10 @@ header h1 {
   margin: 0;
   padding: 0;
   padding-bottom: 9px;
+  transition: font-size 0.6s, line-height 0.6s, letter-spacing 0.6s;
 }
+/* with the controls hidden (H) or faded, the heading shrinks to the counter's and clock's size */
+body:has(#ui.hidden, #ui.idle) header h1 { font-size: 20px; line-height: 30px; letter-spacing: -0.02em; font-weight: 500; }
 
 /* ------------------------------------------------------------ controls */
 
@@ -201,11 +204,87 @@ header h1 {
   grid-template-columns: subgrid;
   column-gap: 10px;
 }
-#filters input, #display select { min-width: 0; width: 100%; box-sizing: border-box; }
+#filters input, #filters select, #display select { min-width: 0; width: 100%; box-sizing: border-box; }
+/* the altitude band: two range inputs on one track, only their thumbs taking the pointer; --lo and --hi (percent)
+   fill the chosen span */
+#filters .band-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 10px; align-items: center; }
+#filters .band { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+#filters .band output { color: var(--muted); font-size: 11px; }
+.band-track {
+  position: relative;
+  height: 20px;
+  background: linear-gradient(to right, #4a4a52 var(--lo, 0%), #b8b8c0 var(--lo, 0%), #b8b8c0 var(--hi, 100%),
+    #4a4a52 var(--hi, 100%)) center / 100% 4px no-repeat;
+  border-radius: 2px;
+}
+#ui .band-track input {
+  -webkit-appearance: none;
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  pointer-events: none;
+}
+#ui .band-track.lo-top #alt-lo { z-index: 1; }  /* both thumbs at the top: the floor is the one that can move */
+#ui .band-track input::-webkit-slider-runnable-track { height: 4px; background: transparent; }
+#ui .band-track input::-moz-range-track { height: 4px; background: transparent; }
+#ui .band-track input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  pointer-events: auto;
+  cursor: pointer;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: #f2f2f2;
+  border: none;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.5);
+}
+#ui .band-track input::-moz-range-thumb {
+  pointer-events: auto;
+  cursor: pointer;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #f2f2f2;
+  border: none;
+}
+#ui .band-track input:focus-visible { outline: none; }
+#ui .band-track input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--accent); }
+#ui .band-track input:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--accent); }
 #filters #clear { grid-column: 2; justify-self: start; }
 #filters .hint { grid-column: 1 / -1; width: 0; min-width: 100%; }  /* wraps to the rows' width, doesn't set it */
 #display .row { grid-column: 2; display: flex; gap: 14px; padding: 2px 0; }  /* the Coastline and Grid switches */
 .hint { margin: 0; color: var(--muted); font-size: 11px; }
+/* the diversions pages' list: the clusters of a day, or one cluster's flights */
+#diversions { display: grid; gap: 6px; }
+#diversions[hidden] { display: none; }
+#diversions .code { font-family: "B612 Mono", monospace; }
+#div-head { display: flex; gap: 14px; align-items: baseline; color: #eee; }
+#div-head a, #div-list a { color: inherit; text-underline-offset: 3px; text-decoration-color: #888; }
+#div-head a:hover, #div-list a:hover { color: var(--accent); text-decoration-color: currentColor; }
+#div-list { display: grid; grid-template-columns: repeat(4, auto); max-height: 40vh; overflow-y: auto; }
+#div-list > * { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 12px; }
+#ui #div-list button {
+  min-height: 27px;
+  align-items: center;
+  text-align: left;
+  border-color: transparent;
+  background: none;
+  font-variant-numeric: tabular-nums;
+}
+#ui #div-list button:hover, #ui #div-list button:focus-visible { background: #1c1c20; border-color: #55555c; outline: none; }
+#ui #div-list button[aria-current] { color: #7cc7ff; }
+#div-list .muted, #div-head .muted { color: var(--muted); }
+#div-list > .count { display: block; color: var(--muted); margin-top: 6px; }
+#div-list > .count:first-child { margin-top: 0; }
+#div-list > .airports { display: block; padding: 2px 0; }
+#div-list > .cluster > .muted { grid-column: 2 / -1; }
+#display > label[hidden] { display: none; }
 
 /* ------------------------------------------------------------ overlays */
 
@@ -214,9 +293,10 @@ header h1 {
   pointer-events: none;
   text-shadow: 0 0 3px #000;
 }
-#planes, #clock { bottom: 14px; font-size: 20px; font-variant-numeric: tabular-nums; }
-#planes { left: 18px; pointer-events: auto; }  /* so the two counts' titles show on hover */
-#planes span[title] { cursor: help; }
+#planes, #div-count, #clock { bottom: 14px; font-size: 20px; font-variant-numeric: tabular-nums; }
+#planes, #div-count { left: 18px; pointer-events: auto; }  /* so the counts' titles show on hover */
+#div-count[hidden] { display: none; }
+#planes span[title], #div-count span[title] { cursor: help; }
 #clock { right: 18px; }
 #ui input[aria-invalid] { border-color: #c0504d; }
 #status, #toast { top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 15px; }
@@ -328,6 +408,7 @@ kbd {
   /* one column: heading, tools, playback, the open panel */
   :root { --edge: 6px; }
   header h1 { font-size: 26px; }
+  body:has(#ui.hidden, #ui.idle) header h1 { font-size: 15px; line-height: 24px; }
   #ui { grid-template-columns: 1fr; grid-template-rows: var(--head) auto auto auto; }
   .bar { width: 100%; box-sizing: border-box; }
   .bar.top { grid-area: 2 / 1; justify-content: space-between; }
@@ -336,7 +417,7 @@ kbd {
   #time { flex: 1 1 100%; width: auto; order: 10; }
   .bar.top { gap: 8px; }
   #ui select, #ui button, #ui .button { padding: 3px 5px; }
-  #planes, #clock { font-size: 15px; bottom: 40px; }
+  #planes, #div-count, #clock { font-size: 15px; bottom: 40px; }
   #credit { white-space: normal; width: 92vw; text-align: center; }
   #legend { bottom: 66px; width: 200px; }
   #card { left: 6px; right: 6px; bottom: 66px; max-width: none; }

@@ -90,9 +90,23 @@ def test_airline_of():
 
 
 def test_matcher_prefers_major_then_any():
-    m = Matcher((["JFK"], [JFK[0]], [JFK[1]]), (["XXX", "YYY"], [JFK[0] + 0.01, 50.0], [JFK[1], 10.0]))
-    got = m.match(np.array([JFK[0] + 0.02, 50.0, 0.0]), np.array([JFK[1], 10.0, 0.0]))
+    # YYY is the only airport near the second point; the first is 5 km short of JFK, nearer a small field 3 km off
+    m = Matcher((["JFK"], [JFK[0]], [JFK[1]]), (["XXX", "YYY"], [JFK[0] + 0.072, 50.0], [JFK[1], 10.0]))
+    got = m.match(np.array([JFK[0] + 0.045, 50.0, 0.0]), np.array([JFK[1], 10.0, 0.0]))
     assert list(got) == ["JFK", "YYY", None]
+
+
+def test_matcher_takes_a_small_field_the_aircraft_was_at():
+    # Boeing Field is 9 km from Seattle-Tacoma
+    sea, bfi = (47.449, -122.309), (47.530, -122.302)
+    m = Matcher((["SEA"], [sea[0]], [sea[1]], [433.0]), (["BFI"], [bfi[0]], [bfi[1]], [21.0]))
+    lat, lon = np.array([47.534, 47.500, sea[0]]), np.array([-122.306, -122.305, sea[1]])
+    assert list(m.match(lat, lon, np.array([0.0, 1200.0, 400.0]))) == ["BFI", "SEA", "SEA"]
+
+
+def test_matcher_keeps_a_major_nearer_than_the_small_field():
+    m = Matcher((["JFK"], [JFK[0]], [JFK[1]]), (["XXX"], [JFK[0] + 0.015], [JFK[1]]))
+    assert list(m.match(np.array([JFK[0] + 0.005]), np.array([JFK[1]]))) == ["JFK"]
 
 
 def test_matcher_uses_field_elevation():
@@ -113,3 +127,34 @@ def test_select_flights():
     assert select_flights(f, type="B738", into="ATL").index.tolist() == [2]
     with pytest.raises(ValueError):
         select_flights(f, route="JFK")
+
+
+def _fl(rows):
+    cols = ["flight_id", "icao", "callsign", "origin", "start_kind", "dest", "end_kind", "t0", "t1"]
+    return pd.DataFrame([dict(zip(cols, r)) for r in rows])
+
+
+def test_continuations_link_a_stop_under_one_callsign():
+    from flights import continuations
+    H = 3600.0
+    f = _fl([
+        (1, "a1", "UAL2051", "MCI", "airport", "FAT", "airport", 0, 3 * H),        # diverted to Fresno
+        (2, "a1", "UAL2051", "FAT", "airport", "SFO", "airport", 5 * H, 6 * H),    # then on to SFO
+        (3, "a1", "UAL2051", "SFO", "airport", "MCI", "airport", 7 * H, 10 * H),   # the next trip: SFO-MCI
+        (4, "b1", "DAL1546", "DTW", "airport", "BWI", "airport", 0, H),            # out and back: a turn
+        (5, "b1", "DAL1546", "BWI", "airport", "DTW", "airport", 2 * H, 3 * H),
+        (6, "c1", "SWA1912", "BWI", "airport", "MYR", "airport", 0, H),            # a through flight
+        (7, "c1", "SWA1912", "MYR", "airport", "BNA", "airport", 2 * H, 3 * H),
+        (8, "d1", "DAL5", "ATL", "airport", "ATL", "airport", 0, H),               # back to the origin, then on
+        (9, "d1", "DAL5", "ATL", "airport", "LGA", "airport", 2 * H, 4 * H),
+        (10, "e1", "JBU1", "BOS", "airport", "JFK", "airport", 0, H),              # another callsign
+        (11, "e1", "JBU2", "JFK", "airport", "SFO", "airport", 2 * H, 8 * H),
+        (12, "f1", "AAL1", "MIA", "airport", "DFW", "airport", 0, H),              # too long on the ground
+        (13, "f1", "AAL1", "DFW", "airport", "LAX", "airport", 14 * H, 17 * H),
+        (14, "g1", "UAL9", "DEN", "airport", None, "air", 0, H),                   # landing not seen
+        (15, "g1", "UAL9", "ORD", "airport", "BOS", "airport", 2 * H, 4 * H),
+    ])
+    nxt = continuations(f).set_index(f["flight_id"])
+    # 2 -> 3 returns to where the chain began (MCI): the trip back, not part of this one
+    assert nxt["next_flight"].dropna().to_dict() == {1: 2, 6: 7, 8: 9}
+    assert nxt["prev_flight"].dropna().to_dict() == {2: 1, 7: 6, 9: 8}

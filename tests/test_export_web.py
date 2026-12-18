@@ -364,3 +364,108 @@ def test_before_folder_only_feeds_ends(tmp_path):
 def test_ends_beyond_int16(tmp_path):
     _, _, ends = _ends_export(tmp_path, {"day": [(7, START - 36000, 660, JFK, SEA)]})
     assert ends[0][1][0][0] == -36000
+
+
+def test_export_continuations(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10, dest="FAT")
+    f = pd.read_parquet(tmp_path / "f.parquet")
+    onward = dict(flight_id=2, origin="FAT", dest="SFO", airline="JBU", type="A320", callsign="JBU1", icao="a00001",
+                  t0=DAY_13 + 30000.7, t1=DAY_13 + 33600.0)
+    before = dict(onward, flight_id=3, origin="BOS", dest="JFK", t0=DAY_13 - 9000.0, t1=DAY_13 - 5000.2)
+    f = pd.concat([f.assign(t0=DAY_13 + 3600.0, t1=DAY_13 + 4800.0), pd.DataFrame([onward, before])],
+                  ignore_index=True)
+    f["next_flight"] = pd.array([2, pd.NA, 1], dtype="Int64")
+    f["prev_flight"] = pd.array([3, 1, pd.NA], dtype="Int64")
+    f.to_parquet(tmp_path / "f.parquet")
+    _, _, fl = _export(tmp_path, src, "web")
+    assert fl["columns"]["callsign"] == ["JBU1"]                      # only the flight drawn is a row
+    assert fl["continues"] == {"next": [[0, "SFO", int(DAY_13 + 30000)]], "prev": [[0, "BOS", int(DAY_13 - 5000.2)]]}
+
+
+def test_export_without_continuations(tmp_path):
+    src = _one_flight(tmp_path, DAY_13 + 3600, 120, 10)
+    _, _, fl = _export(tmp_path, src, "web")
+    assert "continues" not in fl
+
+
+def _div_inputs():
+    # flights in the export: 10 diverted SFO->FAT... (row 0), its onward FAT->SFO (row 1), and an unrelated flight (row 2)
+    flights = pd.DataFrame(dict(flight_id=[10, 11, 12], icao=["a1", "a1", "b2"], callsign=["UAL1", "UAL1", "DAL2"],
+                                t0=[1000.0, 9000.0, 500.0], t1=[7200.0, 11000.0, 4000.0],
+                                next_flight=[11, pd.NA, pd.NA]))
+    csv = pd.DataFrame(dict(day=["2026-11-18", "2026-11-17"], level=["likely", "possible"],
+                            reason=["diverted", "one-off"], callsign=["UAL1", "DAL2"], icao=["a1", "b2"],
+                            origin=["ORD", "ATL"], expected=["SFO", "LAX"], dest=["FAT", "SAN"],
+                            t0=["1970-01-01T00:16Z", "1970-01-01T00:08Z"], t1=["1970-01-01T02:00Z", "x"],
+                            holds=[2, 0]))
+    # points: fid per point, x, y, t
+    fid = np.array([10, 10, 10, 11, 11, 12], dtype=float)
+    x = np.array([0.0, 500_000, 600_000, 600_000, 700_000, 9e6])
+    y = np.array([0.0, 100_000, 120_000, 120_000, 130_000, 9e6])
+    t = np.array([1000.0, 5000, 7000, 9100, 10900, 600])
+    return csv, flights, fid, x, y, t
+
+
+def test_diversions_match_rows_and_onward_flights():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    out = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")
+    assert out["flights"] == [dict(row=0, level="likely", reason="diverted", origin="ORD", expected="SFO", dest="FAT",
+                                   landed=7200, next=1, holds=2, entered=5000,
+                                   onward_landed=11000)]
+    c = out["clusters"]["SFO"]
+    assert c["likely"] == 1 and c["possible"] == 0
+    # the last hour before landing (t 5000 and 7000, not 1000) and the onward flight: x 500-700 km, padded, and at
+    # least MIN_BOX_M wide
+    x0, y0, x1, y1 = c["box"]
+    assert x0 < 500_000 and x1 > 700_000 and x1 - x0 >= 250_000 and y0 < 100_000 and y1 > 130_000
+    assert c["start"] == 7200 - 3600
+
+
+def test_diversion_from_an_unseen_origin_is_written_as_a_question_mark():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    csv["origin"] = [np.nan, "ATL"]
+    out = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")
+    assert out["flights"][0]["origin"] == "?"
+    json.dumps(out, allow_nan=False)
+
+
+def test_diversions_say_when_each_entered_the_box_and_its_onward_flight_landed():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    f = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")["flights"][0]
+    assert f["entered"] == 5000  # its first position inside the box (the one at t 1000 is outside)
+    assert f["onward_landed"] == 11000
+
+
+def test_diversion_origin_unseen_in_the_region_comes_from_the_linked_flights_table():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    csv["origin"] = [np.nan, "ATL"]
+    flights = flights.assign(origin=["LHR", None, "ATL"])  # as apply_links fills it in from another region
+    assert diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")["flights"][0]["origin"] == "LHR"
+
+
+def test_diversions_without_a_day_take_every_matched_flight():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    out = diversions_table(csv, flights, fid, x, y, t)
+    assert [f["row"] for f in out["flights"]] == [2, 0]  # in order of landing
+    assert out["flights"][0]["next"] == -1
+
+
+def test_diversion_box_leaves_out_flights_far_from_the_airport():
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    # a second flight bound for SFO turned back to its origin 3,000 km away
+    flights = pd.concat([flights, pd.DataFrame(dict(flight_id=[13], icao=["c3"], callsign=["UAL3"], t0=[200.0],
+                                                    t1=[7000.0], next_flight=[pd.NA]))], ignore_index=True)
+    csv = pd.concat([csv, pd.DataFrame(dict(day=["2026-11-18"], level=["likely"], reason=["returned"],
+                                            callsign=["UAL3"], icao=["c3"], origin=["EWR"], expected=["SFO"],
+                                            dest=["EWR"], t0=["1970-01-01T00:03Z"], t1=["x"], holds=[0]))])
+    fid, x, y, t = np.r_[fid, 13, 13], np.r_[x, 3.5e6, 3.6e6], np.r_[y, 0, 0], np.r_[t, 6000, 7000]
+    out = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")
+    assert len(out["flights"]) == 2
+    x0, _, x1, _ = out["clusters"]["SFO"]["box"]
+    assert x1 < 1_000_000

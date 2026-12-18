@@ -2,6 +2,8 @@
 // A day is an export as app.js loads it: {meta, chunks}, each chunk null until it arrives, or {t0, cpu} with the
 // arrays of export_web.py's chunk files. Times (T) are seconds after the day's start, positions projected metres.
 
+import { inBand } from "./band.js";
+
 // metres per stored unit and the box's corner
 function scale(meta) {
   const [x0, y0, x1, y1] = meta.quant;
@@ -12,14 +14,15 @@ const legEnd = (cpu, l) => (l + 1 < cpu.legStart.length ? cpu.legStart[l + 1] : 
 
 // Flights whose trail (the last `trail` seconds, up to T) passes within radiusPx of a point, best first: the score is
 // the distance in pixels plus up to agePx for the age of the trail there, so planes and fresh trail win. One entry
-// per flight; legs that belong to no flight, and rows accept() turns down, are left out.
-export function candidates(day, T, [px, py], { mPerPx, radiusPx, trail, agePx = 8, accept = () => true }) {
+// per flight; legs that belong to no flight, and rows accept() turns down, are left out. With band ([low, high] feet,
+// high may be Infinity), only the part of each segment inside it counts, altitude interpolated as the shader does.
+export function candidates(day, T, [px, py], { mPerPx, radiusPx, trail, agePx = 8, accept = () => true, band = null }) {
   const { x0, y0, sx, sy } = scale(day.meta);
   const from = T - trail, r2 = (radiusPx * mPerPx) ** 2;
   const best = new Map();
   for (const c of day.chunks) {
     if (!c || c.t0 > T + day.meta.max_seg_s || c.t0 + day.meta.chunk_s < from) continue;
-    const { legStart, legFlight, x, y, t } = c.cpu;
+    const { legStart, legFlight, x, y, t, alt } = c.cpu;
     for (let l = 0; l < legStart.length; l++) {
       const row = legFlight[l], a = legStart[l], b = legEnd(c.cpu, l);
       if (row < 0 || b - a < 2 || c.t0 + t[a] > T || c.t0 + t[b - 1] < from || !accept(row)) continue;
@@ -30,7 +33,13 @@ export function candidates(day, T, [px, py], { mPerPx, radiusPx, trail, agePx = 
         // the segment, cut to the trail, relative to the point
         let ax = x0 + x[v - 1] * sx - px, ay = y0 + y[v - 1] * sy - py;
         let dx = x0 + x[v] * sx - px - ax, dy = y0 + y[v] * sy - py - ay;
-        const f0 = ta < from ? (from - ta) / (tb - ta) : 0, f1 = tb > T ? (T - ta) / (tb - ta) : 1;
+        let f0 = ta < from ? (from - ta) / (tb - ta) : 0, f1 = tb > T ? (T - ta) / (tb - ta) : 1;
+        if (band) {
+          const [g0, g1] = inBand(alt[v - 1] * 200, alt[v] * 200, band);
+          f0 = Math.max(f0, g0);
+          f1 = Math.min(f1, g1);
+          if (f0 > f1) continue;
+        }
         ax += dx * f0;
         ay += dy * f0;
         dx *= f1 - f0;

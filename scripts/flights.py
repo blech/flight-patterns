@@ -10,7 +10,8 @@ Usage:
 
 Each end of every leg is classified:
     airport  within --max-km of an airport and less than --max-alt above it (major airports first, then any
-             openflights one; altitude is barometric, above sea level, so it is compared with field elevation)
+             openflights one, but a small field nearer than the major and within 2 km wins: Boeing Field, not
+             Seattle-Tacoma; altitude is barometric, above sea level, so it is compared with field elevation)
     cut      within 120 s of 00:00 UTC: the day file ended (or began) mid-flight
     edge     within 50 km of the region's box: the aircraft left (or entered) the region
     low      below --max-alt (above sea level) but no airport near (a small field, or coverage lost low down)
@@ -23,6 +24,11 @@ at one, the callsigns differ, the gap is over --max-join, or the implied speed a
 Writes the flights table (-o) and, beside it, <name>_legs.parquet mapping (source, leg_id) to flight_id;
 `source` is the Parquet folder name and `leg_id` the converter's own id, so the map joins straight to points.
 A summary of how many ends were identified (airliners, A3-A5) goes to stderr.
+
+Flights that carry on are linked, not joined: next_flight and prev_flight name the same aircraft's next or previous
+flight when it left, under the same callsign and within --continue hours, from the airport this one landed at, and
+didn't go back to where the chain of them began (an out-and-back under one number is two trips). A diversion and the
+flight on to where it was going are linked so, and so are through flights (Southwest's BWI-MYR-BNA).
 """
 
 from __future__ import annotations
@@ -43,6 +49,7 @@ import airports
 DAY = 86400
 CUT_S = 120          # a leg end this close to 00:00 UTC was cut by the day file
 EDGE_KM = 50.0       # a leg end this close to the region box left or entered the region
+AT_FIELD_KM = 2.0    # a leg end this close to a small field was at it, even with a major airport within reach
 KM_PER_DEG = 111.32
 AIRLINERS = ("A3", "A4", "A5")
 COLUMNS = ["leg_id", "t", "lat", "lon", "alt"]
@@ -100,7 +107,9 @@ def _elevations(t100_db) -> dict[str, float]:
 class Matcher:
     """Nearest airport to many points at once: `major` airports are tried first, then `others`. Each is
     (codes, lats, lons) or (codes, lats, lons, elevations_ft) as lists; a point matches an airport within
-    max_km that it is no more than max_alt above (or that reported no altitude)."""
+    max_km that it is no more than max_alt above (or that reported no altitude). An airport of `others` wins
+    over a major one if it is nearer and within AT_FIELD_KM: closer in than that the aircraft was at it, farther
+    out it was more likely on approach to the major (Le Bourget lies under approaches to Charles de Gaulle)."""
 
     def __init__(self, major, others, max_km=10.0, max_alt=2000.0):
         self.tiers = []
@@ -137,11 +146,9 @@ class Matcher:
         lon = np.asarray(lon, dtype=np.float64)
         alt = np.full(len(lat), np.nan) if alt is None else np.asarray(alt, dtype=np.float64)
         out = np.full(len(lat), None, dtype=object)
+        best = np.full(len(lat), np.inf)  # km to the airport in out
         todo = np.flatnonzero(np.isfinite(lat) & np.isfinite(lon))
         for codes, alat, alon, aelev in self.tiers:
-            if not len(todo):
-                break
-            found = []
             near = todo[~(alt[todo] > aelev.max() + self.max_alt)]  # skip ends above every airport (cruise)
             for k in range(0, len(near), chunk):
                 idx = near[k:k + chunk]
@@ -149,10 +156,10 @@ class Matcher:
                 high = alt[idx, None] > aelev[None, :] + self.max_alt  # nan altitude compares False: allowed
                 d[high] = np.inf
                 j = np.argmin(d, axis=1)
-                ok = d[np.arange(len(idx)), j] <= self.max_km
-                out[idx[ok]] = codes[j[ok]]
-                found.append(idx[ok])
-            todo = np.setdiff1d(todo, np.concatenate(found)) if found else todo
+                km = d[np.arange(len(idx)), j]
+                # a later tier replaces an earlier one's airport only when nearer and close enough to be at it
+                ok = (km <= self.max_km) & (~np.isfinite(best[idx]) | ((km < best[idx]) & (km <= AT_FIELD_KM)))
+                out[idx[ok]], best[idx[ok]] = codes[j[ok]], km[ok]
         return out
 
 
@@ -202,6 +209,36 @@ def join_legs(legs: pd.DataFrame, max_join_s=7200.0, max_kmh=1100.0, min_kmh_lon
             & (gap >= -60) & (gap <= max_join_s) & (kmh <= max_kmh)
             & ((gap <= long_gap_s) | (kmh >= min_kmh_long)))
     return pd.Series(np.cumsum(~join), index=legs.index)
+
+
+def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0) -> pd.DataFrame:
+    """next_flight and prev_flight (flight_id, or <NA>) for each flight, in its order (see the module docstring)."""
+    f = flights.reset_index(drop=True)
+    group = [c for c in ("region", "icao") if c in f]
+    order = f.sort_values([*group, "t0"], kind="stable").index.to_numpy()
+    a, b = order[:-1], order[1:]
+    same = np.ones(len(a), dtype=bool)
+    for c in group:
+        same &= (f[c].to_numpy()[a] == f[c].to_numpy()[b])
+    cs = f["callsign"].to_numpy(object)
+    gap = f["t0"].to_numpy(np.float64)[b] - f["t1"].to_numpy(np.float64)[a]
+    ok = (same & (f["end_kind"].to_numpy(object)[a] == "airport") & (f["start_kind"].to_numpy(object)[b] == "airport")
+          & (f["dest"].to_numpy(object)[a] == f["origin"].to_numpy(object)[b])
+          & np.array([isinstance(x, str) and x == y for x, y in zip(cs[a], cs[b])], dtype=bool)
+          & (gap >= -60) & (gap <= max_gap_s))
+    nxt = np.full(len(f), -1, dtype=np.int64)
+    origin, dest = f["origin"].to_numpy(object), f["dest"].to_numpy(object)
+    began = origin.copy()  # where each flight's chain began, carried forward in time order
+    for i, j in zip(a[ok], b[ok]):  # pairs come in time order per aircraft, so a chain's start is known when needed
+        if isinstance(dest[j], str) and dest[j] == began[i]:
+            continue  # back to where the chain began: the trip back
+        nxt[i], began[j] = j, began[i]
+    ids = f["flight_id"].to_numpy()
+    out = pd.DataFrame({"next_flight": pd.array([ids[k] if k >= 0 else pd.NA for k in nxt], dtype="Int64"),
+                        "prev_flight": pd.array([pd.NA] * len(f), dtype="Int64")})
+    has = np.flatnonzero(nxt >= 0)
+    out.loc[nxt[has], "prev_flight"] = ids[has]
+    return out
 
 
 def build_flights(legs: pd.DataFrame, naive=False, **join_kw) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -297,6 +334,8 @@ def summary(flights: pd.DataFrame, legs: pd.DataFrame, routes: set | None = None
                                                    us[~hit].groupby(["origin", "dest"]).size()
                                                    .sort_values(ascending=False).head(8).items()))
     out.append(f"airline from callsign {f['airline'].notna().mean():.1%}  type known {f['type'].notna().mean():.1%}")
+    if "next_flight" in f:
+        out.append(f"continue as another flight (a stop under one callsign): {int(f['next_flight'].notna().sum()):,}")
     top_routes = pairs.groupby(["origin", "dest"]).size().sort_values(ascending=False).head(top)
     out.append("top routes: " + ", ".join(f"{a}-{b} {n}" for (a, b), n in top_routes.items()))
     return "\n".join(out)
@@ -312,6 +351,8 @@ def main(argv=None) -> None:
                     help="a leg end at most this far above an airport, ft, can be at it (default 2000)")
     ap.add_argument("--max-join", type=float, default=7200.0,
                     help="longest gap, s, between legs that join into one flight (default 7200)")
+    ap.add_argument("--continue", dest="continue_h", type=float, default=12.0,
+                    help="longest time on the ground, hours, for a flight to continue as the next (default 12)")
     ap.add_argument("-j", "--jobs", type=int, default=4, help="input directories read at once (default 4)")
     opts = ap.parse_args(argv)
 
@@ -323,6 +364,8 @@ def main(argv=None) -> None:
     legs = pd.concat([classify(g, Matcher.for_region(r, opts.max_km, opts.max_alt), opts.max_alt)
                       for r, g in legs.groupby("region")], ignore_index=True)
     flights, legs = build_flights(legs, naive=opts.naive, max_join_s=opts.max_join)
+    if len(flights):
+        flights = pd.concat([flights, continuations(flights, opts.continue_h * 3600)], axis=1)
     opts.out.parent.mkdir(parents=True, exist_ok=True)
     flights.to_parquet(opts.out, index=False)
     legs_out = opts.out.with_name(opts.out.stem + "_legs.parquet")

@@ -10,6 +10,7 @@ Usage:
     uv run scripts/update_web.py --deploy           # ... then a Netlify draft (preview URL)
     uv run scripts/update_web.py --deploy prod      # ... then the live site
     uv run scripts/update_web.py --no-fetch         # only export days already in parquet/
+    uv run scripts/update_web.py --no-fetch --rebuild --days 2026-11-07..2026-12-14 --force   # redo those days
     uv run scripts/update_web.py --live --deploy prod                  # a runner that starts empty (the Action)
     uv run scripts/update_web.py --live --days 2026-11-01..2026-11-07  # back-fill those days
 
@@ -27,7 +28,11 @@ from one region to another:
      Japan's whole export comes before. meta.linked_to records the newest UTC day a day's links used.
   3. flights.py per region over the UTC days those need and the one before (so flights cut at midnight join), in
      batches of at most --batch local days, to analysis/flights-<region>-<first>-to-<last>.parquet (reused if
-     newer than the Parquet), then link_flights.py over all the regions' tables.
+     newer than the Parquet, unless --rebuild), then link_flights.py over all the regions' tables. On a laptop,
+     diversions.py then finds each region's diversions (diversions-<region>-<first>-to-<last>.csv) from the
+     batch's table and the region's other tables in analysis/ within 15 days before (history_tables), and the
+     exports get them (--diversions, for the /diversions pages); --no-diversions skips that. Early in a back-fill
+     a batch learns from fewer days (its own and earlier batches'), so a few sparse callsigns go unjudged.
   4. export_web.py for each day, which also refreshes web/data/index.json.
   5. With --deploy, scripts/deploy_web.py (draft, or prod): a partial deploy that keeps every published day and
      sends only what this run exported (--only), so older exports in web/data never replace published days.
@@ -130,6 +135,27 @@ def to_export(converted: set[date], complete: set[date], partial: set[date], reg
     for d, p in due(cand, newest, region):
         u = utc_days(region, d)
         if all(x in converted for x in (u[:1] if p else u)) and not (p and d in partial):
+            out.append((d, p))
+    return out
+
+
+def laptop_days(converted: set[date], complete: set[date], partial: set[date], region: str,
+                linked: dict[date, date], days: tuple[date, date], force: bool) -> list[Due]:
+    """--days on a laptop: the local days in that range whose UTC files are converted (whole, or partial for the one
+    that starts in the newest), skipping days exported whole with final links (and a partial day already exported
+    partial) unless force."""
+    if not converted:
+        return []
+    newest = max(converted)
+    first, last = days
+    cand = [first + k * DAY for k in range((last - first).days + 1)]
+    out = []
+    for d, p in due(cand, newest, region):
+        u = utc_days(region, d)
+        if not all(x in converted for x in (u[:1] if p else u)):
+            continue
+        final = d in complete and linked.get(d, date.min) >= link_day(region, d)
+        if force or not (final or (p and d in partial)):
             out.append((d, p))
     return out
 
@@ -268,11 +294,48 @@ def flights_table(region: str, folders: list[Path], opts, extra: tuple[str, ...]
     None if flights.py failed."""
     first, last = (p.name[:10] for p in (folders[0], folders[-1]))
     table = ROOT / "analysis" / f"flights-{region}-{first}-to-{last}.parquet"
-    if not opts.dry_run and table.exists() and table.stat().st_mtime >= max(p.stat().st_mtime for p in folders):
+    rebuilt = getattr(opts, "rebuilt", None)
+    if rebuilt is None and getattr(opts, "rebuild", False):
+        rebuilt = opts.rebuilt = set()
+    fresh = table.exists() and table.stat().st_mtime >= max(p.stat().st_mtime for p in folders)
+    if not opts.dry_run and fresh and (rebuilt is None or table in rebuilt):  # --rebuild: once a run
         return table
+    if rebuilt is not None:
+        rebuilt.add(table)
     ok = run(["uv", "run", "scripts/flights.py", *[str(p.relative_to(ROOT)) for p in folders],
               "-o", str(table.relative_to(ROOT)), *extra], opts.dry_run)
     return table if ok else None
+
+
+DIVERSION_HISTORY = timedelta(days=15)  # diversions.py learns from the 14 local days before a day (and one for the
+                                        # UTC day before the first)
+TABLE_NAME = re.compile(r"^flights-([a-z]+)-(\d{4}-\d\d-\d\d)-to-(\d{4}-\d\d-\d\d)\.parquet$")
+
+
+def history_tables(region: str, table: Path, first: date, last: date) -> list[Path]:
+    """The batch's flights table, then the region's other tables in analysis/ that cover any of the
+    DIVERSION_HISTORY before first, up to last: what diversions.py learns each callsign's usual destination from."""
+    out = [table]
+    for p in sorted((ROOT / "analysis").glob(f"flights-{region}-*-to-*.parquet")):
+        m = TABLE_NAME.match(p.name)
+        if not m or m[1] != region or p.name == table.name:
+            continue
+        a, b = date.fromisoformat(m[2]), date.fromisoformat(m[3])
+        if b >= first - DIVERSION_HISTORY and a <= last:
+            out.append(p)
+    return out
+
+
+def find_diversions(region: str, table: Path, run_days: list[Due], opts, failed: list[str]) -> list[str]:
+    """diversions.py for these days, from the region's flights tables: ["--diversions", csv] for export_web.py, or
+    [] if it failed (the days are exported without)."""
+    first, last = run_days[0][0], run_days[-1][0]
+    out = f"analysis/diversions-{region}-{first}-to-{last}.csv"
+    tables = [str(t.relative_to(ROOT)) for t in history_tables(region, table, first, last)]
+    if run(["uv", "run", "scripts/diversions.py", *tables, "--days", f"{first}..{last}", "-o", out], opts.dry_run):
+        return ["--diversions", out]
+    failed.append(f"diversions {region}")
+    return []
 
 
 def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[str],
@@ -304,6 +367,13 @@ def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[s
         else:
             failed.append(f"links {span[0]} to {span[-1]}")
 
+    # a laptop run (not --live, which keeps too few days of flights to learn from): each region's diversions
+    diversions: dict[str, list[str]] = {}
+    if getattr(opts, "diversions", False):
+        for region, run_days in todo.items():
+            if run_days and region in tables:
+                diversions[region] = find_diversions(region, tables[region], run_days, opts, failed)
+
     exported: list[str] = []
     holding = False
     for region, run_days in todo.items():
@@ -321,7 +391,7 @@ def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[s
             before = ["--before", f"parquet/{u[0] - DAY}-{region}"] if have(u[0] - DAY, region) else []
             ok = run(["uv", "run", "scripts/export_web.py", *[f"parquet/{x}-{region}" for x in u], "--view", region,
                       "--day", str(d), *(["--partial"] if partial else []), *before,
-                      "--flights", str(tables[region].relative_to(ROOT)), *links,
+                      "--flights", str(tables[region].relative_to(ROOT)), *links, *diversions.get(region, []),
                       "-o", f"web/data/{d}-{region}", *extra], opts.dry_run)
             if ok:
                 exported.append(f"{d}-{region}")
@@ -353,10 +423,16 @@ def laptop_run(opts, regions: list[str], failed: list[str]) -> list[str]:
             failed.append("fetch (see above)")
     plan: dict[str, list[Due]] = {}
     newest = date.min
+    days_range = None
+    if opts.days:
+        import releases
+        listed = releases.parse_days(opts.days)
+        days_range = (min(listed), max(listed))
     for region in regions:
         converted = dated_dirs(parquet, region)
         complete, partial, linked = exported_days(data, region)
-        plan[region] = to_export(converted, complete, partial, region, linked)
+        plan[region] = (laptop_days(converted, complete, partial, region, linked, days_range, opts.force)
+                        if days_range else to_export(converted, complete, partial, region, linked))
         newest = max(newest, *converted) if converted else newest
         if plan[region]:
             print(f"{region}: exporting {describe(plan[region])}", file=sys.stderr)
@@ -365,7 +441,8 @@ def laptop_run(opts, regions: list[str], failed: list[str]) -> list[str]:
                   f"until the next)", file=sys.stderr)
     exported: list[str] = []
     for todo, span in joint_batches(plan, opts.batch or 7, newest):
-        exported += run_batch(todo, span, opts, failed)
+        # one UTC day at a time: a 16 GB laptop can't hold several US days at once
+        exported += run_batch(todo, span, opts, failed, flights_extra=("-j", "1"))
     return exported
 
 
@@ -428,12 +505,21 @@ def main(argv=None) -> None:
     ap.add_argument("--dry-run", action="store_true", help="print the commands instead of running them")
     live = ap.add_argument_group("on a machine that starts empty (the GitHub Action)")
     live.add_argument("--live", action="store_true", help="decide from the live site's index; stream only what's needed")
-    live.add_argument("--days", metavar="A..B", help="with --live: export exactly these local days (a back-fill)")
+    ap.add_argument("--rebuild", action="store_true",
+                    help="rebuild the flights tables (once a run) instead of reusing them: after flights.py changes")
+    ap.add_argument("--no-diversions", dest="diversions", action="store_false",
+                    help="don't find diversions (diversions.py, from the region's flights tables in analysis/) and "
+                         "export them for the /diversions pages; --live never does")
+    live.add_argument("--days", metavar="A..B", help="export exactly these local days (a back-fill); with --live, "
+                      "of those the site has, otherwise of those in parquet/")
     live.add_argument("--max-days", type=int, default=14, help="with --live: most days per region per run (default 14)")
-    live.add_argument("--force", action="store_true", help="with --live --days: redo days already published")
+    live.add_argument("--force", action="store_true", help="with --days: redo days already published (--live) or "
+                      "exported whole with final links")
     opts = ap.parse_args(argv)
-    if (opts.days or opts.force) and not opts.live:
-        ap.error("--days and --force go with --live")
+    if opts.force and not opts.days:
+        ap.error("--force goes with --days")
+    if opts.live:
+        opts.diversions = False
     regions = opts.region or REGIONS
     failed: list[str] = []
     exported = (live_run if opts.live else laptop_run)(opts, regions, failed)

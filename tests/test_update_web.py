@@ -318,11 +318,11 @@ NIGHTLY = {"us": [(D9, False), (D10, True)], "europe": [(D9, False), (D10, True)
            "neasia": [(D9, False), (D10, False), (date(2026, 12, 11), True)]}
 
 
-def _batch(monkeypatch, root, todo=NIGHTLY, missing=(), fails=lambda cmd: False, **kw):
+def _batch(monkeypatch, root, todo=NIGHTLY, missing=(), fails=lambda cmd: False, opts_kw=None, **kw):
     import update_web
     _folders(root, [(d, r) for d in SPAN for r in REGIONS if (d, r) not in missing])
     cmds, failed = _runner(monkeypatch, root, fails), []
-    return update_web.run_batch(todo, SPAN, _opts(), failed, **kw), cmds, failed
+    return update_web.run_batch(todo, SPAN, _opts(**(opts_kw or {})), failed, **kw), cmds, failed
 
 
 def test_run_batch_order(monkeypatch, tmp_path):
@@ -525,3 +525,74 @@ def test_plan_live_redoes_whole_days_missing_from_holding():
     assert plan({"us": set(whole) - {date(2026, 12, 5)}}) == {"us": [(date(2026, 12, 5), False)], "neasia": japan}
     # a region with no holding published yet is left to a back-fill; regions without holding aren't affected
     assert plan({"us": set(), "neasia": {date(2026, 12, 1)}}) == {"us": [], "neasia": japan}
+
+
+def test_laptop_days_range_skips_finished_days_unless_forced():
+    from update_web import laptop_days
+    converted = days("2026-12-01", "2026-12-10")
+    complete = days("2026-12-01", "2026-12-08")
+    linked = {d: d + timedelta(days=1) for d in complete}  # final links
+    linked[date(2026, 12, 8)] = date(2026, 12, 8)          # not final yet
+    rng = (date(2026, 12, 6), date(2026, 12, 10))
+    assert laptop_days(converted, complete, set(), "us", linked, rng, False) == \
+        [(date(2026, 12, 8), False), (date(2026, 12, 9), False), (date(2026, 12, 10), True)]
+    assert laptop_days(converted, complete, set(), "us", linked, rng, True) == \
+        [(date(2026, 12, d), False) for d in (6, 7, 8, 9)] + [(date(2026, 12, 10), True)]
+
+
+def test_laptop_run_with_days_redoes_them(monkeypatch, tmp_path):
+    import json
+    import update_web
+    _folders(tmp_path, [(d, r) for d in SPAN for r in REGIONS])
+    for d in SPAN[:3]:
+        out = tmp_path / "web" / "data" / f"{d}-us"
+        out.mkdir(parents=True)
+        (out / "meta.json").write_text(json.dumps({"linked_to": str(d + timedelta(days=1))}))
+    cmds, failed = _runner(monkeypatch, tmp_path), []
+    rng = f"{SPAN[0]}..{SPAN[1]}"
+    assert update_web.laptop_run(_opts(no_fetch=True, days=rng), ["us"], failed) == []
+    assert update_web.laptop_run(_opts(no_fetch=True, days=rng, force=True), ["us"], failed) == \
+        [f"{SPAN[0]}-us", f"{SPAN[1]}-us", "holding"]
+
+
+def test_flights_table_rebuilt_once_a_run_when_asked(monkeypatch, tmp_path):
+    import update_web
+    _folders(tmp_path, [(D7, "us"), (D8, "us")])
+    cmds, folders = _runner(monkeypatch, tmp_path), [tmp_path / "parquet" / f"{d}-us" for d in (D7, D8)]
+    table = tmp_path / "analysis" / "flights-us-2026-12-07-to-2026-12-08.parquet"
+    table.parent.mkdir()
+    table.write_text("")  # newer than its Parquet, so it would be reused
+    opts = _opts(rebuild=True)
+    assert update_web.flights_table("us", folders, opts, ()) == table and len(cmds) == 1
+    assert update_web.flights_table("us", folders, opts, ()) == table and len(cmds) == 1  # once a run
+
+
+def test_run_batch_finds_diversions_from_the_regions_tables(monkeypatch, tmp_path):
+    import update_web
+    (tmp_path / "analysis").mkdir()
+    for name in ("flights-us-2026-11-20-to-2026-12-06", "flights-us-2026-10-01-to-2026-10-20",
+                 "flights-us-2026-11-20-to-2026-12-06_legs", "flights-europe-2026-11-20-to-2026-12-06"):
+        (tmp_path / "analysis" / f"{name}.parquet").write_text("")
+    _folders(tmp_path, [(d, r) for d in SPAN for r in REGIONS])
+    cmds, failed = _runner(monkeypatch, tmp_path), []
+    update_web.run_batch(NIGHTLY, SPAN, _opts(diversions=True), failed)
+    assert [_script(c) for c in cmds if _script(c) != "holding_web.py"] == \
+        ["flights.py"] * 3 + ["link_flights.py"] + ["diversions.py"] * 3 + ["export_web.py"] * 7
+    assert len(_of(cmds, "holding_web.py")) == 2   # the whole US and Europe days
+    div = {c[c.index("-o") + 1]: c for c in _of(cmds, "diversions.py")}
+    us = div["analysis/diversions-us-2026-12-09-to-2026-12-10.csv"]
+    # this batch's table first (it wins where tables overlap), then the region's others within reach
+    assert [a for a in us if a.endswith(".parquet")] == ["analysis/flights-us-2026-12-07-to-2026-12-10.parquet",
+                                                         "analysis/flights-us-2026-11-20-to-2026-12-06.parquet"]
+    assert _after(us, "--days") == "2026-12-09..2026-12-10"
+    for c in _of(cmds, "export_web.py"):
+        assert _after(c, "--diversions") == f"analysis/diversions-{_after(c, '--view')}-" + \
+            ("2026-12-09-to-2026-12-11" if _after(c, "--view") == "neasia" else "2026-12-09-to-2026-12-10") + ".csv"
+
+
+def test_run_batch_exports_without_diversions_if_they_fail(monkeypatch, tmp_path):
+    exported, cmds, failed = _batch(monkeypatch, tmp_path, fails=lambda c: _script(c) == "diversions.py",
+                                    opts_kw=dict(diversions=True))
+    assert len(exported) == 8 and exported[-1] == "holding"
+    assert all("--diversions" not in c for c in _of(cmds, "export_web.py"))
+    assert failed == ["diversions us", "diversions europe", "diversions neasia"]

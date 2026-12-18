@@ -45,10 +45,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 import livesite
 import region_config
+import update_web
 
 ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.netlify.com/api/v1"
@@ -154,6 +156,14 @@ def local_partial(paths: dict[str, Path]) -> set[str]:
 DATED = re.compile(r"^\d{4}-\d\d-\d\d-[a-z]+$")  # an export's name, <date>-<region>
 
 
+def links_needed(name: str, live: str) -> str:
+    """How far a local day must be linked to replace the site's copy, linked to live: as far, or to link_day, after
+    which its links can't change (a later date only says which days were linked in one batch)."""
+    if not DATED.match(name) or name[11:] not in region_config.REGIONS:
+        return live
+    return min(live, update_web.link_day(name[11:], date.fromisoformat(name[:10])).isoformat())
+
+
 def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: set[str], remove: set[str],
           only: set[str] | None = None, live_linked: dict[str, str] | None = None):
     """The deploy's file map, the bytes or files Netlify may ask for, and the export names in its index.
@@ -173,7 +183,7 @@ def build(web: Path, live: dict[str, str], live_names: list[str], live_partial: 
         print(f"  leaving out local {n}: it is partial, and the site has it whole", file=sys.stderr)
     live_linked, linked = live_linked or {}, local_linked(paths)
     older = {n for n in {_day(p) for p in paths} - {None} - stale - live_partial
-             if n in live_names and linked.get(n, "") < live_linked.get(n, "")}
+             if n in live_names and linked.get(n, "") < links_needed(n, live_linked.get(n, ""))}
     for n in sorted(older):
         print(f"  leaving out local {n}: the site's copy has newer links to other regions", file=sys.stderr)
     stale |= older

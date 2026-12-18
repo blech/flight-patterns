@@ -336,3 +336,15 @@ def test_build_index_lists_days_with_a_diversions_file(tmp_path):
         f.unlink()
     _, blobs, _ = build(web, live, ["b-us", "c-us"], set(), set())
     assert json.loads(blobs["/data/index.json"])["diversions"] == ["b-us"]
+
+
+@pytest.mark.parametrize("mine, sent", [("2026-11-25", False), ("2026-11-27", True), ("2026-11-28", True)])
+def test_build_sends_a_day_with_final_links_over_one_linked_further(tmp_path, capsys, mine, sent):
+    # links can't change after the next UTC day, so a later linked_to only says how the site's days were batched
+    from deploy_web import build
+    web = tmp_path / "web"
+    name = "2026-11-26-us"
+    _linked_day(web, name, mine)
+    _, blobs, _ = build(web, _day(name), [name], set(), set(), live_linked={name: "2026-11-29"})
+    assert (f"/data/{name}/meta.json" in blobs) == sent
+    assert (name in capsys.readouterr().err) != sent

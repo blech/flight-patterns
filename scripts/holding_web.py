@@ -39,6 +39,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from pyproj import Transformer
 
 import region_config
@@ -294,6 +295,28 @@ def write_places(region: str, index: dict, out: Path, day: str, site: str | None
 
 # --- command line ---------------------------------------------------------------------------------------------------
 
+FLIGHT_COLUMNS = ["flight_id", "icao", "callsign", "t0", "t1", "origin", "dest", "type", "category"]
+
+
+def load_flights(paths: list[Path]) -> pd.DataFrame:
+    """Flights tables as one, a flight in several kept once (from the first), with fresh flight ids (ids repeat
+    across tables) and `then`: where the aircraft flew next (next_flight's dest), resolved within its own table
+    before the ids change; None for tables from before flights.py linked flights."""
+    parts = []
+    for path in paths:
+        cols = pq.read_schema(path).names
+        f = pd.read_parquet(path, columns=FLIGHT_COLUMNS + (["next_flight"] if "next_flight" in cols else []))
+        then = [None] * len(f)
+        if "next_flight" in f:
+            dest = f.set_index("flight_id")["dest"]
+            then = [dest.get(n) if pd.notna(n) else None for n in f.pop("next_flight").to_numpy(object)]
+        f["then"] = [d if isinstance(d, str) else None for d in then]
+        parts.append(f)
+    flights = pd.concat(parts, ignore_index=True).drop_duplicates(["icao", "t0"]).reset_index(drop=True)
+    flights["flight_id"] = np.arange(len(flights))
+    return flights
+
+
 def cached_holds(folder: Path, cache_dir: Path) -> pd.DataFrame:
     """find_loops' holds for one UTC folder, cached as cache_dir/holds-<folder>.parquet while newer than it."""
     import find_loops
@@ -330,10 +353,7 @@ def main(argv=None) -> None:
     site = None if opts.offline else (opts.site or livesite.SITE_URL)
     days = [opts.day] if opts.day else parse_days(opts.days)
     need = {d: day_folders(opts.region, d, opts.parquet) for d in days}  # stops before any work if one is partial
-    flights = pd.concat([pd.read_parquet(f, columns=["flight_id", "icao", "callsign", "t0", "t1", "origin", "dest",
-                                                     "type", "category"]) for f in opts.flights], ignore_index=True)
-    flights = flights.drop_duplicates(["icao", "t0"]).reset_index(drop=True)
-    flights["flight_id"] = np.arange(len(flights))  # ids repeat across tables
+    flights = load_flights(opts.flights)
     airports = major_airports(opts.region)
     index = load_index(opts.region, opts.out, site)
     loaded: dict[Path, pd.DataFrame] = {}

@@ -28,8 +28,10 @@ TOP, TIMES_USUAL, MIN_MINUTES = 5, 3.0, 60.0   # notable: the top 5 by score, or
 def counted(holds: pd.DataFrame, flights: pd.DataFrame) -> pd.DataFrame:
     """The holds that count, joined to the flight that contains them (same icao, flight span covering the hold);
     adds flight_id, origin, dest, fcallsign, ftype and then: where the aircraft flew next under the same callsign
-    from where it landed (flights.py's next_flight: a diversion and the flight on, or a through flight), else None."""
-    f = flights[["flight_id", "icao", "t0", "t1", "origin", "dest", "callsign", "type"]].rename(
+    from where it landed (flights.py's next_flight: a diversion and the flight on, or a through flight), else None;
+    flights may carry `then` already (holding_web.load_flights, which renumbers flight ids)."""
+    f = flights[["flight_id", "icao", "t0", "t1", "origin", "dest", "callsign", "type",
+                 *(["then"] if "then" in flights else [])]].rename(
         columns={"t0": "f_t0", "t1": "f_t1", "callsign": "fcallsign", "type": "ftype"})
     h = holds.reset_index(drop=True).reset_index(names="_hold")
     m = h.merge(f, on="icao")
@@ -39,6 +41,9 @@ def counted(holds: pd.DataFrame, flights: pd.DataFrame) -> pd.DataFrame:
     o, d = m["origin"].astype(object).fillna(""), m["dest"].astype(object).fillna("")
     m = m[~((o != "") & (o == d))]
     m = m.drop(columns=["_hold", "f_t0", "f_t1"]).reset_index(drop=True)
+    if "then" in m:   # already resolved (holding_web.load_flights)
+        m["then"] = [d if isinstance(d, str) else None for d in m["then"]]
+        return m
     then = None
     if "next_flight" in flights:
         nxt = flights.set_index("flight_id")["next_flight"]

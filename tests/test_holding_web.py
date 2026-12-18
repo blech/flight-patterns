@@ -177,3 +177,21 @@ def test_merge_index_primary_wins_and_places_follow_the_newest_day():
     b["days"].append("d4")
     b["files"]["d4"] = "b4"
     assert merge_index(a, b)["places"] == "pb"   # the secondary has the newest day
+
+
+def test_load_flights_keeps_where_each_flight_went_next(tmp_path):
+    # two tables whose flight ids overlap: next_flight must be resolved within its own table, before renumbering
+    from holding_web import load_flights
+    a = pd.DataFrame(dict(flight_id=[0, 1], icao=["x", "x"], callsign=["AAL1", "AAL1"], t0=[100.0, 5000.0],
+                          t1=[4000.0, 9000.0], origin=["ORD", "BOS"], dest=["BOS", "JFK"], type="A320", category="A3",
+                          next_flight=pd.array([1, pd.NA], dtype="Int64")))
+    b = pd.DataFrame(dict(flight_id=[0, 1], icao=["y", "y"], callsign=["UAL2", "UAL3"], t0=[200.0, 6000.0],
+                          t1=[3000.0, 7000.0], origin=["SFO", "SEA"], dest=["SEA", "SFO"], type="B738", category="A3",
+                          next_flight=pd.array([pd.NA, pd.NA], dtype="Int64")))
+    old = a.drop(columns="next_flight").assign(icao="z")   # a table from before flights.py linked flights
+    for name, df in (("a", a), ("b", b), ("old", old)):
+        df.to_parquet(tmp_path / f"{name}.parquet")
+    f = load_flights([tmp_path / "a.parquet", tmp_path / "b.parquet", tmp_path / "old.parquet"])
+    then = dict(zip(zip(f["icao"], f["t0"]), f["then"]))
+    assert then[("x", 100.0)] == "JFK" and pd.isna(then[("y", 200.0)]) and pd.isna(then[("z", 100.0)])
+    assert f["flight_id"].is_unique

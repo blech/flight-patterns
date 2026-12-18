@@ -92,7 +92,8 @@
         <option value="single">Single colour</option>
         <option value="altitude">Altitude</option>
         <option value="climb">Climb</option>
-        <option value="direction">Direction</option>
+        <option value="capacity">Capacity</option>
+        <option value="direction" id="colour-direction" hidden>Direction</option>
       </select>
     </label>
     <label title="Major: the busiest airports' runways and codes, as you zoom in. All: every runway, at any zoom">Runways
@@ -152,9 +153,10 @@
     <div id="legend-ticks"></div>
     <div id="legend-title">altitude, ft (Flightradar24 colours)</div>
   </div>
-  <div id="legend-climb" data-colour="climb" title="Level: within 300 feet a minute">
+  <div id="legend-climb" class="swatches" data-colour="climb" title="Level: within 300 feet a minute">
     <span><i data-climb="up"></i>climbing</span> <span><i data-climb="level"></i>level</span> <span><i data-climb="down"></i>descending</span>
   </div>
+  <div id="legend-capacity" class="swatches" data-colour="capacity"></div>
   <div id="legend-direction" data-colour="direction" title="Direction of travel on the map; trails in opposite directions mix to grey">
     <b>N</b><div><b>W</b><i id="legend-wheel"></i><b>E</b></div><b>S</b>
   </div>

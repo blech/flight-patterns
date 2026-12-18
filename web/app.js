@@ -20,13 +20,17 @@ import { findFlight, flightKey, partKey } from "./link.js";
 import { airportPages, altText, continuations, ending, farEnd, flightInfo, localDay, otherParts, seenText, timeText } from "./card.js";
 import { ALT_STEP, ALT_TOP, band, bandParam, bandText, parseBand } from "./band.js";
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
+import { capacity, REF_WLU, WEIGHT_STEPS, weights } from "./capacity.js";
 import { CLIMB_RGB, climbRgb, climbs, directionRgb, MIXED_RGB, WHEEL } from "./motion.js";
 import { dayPath, pathFor, routeName, split, diversionDays } from "./route.js";
 import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
-const COLOURS = ["single", "altitude", "climb", "direction"];  // Display's Colour; the shaders' u_mode is the index
+// Display's Colour; the shaders' u_mode is the index. Capacity is the single colour with each trail's weight scaled by
+// what the aircraft can carry (u_weigh). Direction is only in the menu when the address has ?colour=direction.
+const COLOURS = ["single", "altitude", "climb", "direction", "capacity"];
 const TRAIL_S = 15 * 60;
 const FADE = 2.0;
+const CAPACITY_DIM = 0.55;  // the Capacity colour's exposure is scaled by this, so a 747 and a 777 don't both reach white
 const EXPOSURE = 0.6;   // render_movie.py's default, tuned at 960 px wide
 const BASE_DIM = 0.3;   // other traffic when a filter is active
 const HL_GAIN = 3;      // extra exposure for selected flights (as render_movie.py's themed holders)
@@ -142,9 +146,15 @@ uniform highp usampler2D u_sel;
 out float v_t;
 out float v_alt;
 flat out float v_sel;
+uniform bool u_weigh;    // scale by the flight's capacity
+flat out float v_weight;
 flat out vec3 v_motion;  // flat takes a segment's last vertex, the one that has its values
 void main() {
   v_motion = a_motion.xyz;
+  v_weight = 1.0;
+  if (u_weigh && a_flight != 0xffffffffu) {
+    v_weight = float(texelFetch(u_sel, ivec2(int(a_flight % ${SEL_W}u), int(a_flight / ${SEL_W}u)), 0).g) / ${WEIGHT_STEPS}.0;
+  }
   v_alt = a_alt * 0.2;  // thousands of feet
   vec2 m = u_quant.xy + vec2(a_x, a_y) * u_quant.zw;
   gl_Position = vec4((m - u_center) * u_scale, 0.0, 1.0);
@@ -165,6 +175,7 @@ uniform vec2 u_band;     // the altitude band, thousands of feet (the whole rang
 uniform bool u_only;     // draw only the selection, not the rest dimmed
 uniform int u_mode;      // index into COLOURS
 flat in vec3 v_motion;
+flat in float v_weight;
 in float v_t;
 in float v_alt;
 flat in float v_sel;
@@ -174,7 +185,7 @@ void main() {
   // a selected flight counts only inside the band, at the altitude interpolated here, so trails clip at its edges
   bool sel = v_sel > 0.5 && v_alt >= u_band.x && v_alt <= u_band.y;
   if (age < 0.0 || age > u_trail || (u_only && !sel)) discard;
-  float w = pow(1.0 - age / u_trail, u_fade);
+  float w = pow(1.0 - age / u_trail, u_fade) * v_weight;
   // B and A: what the colour comes from, weighted, for whatever gets one (selected flights, or everything with no filter)
   vec2 c = vec2(v_alt, 0.0);
   if (u_mode == 2) c = vec2(v_motion.z > 0.5, v_motion.z < -0.5);
@@ -229,7 +240,7 @@ vec3 tint(vec2 b, float w, float gain) {
 }
 void main() {
   vec4 a = texelFetch(u_acc, ivec2(gl_FragCoord.xy), 0);
-  if (u_mode == 0) {
+  if (u_mode == 0 || u_mode == 4) {
     o = vec4(max(lut(u_base, a.r) * u_dim, lut(u_hl, a.g * u_gain)), 1.0);
   } else if (!u_filter) {
     o = vec4(tint(a.ba, a.r, 2.0), 1.0);
@@ -321,13 +332,19 @@ function resize() {
 
 // ---------------------------------------------------------------- selection
 
-function uploadSelection(selTex, mask) {
-  const rows = Math.max(1, Math.ceil(mask.length / SEL_W));
-  const data = new Uint8Array(rows * SEL_W);
-  data.set(mask);
+// per flight, whether the filter selects it and (once capacity.json is in) its weight by capacity
+function uploadSelection(d) {
+  const { selTex, mask, weight } = d;  // no mask until a filter is used
+  const n = d.flights ? d.flights.n : 1;
+  const rows = Math.max(1, Math.ceil(n / SEL_W));
+  const data = new Uint8Array(2 * rows * SEL_W);
+  for (let i = 0; i < n; i++) {
+    data[2 * i] = mask ? mask[i] : 0;
+    data[2 * i + 1] = weight ? weight[i] : WEIGHT_STEPS;
+  }
   gl.bindTexture(gl.TEXTURE_2D, selTex);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, SEL_W, rows, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, data);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8UI, SEL_W, rows, 0, gl.RG_INTEGER, gl.UNSIGNED_BYTE, data);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 }
@@ -414,6 +431,28 @@ function showSelection() {
   route.title = bad ? "A route is two airports, as in JFK-SFO" : "";
 }
 
+// the capacity table, fetched the first time the Capacity colour is chosen
+let capTable = null, capAsked = false;
+function weigh(d) {
+  if (capTable && d.flights && !d.weight) d.weight = weights(capTable, d.flights);
+}
+async function loadCapacity() {
+  if (capAsked) return;
+  capAsked = true;
+  try {
+    capTable = await fetchJSON("/capacity.json");
+  } catch (e) {
+    console.warn("no capacities:", e.message || e);
+    capAsked = false;
+    return;
+  }
+  for (const d of state.days) {
+    weigh(d);
+    uploadSelection(d);
+  }
+  capacityKey();
+}
+
 // a day's selection texture from filterSpec (dictionaries differ between days, so each day has its own)
 function selectFlights(d) {
   const fl = d.flights, f = filterSpec;
@@ -423,7 +462,7 @@ function selectFlights(d) {
       mask[row] = 1;
     }
     d.mask = mask;
-    return uploadSelection(d.selTex, mask);
+    return uploadSelection(d);
   }
   if (!f || !fl) return;
   const { origin, dest, airline, type } = fl.columns;
@@ -449,7 +488,7 @@ function selectFlights(d) {
     mask[i] = 1;
   }
   d.mask = mask;  // for clicks, which find only flights the filter lets through
-  uploadSelection(d.selTex, mask);
+  uploadSelection(d);
 }
 
 // ---------------------------------------------------------------- basemap
@@ -722,7 +761,7 @@ async function loadDay(name, T, quiet) {
   const d = { name, meta: null, flights: null, chunks: [], selTex: gl.createTexture(), dropped: false,
     have: 0, settled: false,  // chunks in so far (and one more for ends); whether loading is over
     ends: null };  // its flights' paths before and after the day, once a selected one needs them (loadEnds)
-  uploadSelection(d.selTex, new Uint8Array(1));
+  uploadSelection(d);
   const base = `/data/${name}/`;
   const meta = await fetchJSON(base + "meta.json", { cache: "no-cache" });  // changes when a partial day is completed
   const flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
@@ -732,6 +771,8 @@ async function loadDay(name, T, quiet) {
   if (typeof T === "function") T = T(meta, div);  // a time that needs the export's clock (a link's ?t=)
   d.T = T;
   Object.assign(d, { meta, flights, div, chunks: new Array(meta.chunks.length).fill(null) });
+  weigh(d);
+  uploadSelection(d);
   selectFlights(d);
   const order = meta.chunks.map((c, i) => i)
     .sort((a, b) => Math.abs(meta.chunks[a].t0 - meta.start - T) - Math.abs(meta.chunks[b].t0 - meta.start - T));
@@ -1606,7 +1647,7 @@ function strokePath(path, T, width, alpha) {
   const now = positionAt(path, T);
   const flown = [], ahead = [], gaps = [];  // [x0, y0, x1, y1, colour or null]
   let prev = null;
-  const mode = state.colour;
+  const mode = state.colour === "capacity" ? "single" : state.colour;
   for (const p of path.pieces) {
     const climb = mode === "climb" ? climbs(p.t, p.alt) : null;
     if (prev) gaps.push([prev.x.at(-1), prev.y.at(-1), p.x[0], p.y[0]]);
@@ -1678,6 +1719,8 @@ function stopAtEnd(span) {
 
 function setColour(mode) {
   state.colour = COLOURS.includes(mode) ? mode : "single";
+  if (state.colour === "capacity") loadCapacity();
+  if (state.colour === "direction") $("colour-direction").hidden = false;
   $("colour").value = state.colour;
   $("legend").hidden = state.colour === "single";
   for (const k of $("legend").children) k.hidden = k.dataset.colour !== state.colour;
@@ -1734,6 +1777,19 @@ function setDates(mode, write = true) {
   writeQuery(params);
 }
 $("dates").addEventListener("change", (e) => setDates(e.target.value));
+
+// the capacity key: a trail's brightest, for a few types, as the tone map draws it at a 1440 px window's exposure
+const KEY_TYPES = [["E175", "E75L"], ["A320", "A320"], ["777-300", "B77W"], ["747-8F", "B748"]];
+function capacityKey() {
+  const stops = PALETTES.koblin.map((c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)));
+  $("legend-capacity").innerHTML = KEY_TYPES.map(([name, type]) => {
+    const wlu = capacity(capTable, type, null);
+    const x = (1 - Math.exp((-wlu / REF_WLU) * EXPOSURE * CAPACITY_DIM * 1.5)) * (stops.length - 1);
+    const k = Math.min(Math.floor(x), stops.length - 2);
+    const rgb = stops[k].map((c, i) => Math.round(c + (stops[k + 1][i] - c) * (x - k)));
+    return `<span title="${wlu.toLocaleString()} work load units"><i style="background:rgb(${rgb})"></i>${name}</span>`;
+  }).join(" ");
+}
 
 // the legends: FR24's bands as a gradient, labelled in thousands of feet; the climb colours; the compass wheel
 (function legend() {
@@ -2082,6 +2138,7 @@ function draw() {
   gl.uniform1f(trails.u.u_fade, FADE);
   gl.uniform1i(trails.u.u_filter, state.filterActive ? 1 : 0);  // used by both stages
   gl.uniform1i(trails.u.u_mode, COLOURS.indexOf(state.colour));
+  gl.uniform1i(trails.u.u_weigh, state.colour === "capacity" ? 1 : 0);
   gl.uniform1i(trails.u.u_byFlight, byFlight() ? 1 : 0);
   gl.uniform2f(trails.u.u_band, altBand ? altBand[0] / 1000 : -1, altBand && altBand[1] !== Infinity ? altBand[1] / 1000 : 1e6);
   gl.uniform1i(trails.u.u_only, state.div || hideOthers() ? 1 : 0);  // a diversions page draws only its flights
@@ -2122,7 +2179,7 @@ function draw() {
   // render_movie.py scales exposure by width / 960 and, for zoomed boxes, by the square root of the ground
   // resolution: here, the view's width in pixels at zoom 1, and the zoom
   const [x0, , x1] = m.extent;
-  gl.uniform1f(tone.u.u_exposure, EXPOSURE * ((x1 - x0) * state.fit / 960) * Math.sqrt(state.zoom));
+  gl.uniform1f(tone.u.u_exposure, EXPOSURE * (state.colour === "capacity" ? CAPACITY_DIM : 1) * ((x1 - x0) * state.fit / 960) * Math.sqrt(state.zoom));
   gl.uniform1f(tone.u.u_dim, dimOthers() ? BASE_DIM : 1.0);
   gl.uniform1f(tone.u.u_gain, HL_GAIN);
   gl.uniform1i(tone.u.u_mode, COLOURS.indexOf(state.colour));

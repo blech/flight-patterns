@@ -157,3 +157,14 @@ def test_a_diverted_flights_holds_count_where_it_was_going():
     assert got.loc["a", "code"] == "jfk" and got.loc["a", "land_code"] == "BOS"
     assert got.loc["b", "code"] == "bos" and got.loc["c", "code"] == "bos"
     assert got.loc["d", "code"] == "bos"   # nearer JFK, but landed in Boston and it's within 250 km
+
+
+def test_counted_leaves_out_military_flights():
+    from holding import counted
+    day = "2026-11-12"
+    holds = pd.DataFrame([hold("ae0001", t(day, "10:00"), 10), hold("a00002", t(day, "10:00"), 10),
+                          hold("a00003", t(day, "10:00"), 10)])
+    flights = pd.DataFrame([flight("ae0001", t(day, "08:00"), t(day, "12:00"), "PAT21", "ADW", "TUP", 1),
+                            flight("a00002", t(day, "08:00"), t(day, "12:00"), "RCH871", "DOV", "JFK", 2),
+                            flight("a00003", t(day, "08:00"), t(day, "12:00"), "DAL352", "ATL", "JFK", 3)])
+    assert list(counted(holds, flights)["icao"]) == ["a00003"]

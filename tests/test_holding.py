@@ -125,3 +125,35 @@ def test_area_from_landing_else_nearest():
     assert set(got.index) == {"a", "b"}
     assert got.loc["a", "code"] == "jfk" and got.loc["a", "area_name"] == "New York, NY"
     assert got.loc["b", "code"] == "bos" and got.loc["a", "land_code"] == "JFK"
+
+
+def test_counted_adds_where_the_flight_went_next():
+    from holding import counted
+    day = "2026-11-12"
+    holds = pd.DataFrame([hold("a", t(day, "10:00"), 10), hold("b", t(day, "10:00"), 10)])
+    flights = pd.DataFrame([flight("a", t(day, "08:00"), t(day, "12:00"), "AAL1", "ORD", "BOS", 1),
+                            flight("a", t(day, "13:00"), t(day, "14:00"), "AAL1", "BOS", "JFK", 2),
+                            flight("b", t(day, "08:00"), t(day, "12:00"), "AAL2", "ORD", "JFK", 3)])
+    flights["next_flight"] = pd.array([2, pd.NA, pd.NA], dtype="Int64")
+    got = counted(holds, flights).set_index("icao")
+    assert got.loc["a", "then"] == "JFK" and pd.isna(got.loc["b", "then"])
+    # a flights table from before flights.py linked them
+    assert counted(holds, flights.drop(columns="next_flight"))["then"].isna().all()
+
+
+def test_a_diverted_flights_holds_count_where_it_was_going():
+    # held off New York, gave up, landed in Boston, then flew on to JFK under the same callsign
+    from holding import assign_areas
+    day = "2026-11-12"
+    bos = (42.36, -71.01)
+    haven = dict(lat=41.3, lon=-72.9)   # about 105 km from JFK, 195 km from Boston
+    rows = [hold("a", t(day, "10:00"), 30, land=bos, **haven) | {"then": "JFK"},
+            # a through flight: held at Boston, landed there, went on to JFK; the hold is Boston's
+            hold("b", t(day, "10:00"), 10, lat=42.2, lon=-70.8, land=bos) | {"then": "JFK"},
+            # went on somewhere far from the hold: stays where it landed
+            hold("c", t(day, "10:00"), 10, lat=42.2, lon=-70.8, land=bos) | {"then": "LAX"},
+            hold("d", t(day, "10:00"), 10, land=bos, **haven) | {"then": None}]
+    got = assign_areas(pd.DataFrame(rows), AIRPORTS).set_index("icao")
+    assert got.loc["a", "code"] == "jfk" and got.loc["a", "land_code"] == "BOS"
+    assert got.loc["b", "code"] == "bos" and got.loc["c", "code"] == "bos"
+    assert got.loc["d", "code"] == "bos"   # nearer JFK, but landed in Boston and it's within 250 km

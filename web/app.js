@@ -2003,10 +2003,10 @@ function overlays() {
   $("clock").textContent = state.dates === "iso" ? when.toISOString().slice(0, 16).replace("T", " ") + "Z"
     : clockFmt.format(when);
   if (state.div) {
-    const n = divCounts(state.day.div, state.div.airport, state.div.possible, m.start + state.T);
+    const n = divCounts(state.day.div, state.div.airport, state.div.possible, m.start + state.T,
+      state.day.flights?.continues);
     const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
-    set("div-diverted", `${n.diverted} diverted`);
-    set("div-continued", `${n.continued} continued`);
+    for (const k of ["diverting", "continuing", "complete"]) set(`div-${k}`, `${n[k]} ${k}`);
   }
   const slider = $("time");
   if (document.activeElement !== slider) slider.value = Math.floor(state.T);

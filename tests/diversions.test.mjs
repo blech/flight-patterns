@@ -69,11 +69,17 @@ test("clusters grouped by how many diverted, biggest first", () => {
   [[36, ["JFK"]], [30, ["EWR"]], [22, ["LGA"]], [9, ["PHL", "ORD"]], [2, ["SFO", "BOS"]], [1, ["IAD"]]]);
 });
 
-test("the tally: shown flights landed elsewhere by a time, and of them those whose onward flight has landed", () => {
+test("the tally: still to land elsewhere, then in the air again, then complete; none while on the ground between", () => {
   const div = { ...DIV, flights: DIV.flights.map((f) => ({ ...f, onward_landed: f.next >= 0 ? f.landed + 500 : null })) };
-  assert.deepEqual(divCounts(div, "SFO", false, 999), { diverted: 0, continued: 0 });
-  assert.deepEqual(divCounts(div, "SFO", false, 1000), { diverted: 1, continued: 0 });
-  assert.deepEqual(divCounts(div, "SFO", false, 3200), { diverted: 2, continued: 1 });
-  assert.deepEqual(divCounts(div, "SFO", true, 9999), { diverted: 3, continued: 2 });
-  assert.deepEqual(divCounts(div, "", false, 9999), { diverted: 3, continued: 3 });
+  const continues = { next: [[5, "SFO", 1200], [7, "SAN", 2200], [2, "SFO", 3200]], prev: [] };
+  const at = (airport, possible, t) => Object.values(divCounts(div, airport, possible, t, continues));
+  assert.deepEqual(divCounts(div, "SFO", false, 0, continues), { diverting: 2, continuing: 0, complete: 0 });
+  assert.deepEqual(at("SFO", false, 999), [2, 0, 0]);
+  assert.deepEqual(at("SFO", false, 1000), [1, 0, 0]);  // the first has landed at its alternate
+  assert.deepEqual(at("SFO", false, 1200), [1, 1, 0]);  // and left it
+  assert.deepEqual(at("SFO", false, 1500), [1, 0, 1]);  // and reached its airport
+  assert.deepEqual(at("SFO", true, 1400), [2, 1, 0]);
+  assert.deepEqual(at("SFO", true, 9999), [0, 0, 2]);   // the possible one never flew on
+  assert.deepEqual(at("", false, 9999), [0, 0, 3]);
+  assert.deepEqual(Object.values(divCounts(div, "SFO", false, 1000)), [1, 1, 0]);  // no departure times: from landing
 });

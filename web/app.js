@@ -1720,7 +1720,6 @@ function stopAtEnd(span) {
 function setColour(mode) {
   state.colour = COLOURS.includes(mode) ? mode : "single";
   if (state.colour === "capacity") loadCapacity();
-  if (state.colour === "direction") $("colour-direction").hidden = false;
   $("colour").value = state.colour;
   $("legend").hidden = state.colour === "single";
   for (const k of $("legend").children) k.hidden = k.dataset.colour !== state.colour;

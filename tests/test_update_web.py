@@ -291,6 +291,10 @@ def _runner(monkeypatch, root, fails=lambda cmd: False):
         return True
     monkeypatch.setattr(update_web, "run", run)
     monkeypatch.setattr(update_web, "ROOT", root)
+    if not hasattr(update_web.fetch_history, "stub"):  # never the live site from a test
+        stub = lambda region, name: None  # noqa: E731
+        stub.stub = True
+        monkeypatch.setattr(update_web, "fetch_history", stub)
     return cmds
 
 
@@ -523,26 +527,64 @@ def test_flights_table_rebuilt_once_a_run_when_asked(monkeypatch, tmp_path):
     assert update_web.flights_table("us", folders, opts, ()) == table and len(cmds) == 1  # once a run
 
 
-def test_run_batch_finds_diversions_from_the_regions_tables(monkeypatch, tmp_path):
+def _history(root, region, days):
+    import history
+    for d in days:
+        p = root / "web" / "data" / history.file_name(region, d)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"")
+
+
+def test_run_batch_judges_by_the_history_before_it(monkeypatch, tmp_path):
     import update_web
+    # the 14 days before the first day exported, D9: 25 Nov to 8 Dec (23 Nov is too early)
+    _history(tmp_path, "us", [D9 - timedelta(days=k) for k in (3, 4, 14, 16)])
     (tmp_path / "analysis").mkdir()
-    for name in ("flights-us-2026-11-20-to-2026-12-06", "flights-us-2026-10-01-to-2026-10-20",
-                 "flights-us-2026-11-20-to-2026-12-06_legs", "flights-europe-2026-11-20-to-2026-12-06"):
-        (tmp_path / "analysis" / f"{name}.parquet").write_text("")
+    (tmp_path / "analysis" / "flights-us-2026-11-20-to-2026-12-06.parquet").write_text("")  # no longer read
+    monkeypatch.setattr(update_web, "fetch_history", lambda region, name: None)
     _folders(tmp_path, [(d, r) for d in SPAN for r in REGIONS])
     cmds, failed = _runner(monkeypatch, tmp_path), []
     update_web.run_batch(NIGHTLY, SPAN, _opts(diversions=True), failed)
     assert [_script(c) for c in cmds] == ["flights.py"] * 3 + ["link_flights.py"] + ["diversions.py"] * 3 \
         + ["export_web.py"] * 7
-    div = {c[c.index("-o") + 1]: c for c in _of(cmds, "diversions.py")}
+    files = ["web/data/history-us-2026-11-25.csv.gz", "web/data/history-us-2026-12-05.csv.gz",
+             "web/data/history-us-2026-12-06.csv.gz"]
+    us_flights = next(c for c in _of(cmds, "flights.py") if "us" in _after(c, "-o"))
+    assert us_flights[us_flights.index("--history-files") + 1:][:3] == files
+    div = {_after(c, "-o"): c for c in _of(cmds, "diversions.py")}
     us = div["analysis/diversions-us-2026-12-09-to-2026-12-10.csv"]
-    # this batch's table first (it wins where tables overlap), then the region's others within reach
-    assert [a for a in us if a.endswith(".parquet")] == ["analysis/flights-us-2026-12-07-to-2026-12-10.parquet",
-                                                         "analysis/flights-us-2026-11-20-to-2026-12-06.parquet"]
-    assert _after(us, "--days") == "2026-12-09..2026-12-10"
+    assert [a for a in us if a.endswith(".parquet")] == ["analysis/flights-us-2026-12-07-to-2026-12-10.parquet"]
+    assert us[us.index("--history-files") + 1:][:3] == files and _after(us, "--days") == "2026-12-09..2026-12-10"
+    assert "--history-files" not in div["analysis/diversions-europe-2026-12-09-to-2026-12-10.csv"]  # none to give
     for c in _of(cmds, "export_web.py"):
         assert _after(c, "--diversions") == f"analysis/diversions-{_after(c, '--view')}-" + \
             ("2026-12-09-to-2026-12-11" if _after(c, "--view") == "neasia" else "2026-12-09-to-2026-12-10") + ".csv"
+
+
+def test_history_missing_here_is_fetched_from_the_site_and_a_short_one_is_noted(monkeypatch, tmp_path, capsys):
+    import history
+    import update_web
+    monkeypatch.setattr(update_web, "ROOT", tmp_path)
+    _history(tmp_path, "us", [D7 - timedelta(days=1)])
+    asked = []
+
+    def fetch(region, name):
+        asked.append(name)
+        return b"x" if name == history.file_name("us", D7 - timedelta(days=2)) else None
+    monkeypatch.setattr(update_web, "fetch_history", fetch)
+    got = update_web.history_window("us", D7, _opts())
+    assert len(asked) == 13 and got == ["web/data/history-us-2026-12-05.csv.gz", "web/data/history-us-2026-12-06.csv.gz"]
+    assert (tmp_path / "web" / "data" / "history-us-2026-12-05.csv.gz").read_bytes() == b"x"
+    assert "2 of 14 days" in capsys.readouterr().err
+    assert update_web.history_window("us", D7, _opts(dry_run=True)) == got and len(asked) == 13  # no fetching
+
+
+def test_run_batch_sends_the_history_its_whole_days_wrote(monkeypatch, tmp_path):
+    import update_web
+    monkeypatch.setattr(update_web, "fetch_history", lambda region, name: None)
+    _history(tmp_path, "us", [D9, D10])  # as export_web.py writes for a whole day (the stand-in doesn't)
+    exported, _, _ = _batch(monkeypatch, tmp_path)
+    assert "history-us-2026-12-09.csv.gz" in exported and "history-us-2026-12-10.csv.gz" not in exported  # partial
 
 
 def test_run_batch_exports_without_diversions_if_they_fail(monkeypatch, tmp_path):

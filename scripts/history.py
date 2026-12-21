@@ -15,6 +15,9 @@ UNSEEN. A US day is about 25,000 rows, 140 KB. diversions.py learns each callsig
 days before a flight, and flights.py which operators fly a schedule (operator_scores), so a machine that keeps
 nothing between runs (the GitHub Action) needs only the last 15 days' files, which each run then extends.
 
+Only the functions that read or count need pandas (imported in them), so stdlib-only scripts (update_web.py,
+deploy_web.py) can use the names and windows.
+
 A back-fill writes each local day a table's name covers (whole: its batch had the UTC days around it) from the newest
 such table; days already written are replaced only with --force.
 """
@@ -28,10 +31,12 @@ import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
-
-import pandas as pd
+from typing import TYPE_CHECKING
 
 import region_config
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 AIRLINERS = ("A3", "A4", "A5")
 UNSEEN = "?"  # the origin of a flight first seen in the air: from outside the region (an international arrival,
@@ -47,6 +52,7 @@ TABLE_RX = re.compile(r"flights-([a-z]+)-(\d{4}-\d\d-\d\d)-to-(\d{4}-\d\d-\d\d)\
 
 def local_day(f: pd.DataFrame) -> pd.Series:
     """The local day (export_web's, from 03:00) each flight left in, in its region's time zone."""
+    import pandas as pd
     out = pd.Series(index=f.index, dtype=object)
     for region, g in f.groupby("region"):
         t = pd.to_datetime(g["t0"], unit="s", utc=True).dt.tz_convert(region_config.tz(region))
@@ -58,6 +64,7 @@ def local_day(f: pd.DataFrame) -> pd.Series:
 def day_counts(f: pd.DataFrame) -> pd.DataFrame:
     """Flights per local day, callsign, airline, origin (UNSEEN if unknown), destination and airliner (1 or 0), of a
     flights table's flights with an airline callsign and a known destination."""
+    import pandas as pd
     f = f[f["airline"].notna() & f["callsign"].notna() & f["dest"].notna()]
     f = f.assign(day=local_day(f), origin=f["origin"].astype(object).where(f["origin"].notna(), UNSEEN),
                  airliner=f["category"].isin(AIRLINERS).astype("int64"))
@@ -79,6 +86,7 @@ def write(counts: pd.DataFrame, path: Path) -> None:
 
 def read(paths: list[Path]) -> pd.DataFrame:
     """Counts from history files, with the day from each name."""
+    import pandas as pd
     parts = []
     for p in paths:
         c = pd.read_csv(io.BytesIO(gzip.decompress(p.read_bytes())), dtype={"callsign": str, "airline": str,
@@ -98,6 +106,7 @@ def window(folder: Path, region: str, day: date, days: int = DAYS) -> list[Path]
 def operator_scores(counts: pd.DataFrame, min_days: int = MIN_DAYS) -> pd.DataFrame:
     """Per airline: flights with both ends known, and the share of them on a callsign and route flown on at least
     min_days of the days given. Scheduled operators score 0.8-0.97; NetJets, Flexjet and military airlift under 0.15."""
+    import pandas as pd
     k = counts[(counts["origin"] != UNSEEN) & (counts["airline"] != "")]
     days = k.groupby(["callsign", "origin", "dest"])["day"].transform("nunique")
     g = k.assign(rep=k["n"].where(days >= min_days, 0)).groupby("airline")
@@ -126,6 +135,7 @@ def table_days(path: Path) -> tuple[str, date, date] | None:
 def backfill(tables: list[Path], out: Path, first: date | None = None, last: date | None = None,
              force: bool = False) -> list[Path]:
     """Write each region's local days the tables' names cover, each from the newest table (by mtime) covering it."""
+    import pandas as pd
     best: dict[tuple[str, date], Path] = {}
     for t in sorted((t for t in tables if table_days(t)), key=lambda t: t.stat().st_mtime):
         region, a, b = table_days(t)

@@ -245,6 +245,35 @@ def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0, allow=None) -> p
     return out
 
 
+def operators_allowed(flights: pd.DataFrame, files: list[Path]) -> list[bool] | None:
+    """Per flight, whether its operator flies a schedule, so may continue (NetJets' hops are charters), from history
+    files; None (every operator) with fewer than history.MIN_SCORE_DAYS days, too few to see a route repeat."""
+    if len(files) < history.MIN_SCORE_DAYS:
+        print(f"only {len(files)} days of history: continuations for every operator", file=sys.stderr)
+        return None
+    allow = history.scheduled(history.operator_scores(history.read(files)), flights["airline"])
+    print(f"continuations for {sum(allow):,} of {len(allow):,} flights' operators, from {len(files)} days of history",
+          file=sys.stderr)
+    return allow
+
+
+GROUND_BLIP_S = 600  # a "flight" from an airport back to it in less time than this never flew
+
+
+def drop_ground_blips(flights: pd.DataFrame, legs: pd.DataFrame,
+                      min_s: float = GROUND_BLIP_S) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Flights and legs without the ground blips: a transponder briefly reporting airborne on the ground (lining
+    up, say) makes an airport-to-same-airport "flight" of seconds, just before the real one. Real turn-backs take 10
+    minutes or more; in 14-19 Dec 2026 (US), 85 of 141 returns flagged by diversions.py were blips. Their points
+    stay in the Parquet, so they still draw, as traffic of no flight."""
+    if flights.empty:
+        return flights, legs
+    blip = ((flights["start_kind"] == "airport") & (flights["end_kind"] == "airport")
+            & (flights["origin"] == flights["dest"]) & ((flights["t1"] - flights["t0"]) < min_s))
+    gone = set(flights.loc[blip, "flight_id"])
+    return flights[~blip].reset_index(drop=True), legs[~legs["flight_id"].isin(gone)].reset_index(drop=True)
+
+
 def build_flights(legs: pd.DataFrame, naive=False, **join_kw) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(flights, legs with flight_id) from classified legs of any regions."""
     if not len(legs):
@@ -372,13 +401,11 @@ def main(argv=None) -> None:
     legs = pd.concat([classify(g, Matcher.for_region(r, opts.max_km, opts.max_alt), opts.max_alt)
                       for r, g in legs.groupby("region")], ignore_index=True)
     flights, legs = build_flights(legs, naive=opts.naive, max_join_s=opts.max_join)
+    n = len(flights)
+    flights, legs = drop_ground_blips(flights, legs)
+    print(f"left out {n - len(flights):,} ground blips (same airport, under {GROUND_BLIP_S // 60} min)", file=sys.stderr)
     if len(flights):
-        allow = None
-        if opts.history_files:  # only operators that fly a schedule continue (NetJets' hops are charters)
-            scores = history.operator_scores(history.read(opts.history_files))
-            allow = history.scheduled(scores, flights["airline"])
-            print(f"continuations for {sum(allow):,} of {len(allow):,} flights' operators, from "
-                  f"{len(opts.history_files)} days of history", file=sys.stderr)
+        allow = operators_allowed(flights, opts.history_files) if opts.history_files else None
         flights = pd.concat([flights, continuations(flights, opts.continue_h * 3600, allow)], axis=1)
     opts.out.parent.mkdir(parents=True, exist_ok=True)
     flights.to_parquet(opts.out, index=False)

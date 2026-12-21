@@ -550,7 +550,8 @@ def test_run_batch_judges_by_the_history_before_it(monkeypatch, tmp_path):
     files = ["web/data/history-us-2026-11-25.csv.gz", "web/data/history-us-2026-12-05.csv.gz",
              "web/data/history-us-2026-12-06.csv.gz"]
     us_flights = next(c for c in _of(cmds, "flights.py") if "us" in _after(c, "-o"))
-    assert us_flights[us_flights.index("--history-files") + 1:][:3] == files
+    # operators by the nearest days, any side: here all four, 23 Nov too
+    assert us_flights[us_flights.index("--history-files") + 1:][:4] == ["web/data/history-us-2026-11-23.csv.gz", *files]
     div = {_after(c, "-o"): c for c in _of(cmds, "diversions.py")}
     us = div["analysis/diversions-us-2026-12-09-to-2026-12-10.csv"]
     assert [a for a in us if a.endswith(".parquet")] == ["analysis/flights-us-2026-12-07-to-2026-12-10.parquet"]
@@ -592,3 +593,14 @@ def test_run_batch_exports_without_diversions_if_they_fail(monkeypatch, tmp_path
                                     opts_kw=dict(diversions=True))
     assert len(exported) == 7 and all("--diversions" not in c for c in _of(cmds, "export_web.py"))
     assert failed == ["diversions us", "diversions europe", "diversions neasia"]
+
+
+def test_operators_are_scored_by_the_nearest_days_and_diversions_by_those_before(monkeypatch, tmp_path):
+    _history(tmp_path, "us", [D9 - timedelta(days=1), D9 + timedelta(days=3)])  # a back-fill: days after exist
+    _, cmds, _ = _batch(monkeypatch, tmp_path, opts_kw=dict(diversions=True))
+    fl = next(c for c in _of(cmds, "flights.py") if "us" in _after(c, "-o"))
+    dv = next(c for c in _of(cmds, "diversions.py") if "us" in _after(c, "-o"))
+    assert fl[fl.index("--history-files") + 1:][:2] == ["web/data/history-us-2026-12-08.csv.gz",
+                                                        "web/data/history-us-2026-12-12.csv.gz"]
+    assert dv[dv.index("--history-files") + 1] == "web/data/history-us-2026-12-08.csv.gz"
+    assert "web/data/history-us-2026-12-12.csv.gz" not in dv

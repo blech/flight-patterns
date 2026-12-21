@@ -1,3 +1,4 @@
+from datetime import date
 import numpy as np
 import pandas as pd
 import pytest
@@ -174,3 +175,31 @@ def test_continuations_only_for_operators_allowed():
     assert nxt["next_flight"].dropna().to_dict() == {1: 2}
     assert nxt["prev_flight"].dropna().to_dict() == {2: 1}
     assert continuations(f)["next_flight"].notna().sum() == 2  # without allow: every operator
+
+
+def test_too_little_history_scores_no_operator(tmp_path, capsys):
+    import history
+    from flights import operators_allowed
+    f = pd.DataFrame({"airline": ["UAL", "EJA"]})
+    days = [history.file_name("us", date(2026, 11, d)) for d in (7, 8)]
+    for n in days:
+        history.write(pd.DataFrame([dict(callsign="UAL1", airline="UAL", origin="ORD", dest="SFO", airliner=1, n=1)]),
+                      tmp_path / n)
+    assert operators_allowed(f, [tmp_path / n for n in days]) is None
+    assert "2 days" in capsys.readouterr().err
+
+
+def test_a_few_seconds_at_one_airport_is_a_ground_blip_not_a_flight():
+    # UPS945 at OAK: a transponder briefly airborne before its real departure was an OAK-OAK "flight", then a diversion
+    from flights import drop_ground_blips
+    H = 3600.0
+    f = _fl([
+        (1, "a1", "UPS945", "OAK", "airport", "OAK", "airport", 0, 6),              # six seconds
+        (2, "a1", "UPS945", "OAK", "airport", "SDF", "airport", 400, 4 * H),
+        (3, "b1", "DAL5", "ATL", "airport", "ATL", "airport", 0, 25 * 60),         # a real turn-back
+        (4, "c1", "JBU1", "BOS", "airport", "BOS", "airport", 0, 9 * 60),           # nine minutes: still a blip
+        (5, "d1", "UAL9", "DEN", "airport", None, "air", 0, 60),                    # landing not seen: left alone
+    ])
+    legs = pd.DataFrame({"flight_id": [1, 2, 3, 4, 5], "leg_id": [10, 20, 30, 40, 50]})
+    kept, kept_legs = drop_ground_blips(f, legs)
+    assert kept["flight_id"].tolist() == [2, 3, 5] and kept_legs["leg_id"].tolist() == [20, 30, 50]

@@ -360,9 +360,13 @@ def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[s
     hist: dict[str, list[str]] = {}
     for region in REGIONS:
         folders = [parquet_dir(d, region) for d in span if have(d, region)]
+        near: list[str] = []
         if folders:
-            hist[region] = history_window(region, min((d for d, _ in todo.get(region, [])), default=span[0]), opts)
-        extra_h = ("--history-files", *hist[region]) if hist.get(region) else ()
+            first = min((d for d, _ in todo.get(region, [])), default=span[0])
+            hist[region] = history_window(region, first, opts)  # the days before: diversions
+            # operators don't change with the date: the nearest days score them, so a back-fill's first days have some
+            near = [str(p.relative_to(ROOT)) for p in history.nearest(ROOT / "web" / "data", region, first)]
+        extra_h = ("--history-files", *near) if near else ()
         if folders and (table := flights_table(region, folders, opts, (*flights_extra, *extra_h))):
             tables[region] = table
         elif folders:

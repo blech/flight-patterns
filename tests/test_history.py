@@ -65,3 +65,10 @@ def test_scheduled_keeps_operators_with_too_few_flights_to_judge():
     s = pd.DataFrame({"score": [0.9, 0.1, 0.1], "flights": [500, 500, 5]}, index=["SWA", "EJA", "XYZ"])
     assert history.scheduled(s, ["SWA", "EJA", "XYZ", "NEW", None], cut=0.4, min_flights=20) \
         == [True, False, True, True, False]
+
+
+def test_nearest_takes_the_closest_days_either_side(tmp_path):
+    for d in (1, 2, 8, 9, 10, 20):
+        (tmp_path / history.file_name("us", date(2026, 11, d))).write_bytes(b"")
+    got = history.nearest(tmp_path, "us", date(2026, 11, 9), days=4)
+    assert [p.name[-13:-7] for p in got] == ["-11-02", "-11-08", "-11-09", "-11-10"]  # in date order

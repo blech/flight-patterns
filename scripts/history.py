@@ -45,6 +45,7 @@ COLUMNS = ["callsign", "airline", "origin", "dest", "airliner", "n"]
 DAYS = 14         # days before a day that judge it
 CUT = 0.4         # an operator flies a schedule if this share of its flights are on routes flown on MIN_DAYS days
 MIN_DAYS = 4
+MIN_SCORE_DAYS = 7  # fewer days of history than this: operators aren't scored (nothing is MIN_DAYS-repeated)
 MIN_FLIGHTS = 20  # fewer flights than this in the window: too few to say, so it counts as scheduled
 NAME_RX = re.compile(r"history-([a-z]+)-(\d{4}-\d\d-\d\d)\.csv\.gz$")
 TABLE_RX = re.compile(r"flights-([a-z]+)-(\d{4}-\d\d-\d\d)-to-(\d{4}-\d\d-\d\d)\.parquet$")
@@ -101,6 +102,15 @@ def window(folder: Path, region: str, day: date, days: int = DAYS) -> list[Path]
     """The history files in folder for the days before day (at most days of them), oldest first."""
     want = [folder / file_name(region, day - timedelta(days=k)) for k in range(days, 0, -1)]
     return [p for p in want if p.exists()]
+
+
+def nearest(folder: Path, region: str, day: date, days: int = DAYS) -> list[Path]:
+    """The region's history files for the days nearest day, either side (and day itself), at most days of them, in
+    date order: what operators are scored by, since they don't change with the date, and the first days of a
+    back-fill have little before them."""
+    have = sorted(folder.glob(f"history-{region}-*.csv.gz"))
+    dated = [(abs((date.fromisoformat(m.group(2)) - day).days), p) for p in have if (m := NAME_RX.search(p.name))]
+    return sorted(p for _, p in sorted(dated)[:days])
 
 
 def operator_scores(counts: pd.DataFrame, min_days: int = MIN_DAYS) -> pd.DataFrame:

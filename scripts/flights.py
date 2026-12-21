@@ -45,6 +45,7 @@ import pandas as pd
 import pyarrow.dataset as pads
 
 import airports
+import history
 
 DAY = 86400
 CUT_S = 120          # a leg end this close to 00:00 UTC was cut by the day file
@@ -211,8 +212,9 @@ def join_legs(legs: pd.DataFrame, max_join_s=7200.0, max_kmh=1100.0, min_kmh_lon
     return pd.Series(np.cumsum(~join), index=legs.index)
 
 
-def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0) -> pd.DataFrame:
-    """next_flight and prev_flight (flight_id, or <NA>) for each flight, in its order (see the module docstring)."""
+def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0, allow=None) -> pd.DataFrame:
+    """next_flight and prev_flight (flight_id, or <NA>) for each flight, in its order (see the module docstring).
+    allow: per flight, whether its operator may continue (history.scheduled); None allows every one."""
     f = flights.reset_index(drop=True)
     group = [c for c in ("region", "icao") if c in f]
     order = f.sort_values([*group, "t0"], kind="stable").index.to_numpy()
@@ -226,6 +228,8 @@ def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0) -> pd.DataFrame:
           & (f["dest"].to_numpy(object)[a] == f["origin"].to_numpy(object)[b])
           & np.array([isinstance(x, str) and x == y for x, y in zip(cs[a], cs[b])], dtype=bool)
           & (gap >= -60) & (gap <= max_gap_s))
+    if allow is not None:
+        ok &= np.asarray(allow, dtype=bool)[a]
     nxt = np.full(len(f), -1, dtype=np.int64)
     origin, dest = f["origin"].to_numpy(object), f["dest"].to_numpy(object)
     began = origin.copy()  # where each flight's chain began, carried forward in time order
@@ -239,6 +243,39 @@ def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0) -> pd.DataFrame:
     has = np.flatnonzero(nxt >= 0)
     out.loc[nxt[has], "prev_flight"] = ids[has]
     return out
+
+
+def operators_allowed(flights: pd.DataFrame, files: list[Path]) -> list[bool] | None:
+    """Per flight, whether its operator flies a schedule, so may continue (NetJets' hops are charters), from history
+    files; None (every operator) with fewer than history.MIN_SCORE_DAYS days, too few to see a route repeat."""
+    if len(files) < history.MIN_SCORE_DAYS:
+        print(f"only {len(files)} days of history: continuations for every operator", file=sys.stderr)
+        return None
+    allow = history.scheduled(history.operator_scores(history.read(files)), flights["airline"])
+    print(f"continuations for {sum(allow):,} of {len(allow):,} flights' operators, from {len(files)} days of history",
+          file=sys.stderr)
+    return allow
+
+
+GROUND_BLIP_S = 600  # an airliner's "flight" from an airport back to it in less time than this never flew
+BLIP_CATEGORIES = ("A3", "A4", "A5")  # not light aircraft (A1) or rotorcraft (A7): their circuits and hops are real
+
+
+def drop_ground_blips(flights: pd.DataFrame, legs: pd.DataFrame,
+                      min_s: float = GROUND_BLIP_S) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Flights and legs without the ground blips: a transponder briefly reporting airborne on the ground (lining
+    up, say) makes an airport-to-same-airport "flight" of seconds, just before the real one. Real turn-backs take 10
+    minutes or more; in 14-19 Dec 2026 (US), 85 of 141 returns flagged by diversions.py were blips. Airliners only
+    (A3-A5, about 450 in those days, a few seconds to a minute): 28,000 others were real, mostly light aircraft
+    flying circuits (about 4 minutes) and helicopters. Their points stay in the Parquet, so they still draw, as
+    traffic of no flight."""
+    if flights.empty:
+        return flights, legs
+    blip = ((flights["start_kind"] == "airport") & (flights["end_kind"] == "airport")
+            & (flights["origin"] == flights["dest"]) & ((flights["t1"] - flights["t0"]) < min_s)
+            & flights["category"].isin(BLIP_CATEGORIES))
+    gone = set(flights.loc[blip, "flight_id"])
+    return flights[~blip].reset_index(drop=True), legs[~legs["flight_id"].isin(gone)].reset_index(drop=True)
 
 
 def build_flights(legs: pd.DataFrame, naive=False, **join_kw) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -353,6 +390,10 @@ def main(argv=None) -> None:
                     help="longest gap, s, between legs that join into one flight (default 7200)")
     ap.add_argument("--continue", dest="continue_h", type=float, default=12.0,
                     help="longest time on the ground, hours, for a flight to continue as the next (default 12)")
+    ap.add_argument("--history-files", type=Path, nargs="+", default=[], metavar="FILE",
+                    help="history files (history.py) of the days before: continuations only for operators that fly a "
+                    f"schedule (a share of at least {history.CUT} of their flights on routes flown on {history.MIN_DAYS}+ "
+                    "days; operators with too few flights to say count as scheduled); without them, every operator")
     ap.add_argument("-j", "--jobs", type=int, default=4, help="input directories read at once (default 4)")
     opts = ap.parse_args(argv)
 
@@ -364,8 +405,12 @@ def main(argv=None) -> None:
     legs = pd.concat([classify(g, Matcher.for_region(r, opts.max_km, opts.max_alt), opts.max_alt)
                       for r, g in legs.groupby("region")], ignore_index=True)
     flights, legs = build_flights(legs, naive=opts.naive, max_join_s=opts.max_join)
+    n = len(flights)
+    flights, legs = drop_ground_blips(flights, legs)
+    print(f"left out {n - len(flights):,} ground blips (same airport, under {GROUND_BLIP_S // 60} min)", file=sys.stderr)
     if len(flights):
-        flights = pd.concat([flights, continuations(flights, opts.continue_h * 3600)], axis=1)
+        allow = operators_allowed(flights, opts.history_files) if opts.history_files else None
+        flights = pd.concat([flights, continuations(flights, opts.continue_h * 3600, allow)], axis=1)
     opts.out.parent.mkdir(parents=True, exist_ok=True)
     flights.to_parquet(opts.out, index=False)
     legs_out = opts.out.with_name(opts.out.stem + "_legs.parquet")

@@ -36,38 +36,42 @@
         Visual Guide
     </h2>
     <ul>
-        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners, larger business jets, and large military aircraft) over the US (or Europe, or Japan and South Korea) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up. Light aircraft, helicopters, and most military aircraft are left out.</li>
-        <li>The pages display a day starting or ending at 3am of the main timezone for the page; that's roughly when things are quietest. The newest day stops at midnight UTC; the rest of the time slider is shaded. The counter is the number of aircraft heard in the previous 90 seconds. Positions are simplified to reduce data size; this means that zooming in, the paths aren't smooth, especially in tight holding patterns or curves..</li>
-        <li>Under Display, there is an <b>Altitude</b> colour option, which uses Flightradar24's scheme to tint each aircraft trail, from yellow at ground level through green and blue to more purple or even red at cruising altitude. The map layers can be switched separately: the <b>Coastline</b> (with US state lines), <b>Runways</b> (off, the major airports' as you zoom in, or all of them, which shows land shapes surprisingly well), and a <b>Grid</b> of latitude and longitude. <b>At day’s end</b> sets what happens when 3am is reached; if a day isn't completed, it always stops.</li>
+        <li>The browser shows large aircraft (technically, ADS-B emitter categories A3, A4, and A5; commercial airliners, larger business jets, and large military aircraft) over the US (or Europe, or Japan and South Korea) at a given time, drawn with a trail showing the last 15 minutes of position. If many planes fly a route, those combine, making airways, approaches, and holding patterns show up. Light aircraft, helicopters, and most military aircraft aren't included.</li>
+        <li>The pages display a day starting or ending at 3am of the main timezone for the page; that's roughly when things are quietest. The newest day stops at midnight UTC; the rest of the time slider is darker. The counter is the number of aircraft heard in the previous 90 seconds. Positions are simplified to reduce data size; this means that zooming in, the paths aren't smooth, especially in tight holding patterns or curves..</li>
+        <li>Several colour options are available. The default is <b>Single colour</b>; then <b>Altitude</b> and <b>Climb</b> show how high the aircraft is or whether it's ascending respectively. Finally, <b>Capacity</b> isn't strictly colouring; it's more opaque the more passengers and/or freight the aircraft observed carries.</li>
+        <li>The map layers can be switched separately: the <b>Coastline</b> (with US state lines), <b>Runways</b> (off, the major airports' as you zoom in, or all of them, which shows land shapes surprisingly well), and a <b>Grid</b> of latitude and longitude. <b>At day’s end</b> sets what happens when 3am is reached; if a day isn't completed, it always stops.</li>
     </ul>
 
     <h2>
-        Routes, airlines and types
+        Routes
     </h2>
     <p>
-        Under "Filter", there are options to choose which flights are shown. Although ADS-B doesn't contain information on a flight's route, it's usually possible to use the start and end points of a trace. Doing so enables the route filter, as well as aircraft arriving at or leaving an airport. (Filters combine, routes show both directions, and they can be comma separated lists).
+        Under "Filter", there are options to choose which flights are shown. Although ADS-B doesn't contain information on a flight's route, it's usually possible to use the start and end points of a trace. That's what enables the route and airport filters.
     </p>
     <p>
-        Flights between the regions shown here, such as London to San Francisco, disappear over the ocean and turn up hours later on another map. They are matched by aircraft, callsign and timing, so both maps know where the flight came from and where it went, although each only draws its own part of the journey. Click such a flight and its card links to the part on the other map.
+        It's worth noting that ADS-B data is not comprehensive. Notably, coverage only exists where people are able to host receivers and share their data, so that eliminates oceans, unpopulated areas, and countries that restrict access to such equipment. Expect to see planes vanish as they fly over open ocean, desert, and so on. Airports with poor coverage won't show up.
     </p>
     <p>
-        An aircraft that lands and then takes off again under the same callsign, from the same airport, is treated as one flight carrying on: a diversion and the hop on to where it was going, or a through flight that stops on the way. Each part keeps its own route, and the card links to the part before or after. An aircraft that flies back to where it started is treated as making a new trip, not carrying on.
+        Clicking on the map will highlight the nearest trace, showing callsign and other information. (Note that callsign is the ID that air traffic control uses, not the flight number shown on a ticket; if you prefer, they're ICAO IDs, not IATA ones.)
     </p>
     <p>
-        It's worth noting that ADS-B data is not comprehensive. Notably, coverage only exists where people are able to host receivers and share their data, so that eliminates oceans, unpopulated areas, and countries that restrict access to such equipment. Expect to see planes vanish as they fly over open ocean, desert, and so on.
+        Callsigns also allow tracking a plane across regions (for example, London to New York flights), and continuing flights, either scheduled multi-leg journeys, or diversions that later continue to their original airport.
     </p>
+
+    <h2>
+        Other Filters
+    </h2>
     <p>
         ADS-B data does expose operating airlines (via the callsign) and ICAO aircraft types (like B738 for a Boeing 737-800, A20N for an Airbus A320 Neo), and those are also available as the filters Airline and Type respectively.
     </p>
     <p>
-        The Altitude filter works on the trails, not on whole flights: drag its two handles to a band, such as up to 10,000 ft for traffic arriving at and leaving the airports, or 20,000 ft and up for flights passing over, and only the parts of each trail inside it count. Traffic a filter leaves out is dimmed; set Other traffic to Hidden to leave it out of the picture altogether.
-    </p>
-    <p>
-        Clicking on the map will highlight the nearest trace, showing callsign and other information. (Note that callsign is the ID that air traffic control uses, not the flight number shown on a ticket.)
+        Altitude is also an available filter; this is useful for splitting planes landing or taking off at airports from those passing higher overhead. There's also a setting that controls whether traces not matching the filter are dimmed (the default) or hidden entirely.
     </p>
 
     <h2>
-        Controls
+
+    <h2>
+        Keyboard Controls
     </h2>
     <table>
         <tr>
@@ -101,14 +105,6 @@
         <tr>
             <th>H</th>
             <td>Hide or show the controls (on touch screens, tap the map to bring them back)</td>
-        </tr>
-        <tr>
-            <th>At day’s end</th>
-            <td>Loop the day, stop, or play on into the following days (stopping at the last one available)</td>
-        </tr>
-        <tr>
-            <th>Coastline, Runways, Grid</th>
-            <td>Map layers: coastlines and state lines; the major airports' runways and codes as you zoom in, or every runway; latitude and longitude crosses every 10°, 5° or 1°</td>
         </tr>
     </table>
     <p>

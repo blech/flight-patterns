@@ -37,9 +37,11 @@ The first command fetches positions from the adsb.lol GitHub release and stores 
 
 Some more notes. Once there's a day in the `parquet` directory, you can omit `--no-fetch` (but not '--region') and `update_web` will automatically fetch any days between the newest day on disk and the most recent release. As noted, that can chew up disk space and bandwidth. (Doing so after running for `2026-10-02`, for example, would currently fetch a couple of months and need nearly 20GB.) Processing also requires memory- the `flights.py` script called by `update_web.py` can use up to 10GB for a US day, observed on a Linux runner, so be careful if running this on constrained hardware.
 
+`update_web` now also builds a history file, used for detecting continuations and diversions. This requires 14 days of data to be available; without it, any repeated callsign will be treated as a continuation. Adding `--no-diversions` avoids outputting the diversions data file.
+
 Finally, the web player runs from 3am to 3am, locally (Europe/London, America/New_York, or Asia/Tokyo for the three regions). Since that doesn't line up with UTC days anywhere, to show a full day requires two days of data: for 2026-12-07 in full, 2026-12-08 (US, Europe) or 2026-12-06 (Northeast Asia) also needs to be available.
 
-The commands above only fetch and generate flight traces, not the base map. Generating that requires information from additional repositories, so it's best to just fetch one. However, `update_web` will generate a partial map; if the map has no coastline, the live version can be downloaded using `pull_web`, although this also fetches some data (under 20MB).
+The commands above only fetch and generate flight traces, not the base map. Generating that requires information from additional repositories. However, `update_web` will generate a partial map; if the map has no coastline, the live version can be downloaded using `pull_web`, although this also fetches some data (under 20MB).
 
 ```shell
 uv run scripts/pull_web.py --region europe --force-basemap --since `date -u -v-2d +"%Y-%m-%d"`

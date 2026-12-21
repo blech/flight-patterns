@@ -91,6 +91,9 @@
       <select id="colour">
         <option value="single">Single colour</option>
         <option value="altitude">Altitude</option>
+        <option value="climb">Climb</option>
+        <option value="capacity">Capacity</option>
+        <option value="direction" hidden>Direction</option>  <!-- only by address: ?colour=direction -->
       </select>
     </label>
     <label title="Major: the busiest airports' runways and codes, as you zoom in. All: every runway, at any zoom">Runways
@@ -145,9 +148,18 @@
 <section id="card" aria-label="Selected flight" hidden></section>
 
 <div id="legend" class="overlay" hidden>
-  <div id="legend-bar"></div>
-  <div id="legend-ticks"></div>
-  <div id="legend-title">altitude, ft (Flightradar24 colours)</div>
+  <div data-colour="altitude">
+    <div id="legend-bar"></div>
+    <div id="legend-ticks"></div>
+    <div id="legend-title">altitude, ft (Flightradar24 colours)</div>
+  </div>
+  <div id="legend-climb" class="swatches" data-colour="climb" title="Level: within 300 feet a minute">
+    <span><i data-climb="up"></i>climbing</span> <span><i data-climb="level"></i>level</span> <span><i data-climb="down"></i>descending</span>
+  </div>
+  <div id="legend-capacity" class="swatches" data-colour="capacity"></div>
+  <div id="legend-direction" data-colour="direction" title="Direction of travel on the map; trails in opposite directions mix to grey">
+    <b>N</b><div><b>W</b><i id="legend-wheel"></i><b>E</b></div><b>S</b>
+  </div>
 </div>
 <div id="planes" class="overlay"><span id="in-view" hidden><span id="planes-view" title="Planes in view"></span> / </span><span id="planes-all" title="Planes over whole region"></span></div>
 <div id="div-count" class="overlay" hidden><span id="div-diverting" title="Flights still to land away from the airport they were bound for"></span>, <span id="div-continuing" title="In the air again after diverting, on their onward flights"></span>, <span id="div-complete" title="Landed from their onward flights"></span></div>

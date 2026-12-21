@@ -82,4 +82,6 @@ test("the tally: still to land elsewhere, then in the air again, then complete; 
   assert.deepEqual(at("SFO", true, 9999), [0, 0, 2]);   // the possible one never flew on
   assert.deepEqual(at("", false, 9999), [0, 0, 3]);
   assert.deepEqual(Object.values(divCounts(div, "SFO", false, 1000)), [1, 1, 0]);  // no departure times: from landing
+  const left = { ...div, flights: div.flights.map((f) => ({ ...f, onward_left: f.landed + 300 })) };
+  assert.deepEqual(Object.values(divCounts(left, "SFO", false, 1200, continues)), [1, 0, 0]);  // onward_left first
 });

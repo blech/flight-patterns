@@ -28,12 +28,14 @@ from one region to another:
      Japan's whole export comes before. meta.linked_to records the newest UTC day a day's links used.
   3. flights.py per region over the UTC days those need and the one before (so flights cut at midnight join), in
      batches of at most --batch local days, to analysis/flights-<region>-<first>-to-<last>.parquet (reused if
-     newer than the Parquet, unless --rebuild), then link_flights.py over all the regions' tables. On a laptop,
-     diversions.py then finds each region's diversions (diversions-<region>-<first>-to-<last>.csv) from the
-     batch's table and the region's other tables in analysis/ within 15 days before (history_tables), and the
-     exports get them (--diversions, for the /diversions pages); --no-diversions skips that. Early in a back-fill
-     a batch learns from fewer days (its own and earlier batches'), so a few sparse callsigns go unjudged.
-  4. export_web.py for each day, which also refreshes web/data/index.json.
+     newer than the Parquet, unless --rebuild), then link_flights.py over all the regions' tables. Each region's
+     history files for the 14 days before the batch (history.py; web/data/history-<region>-<date>.csv.gz, fetched
+     from the live site where missing, history_window) go to flights.py, which links stops only for operators that
+     fly a schedule, and to diversions.py, which then finds each region's diversions
+     (diversions-<region>-<first>-to-<last>.csv) from the batch's table and that history, and the exports get
+     them (--diversions, for the /diversions pages); --no-diversions skips that. With fewer days of history (a
+     region's first weeks, or days that failed) a few sparse callsigns go unjudged.
+  4. export_web.py for each day, which also refreshes web/data/index.json and writes a whole day's history file.
   5. With --deploy, scripts/deploy_web.py (draft, or prod): a partial deploy that keeps every published day and
      sends only what this run exported (--only), so older exports in web/data never replace published days.
 --region limits what is exported; every region is still fetched and linked. A day that fails to fetch or export is
@@ -66,6 +68,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import history
 import region_config
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -307,32 +310,45 @@ def flights_table(region: str, folders: list[Path], opts, extra: tuple[str, ...]
     return table if ok else None
 
 
-DIVERSION_HISTORY = timedelta(days=15)  # diversions.py learns from the 14 local days before a day (and one for the
-                                        # UTC day before the first)
-TABLE_NAME = re.compile(r"^flights-([a-z]+)-(\d{4}-\d\d-\d\d)-to-(\d{4}-\d\d-\d\d)\.parquet$")
+HISTORY_MIN = 10  # fewer of the 14 days of history before a batch than this: say so
 
 
-def history_tables(region: str, table: Path, first: date, last: date) -> list[Path]:
-    """The batch's flights table, then the region's other tables in analysis/ that cover any of the
-    DIVERSION_HISTORY before first, up to last: what diversions.py learns each callsign's usual destination from."""
-    out = [table]
-    for p in sorted((ROOT / "analysis").glob(f"flights-{region}-*-to-*.parquet")):
-        m = TABLE_NAME.match(p.name)
-        if not m or m[1] != region or p.name == table.name:
-            continue
-        a, b = date.fromisoformat(m[2]), date.fromisoformat(m[3])
-        if b >= first - DIVERSION_HISTORY and a <= last:
-            out.append(p)
-    return out
+def fetch_history(region: str, name: str) -> bytes | None:
+    """A history file from the live site, or None if it has none (or can't be reached)."""
+    import urllib.error
+    import livesite
+    try:
+        return livesite.fetch(f"{livesite.SITE_URL}/data/{name}")
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return None
 
 
-def find_diversions(region: str, table: Path, run_days: list[Due], opts, failed: list[str]) -> list[str]:
-    """diversions.py for these days, from the region's flights tables: ["--diversions", csv] for export_web.py, or
-    [] if it failed (the days are exported without)."""
+def history_window(region: str, first: date, opts) -> list[str]:
+    """The region's history files (history.py) for the 14 days before first, from web/data, each one missing fetched
+    from the live site (the Action starts with none; a laptop may have missed days the Action exported). What
+    flights.py judges operators by and diversions.py usual destinations by."""
+    folder = ROOT / "web" / "data"
+    if not opts.dry_run:
+        for k in range(history.DAYS, 0, -1):
+            p = folder / history.file_name(region, first - timedelta(days=k))
+            if not p.exists() and (data := fetch_history(region, p.name)) is not None:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+    paths = history.window(folder, region, first)
+    if len(paths) < HISTORY_MIN:
+        print(f"  {region}: only {len(paths)} of {history.DAYS} days of history before {first}: diversions are "
+              "judged by fewer", file=sys.stderr)
+    return [str(p.relative_to(ROOT)) for p in paths]
+
+
+def find_diversions(region: str, table: Path, run_days: list[Due], opts, failed: list[str],
+                    hist: list[str]) -> list[str]:
+    """diversions.py for these days, from the batch's flights table and the history before it: ["--diversions",
+    csv] for export_web.py, or [] if it failed (the days are exported without)."""
     first, last = run_days[0][0], run_days[-1][0]
     out = f"analysis/diversions-{region}-{first}-to-{last}.csv"
-    tables = [str(t.relative_to(ROOT)) for t in history_tables(region, table, first, last)]
-    if run(["uv", "run", "scripts/diversions.py", *tables, "--days", f"{first}..{last}", "-o", out], opts.dry_run):
+    if run(["uv", "run", "scripts/diversions.py", str(table.relative_to(ROOT)), *(["--history-files", *hist] if hist else []),
+            "--days", f"{first}..{last}", "-o", out], opts.dry_run):
         return ["--diversions", out]
     failed.append(f"diversions {region}")
     return []
@@ -348,9 +364,17 @@ def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[s
         return opts.dry_run or parquet_dir(d, region).exists()
 
     tables: dict[str, Path] = {}
+    hist: dict[str, list[str]] = {}
     for region in REGIONS:
         folders = [parquet_dir(d, region) for d in span if have(d, region)]
-        if folders and (table := flights_table(region, folders, opts, flights_extra)):
+        near: list[str] = []
+        if folders:
+            first = min((d for d, _ in todo.get(region, [])), default=span[0])
+            hist[region] = history_window(region, first, opts)  # the days before: diversions
+            # operators don't change with the date: the nearest days score them, so a back-fill's first days have some
+            near = [str(p.relative_to(ROOT)) for p in history.nearest(ROOT / "web" / "data", region, first)]
+        extra_h = ("--history-files", *near) if near else ()
+        if folders and (table := flights_table(region, folders, opts, (*flights_extra, *extra_h))):
             tables[region] = table
         elif folders:
             failed += [f"{d}-{region} (flights)" for d, _ in todo.get(region, [])] or \
@@ -367,12 +391,13 @@ def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[s
         else:
             failed.append(f"links {span[0]} to {span[-1]}")
 
-    # a laptop run (not --live, which keeps too few days of flights to learn from): each region's diversions
+    # each region's diversions, judged by the history before the batch
     diversions: dict[str, list[str]] = {}
     if getattr(opts, "diversions", False):
         for region, run_days in todo.items():
             if run_days and region in tables:
-                diversions[region] = find_diversions(region, tables[region], run_days, opts, failed)
+                diversions[region] = find_diversions(region, tables[region], run_days, opts, failed,
+                                                     hist.get(region, []))
 
     exported: list[str] = []
     holding = False
@@ -396,6 +421,8 @@ def run_batch(todo: dict[str, list[Due]], span: list[date], opts, failed: list[s
             if ok:
                 exported.append(f"{d}-{region}")
                 wrote = True
+                if not partial and (ROOT / "web" / "data" / history.file_name(region, d)).exists():
+                    exported.append(history.file_name(region, d))  # export_web.py writes it for a whole day
             else:
                 failed.append(f"{d}-{region}")
                 continue
@@ -508,8 +535,8 @@ def main(argv=None) -> None:
     ap.add_argument("--rebuild", action="store_true",
                     help="rebuild the flights tables (once a run) instead of reusing them: after flights.py changes")
     ap.add_argument("--no-diversions", dest="diversions", action="store_false",
-                    help="don't find diversions (diversions.py, from the region's flights tables in analysis/) and "
-                         "export them for the /diversions pages; --live never does")
+                    help="don't find diversions (diversions.py, judged by the history files before each batch) and "
+                         "export them for the /diversions pages")
     live.add_argument("--days", metavar="A..B", help="export exactly these local days (a back-fill); with --live, "
                       "of those the site has, otherwise of those in parquet/")
     live.add_argument("--max-days", type=int, default=14, help="with --live: most days per region per run (default 14)")
@@ -518,8 +545,6 @@ def main(argv=None) -> None:
     opts = ap.parse_args(argv)
     if opts.force and not opts.days:
         ap.error("--force goes with --days")
-    if opts.live:
-        opts.diversions = False
     regions = opts.region or REGIONS
     failed: list[str] = []
     exported = (live_run if opts.live else laptop_run)(opts, regions, failed)

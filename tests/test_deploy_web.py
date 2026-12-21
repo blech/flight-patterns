@@ -387,3 +387,16 @@ def test_build_sends_a_day_with_final_links_over_one_linked_further(tmp_path, ca
     _, blobs, _ = build(web, _day(name), [name], set(), set(), live_linked={name: "2026-11-29"})
     assert (f"/data/{name}/meta.json" in blobs) == sent
     assert (name in capsys.readouterr().err) != sent
+
+
+def test_history_files_go_like_basemaps_and_published_ones_stay(tmp_path):
+    from deploy_web import build
+    web = tmp_path / "web"
+    _local_day(web, "2026-12-14-us", 24, partial=False)
+    (web / "data" / "history-us-2026-12-14.csv.gz").write_bytes(b"h14")
+    live = {**_day("2026-12-13-us"), "/data/history-us-2026-12-13.csv.gz": "x"}
+    files, blobs, names = build(web, live, ["2026-12-13-us"], set(), set())
+    assert {"/data/history-us-2026-12-13.csv.gz", "/data/history-us-2026-12-14.csv.gz"} <= set(files)
+    assert "/data/history-us-2026-12-14.csv.gz" in blobs and names == ["2026-12-13-us", "2026-12-14-us"]
+    files, blobs, _ = build(web, live, ["2026-12-13-us"], set(), set(), only={"history-us-2026-12-14.csv.gz"})
+    assert set(p for p in blobs if p != "/data/index.json") == {"/data/history-us-2026-12-14.csv.gz"}

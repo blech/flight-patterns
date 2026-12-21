@@ -429,7 +429,12 @@ kbd {
   #legend { bottom: 66px; width: 200px; }
   #card { left: 6px; right: 6px; bottom: 66px; max-width: none; }
   body:has(#legend:not([hidden])) #card { bottom: 112px; }  /* above the altitude key */
+  /* the diversions tally is too long to share the clock's line */
+  #div-count { bottom: 60px; }
+  body:has(#div-count:not([hidden])) :is(#legend, #card) { bottom: 86px; }
+  body:has(#div-count:not([hidden])):has(#legend:not([hidden])) #card { bottom: 132px; }
   body:has(#legend:not([hidden]) #legend-direction:not([hidden])) #card { bottom: 146px; }  /* the compass is taller */
+  body:has(#div-count:not([hidden])):has(#legend:not([hidden]) #legend-direction:not([hidden])) #card { bottom: 166px; }
 }
 
 /* ------------------------------------------------------------ about page */

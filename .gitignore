@@ -3,9 +3,9 @@ data/
 inspiration/
 renders/
 parquet/
-analysis/
+analysis
 __pycache__/
 .pytest_cache/
-web/data/
+web/data
 build/
 .netlify/

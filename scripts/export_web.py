@@ -71,6 +71,7 @@ import hashlib
 import json
 import sys
 import time
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -82,6 +83,7 @@ from pyproj import Transformer
 
 import airports as ap_db
 import basemap
+import history
 import livesite
 from flightgeo import VIEWS, extent_for, local_day_window, parse_time, view_and_tz
 
@@ -459,6 +461,19 @@ def export_basemap(path: Path, view: dict, transformer, box, n_airports: int, ru
           f"{len(out['grid']) // 5} grid points, {path.stat().st_size / 1e6:.1f} MB -> {path}", file=sys.stderr)
 
 
+HISTORY_COLUMNS = ["callsign", "airline", "category", "region", "origin", "dest", "t0"]
+
+
+def write_history(table: Path, region: str, day: str, root: Path) -> None:
+    """root/history-<region>-<day>.csv.gz: the whole day's routes (history.py), for the days after it to be judged by.
+    Not for a partial day, nor from a table without the columns (an old or hand-made one)."""
+    if not set(HISTORY_COLUMNS) <= set(pq.read_schema(table).names):
+        return
+    c = history.day_counts(pd.read_parquet(table, columns=HISTORY_COLUMNS))
+    d = date.fromisoformat(day)
+    history.write(c[c["day"] == d], root / history.file_name(region, d))
+
+
 def update_index(root: Path) -> None:
     """root/index.json lists every export in root (folders with a meta.json), and the partial ones, for the
     player's menu and for update_web.py."""
@@ -626,6 +641,8 @@ def main(argv=None) -> None:
     if opts.linked_to:
         meta["linked_to"] = opts.linked_to
     (out / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))
+    if opts.flights and opts.day and not opts.partial:
+        write_history(opts.flights, opts.view, opts.day, out.parent)
     update_index(out.parent)
     log(f"wrote {len(parts)} chunks, {total / 1e6:.1f} MB, to {out}")
 

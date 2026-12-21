@@ -469,3 +469,18 @@ def test_diversion_box_leaves_out_flights_far_from_the_airport():
     assert len(out["flights"]) == 2
     x0, _, x1, _ = out["clusters"]["SFO"]["box"]
     assert x1 < 1_000_000
+
+
+def test_a_whole_day_writes_its_history_file_and_a_partial_day_does_not(tmp_path):
+    import history
+    src = _one_flight(tmp_path, DAY_13 + 9 * 3600, 103, 600)
+    f = pd.read_parquet(tmp_path / "f.parquet").assign(category="A3", region="us", t0=DAY_13 + 9 * 3600)
+    f.to_parquet(tmp_path / "f.parquet")
+    web = tmp_path / "web"
+    main([str(src), "-o", str(web / "2026-11-13-us"), "--day", "2026-11-13", "--partial",
+          "--flights", str(tmp_path / "f.parquet"), "--no-basemap"])
+    assert not list(web.glob("history-*"))
+    main([str(src), "-o", str(web / "2026-11-13-us"), "--day", "2026-11-13", "--flights", str(tmp_path / "f.parquet"),
+          "--no-basemap"])
+    c = history.read([web / "history-us-2026-11-13.csv.gz"])
+    assert c[["callsign", "origin", "dest", "airliner", "n"]].values.tolist() == [["JBU1", "JFK", "ORD", 1, 1]]

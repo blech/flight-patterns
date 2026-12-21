@@ -108,3 +108,36 @@ def test_flight_from_outside_the_region_is_judged_by_its_callsign():
     assert d[["callsign", "expected", "dest", "level", "reason"]].values.tolist() == [
         ["BAW117", "JFK", "BOS", "likely", "diverted"]]
     assert d["origin"].isna().all()
+
+
+def _history_files(tmp_path, rows):
+    import history
+    f = frame(rows)
+    c = history.day_counts(f.assign(category="A3"))
+    paths = []
+    for day, g in c.groupby("day"):
+        p = tmp_path / history.file_name("us", day)
+        history.write(g, p)
+        paths.append(p)
+    return history.read(paths)
+
+
+def test_history_files_stand_in_for_the_earlier_tables(tmp_path):
+    past = history("DAL1", "ATL", "LGA") + history("DAL2", "ATL", "BOS", days=range(-14, -7))
+    today = [flight(0, "DAL1", "ATL", "PHL", icao="c1"), flight(0, "DAL1", "PHL", "LGA", icao="c1", dep_h=4),
+             flight(0, "DAL2", "ATL", "BOS", icao="c2")]
+    whole = find(frame(past + today))
+    alone = find(frame(today), hist=_history_files(tmp_path, past))
+    assert len(whole) == 1 and whole.to_dict("records") == alone.to_dict("records")
+    assert find(frame(today)).empty  # nothing to judge by without them
+
+
+def test_a_day_in_both_the_history_and_the_table_counts_once(tmp_path):
+    # the table's first day is cut short (it starts at a UTC midnight): one of the day's three flights; the file has all
+    whole_day = [flight(-1, "DAL1", "ATL", "LGA", icao=f"b{k}", dep_h=k) for k in range(3)]
+    today = [flight(0, "DAL1", "ATL", "PHL", icao="c1"), flight(0, "DAL1", "PHL", "LGA", icao="c1", dep_h=4)]
+    hist = _history_files(tmp_path, whole_day)
+    table = frame(whole_day[2:] + today)
+    assert len(find(table, min_seen=3, hist=hist)) == 1
+    assert find(table, min_seen=4, hist=hist).empty  # 3 seen, not 4
+    assert find(table, min_seen=3).empty             # the table alone has one

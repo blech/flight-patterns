@@ -412,7 +412,7 @@ def test_diversions_match_rows_and_onward_flights():
     out = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")
     assert out["flights"] == [dict(row=0, level="likely", reason="diverted", origin="ORD", expected="SFO", dest="FAT",
                                    landed=7200, next=1, holds=2, entered=5000,
-                                   onward_landed=11000)]
+                                   onward_left=9000, onward_landed=11000)]
     c = out["clusters"]["SFO"]
     assert c["likely"] == 1 and c["possible"] == 0
     # the last hour before landing (t 5000 and 7000, not 1000) and the onward flight: x 500-700 km, padded, and at
@@ -484,3 +484,16 @@ def test_a_whole_day_writes_its_history_file_and_a_partial_day_does_not(tmp_path
           "--no-basemap"])
     c = history.read([web / "history-us-2026-11-13.csv.gz"])
     assert c[["callsign", "origin", "dest", "airliner", "n"]].values.tolist() == [["JBU1", "JFK", "ORD", 1, 1]]
+
+
+def test_a_diversion_without_next_flight_finds_its_onward_flight_from_the_csv():
+    # flights.py links only scheduled operators' stops; diversions.py found the flight on itself (onward_min)
+    from export_web import diversions_table
+    csv, flights, fid, x, y, t = _div_inputs()
+    flights["next_flight"] = pd.array([pd.NA] * 3, dtype="Int64")
+    csv["onward_min"] = pd.array([30, pd.NA], dtype="Int64")  # 7200 + 1800 = 9000, row 1's start
+    f = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")["flights"][0]
+    assert (f["next"], f["onward_left"], f["onward_landed"]) == (1, 9000, 11000)
+    csv["onward_min"] = pd.array([60, pd.NA], dtype="Int64")  # nothing of this aircraft's starts then
+    f = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")["flights"][0]
+    assert (f["next"], f["onward_left"], f["onward_landed"]) == (-1, None, None)

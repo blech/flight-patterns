@@ -66,8 +66,8 @@ export function divGroups(clusters) {
 
 // the running tally at time t (UTC seconds), of the flights shown: diverting, yet to land away from their airport (all of
 // them at the start, in the air or not); continuing, in the air again on their onward flights; complete, landed from
-// those. One on the ground in between, or that never flew on, is in none. continues: the flights file's, whose next has
-// [row, airport, when its onward flight was first seen]
+// those. One on the ground in between, or that never flew on, is in none. When the onward flight left: onward_left in
+// the diversions file, or for an older export continues, the flights file's, whose next has [row, airport, when]
 export function divCounts(div, airport, possible, t, continues) {
   const left = new Map((continues?.next || []).map(([row, , at]) => [row, at]));
   const n = { diverting: 0, continuing: 0, complete: 0 };
@@ -75,7 +75,7 @@ export function divCounts(div, airport, possible, t, continues) {
     if (t < f.landed) n.diverting++;
     else if ((f.onward_landed ?? null) === null) continue;
     else if (t >= f.onward_landed) n.complete++;
-    else if (t >= (left.get(f.row) ?? f.landed)) n.continuing++;
+    else if (t >= (f.onward_left ?? left.get(f.row) ?? f.landed)) n.continuing++;
   }
   return n;
 }

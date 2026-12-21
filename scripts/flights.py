@@ -45,6 +45,7 @@ import pandas as pd
 import pyarrow.dataset as pads
 
 import airports
+import history
 
 DAY = 86400
 CUT_S = 120          # a leg end this close to 00:00 UTC was cut by the day file
@@ -211,8 +212,9 @@ def join_legs(legs: pd.DataFrame, max_join_s=7200.0, max_kmh=1100.0, min_kmh_lon
     return pd.Series(np.cumsum(~join), index=legs.index)
 
 
-def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0) -> pd.DataFrame:
-    """next_flight and prev_flight (flight_id, or <NA>) for each flight, in its order (see the module docstring)."""
+def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0, allow=None) -> pd.DataFrame:
+    """next_flight and prev_flight (flight_id, or <NA>) for each flight, in its order (see the module docstring).
+    allow: per flight, whether its operator may continue (history.scheduled); None allows every one."""
     f = flights.reset_index(drop=True)
     group = [c for c in ("region", "icao") if c in f]
     order = f.sort_values([*group, "t0"], kind="stable").index.to_numpy()
@@ -226,6 +228,8 @@ def continuations(flights: pd.DataFrame, max_gap_s=12 * 3600.0) -> pd.DataFrame:
           & (f["dest"].to_numpy(object)[a] == f["origin"].to_numpy(object)[b])
           & np.array([isinstance(x, str) and x == y for x, y in zip(cs[a], cs[b])], dtype=bool)
           & (gap >= -60) & (gap <= max_gap_s))
+    if allow is not None:
+        ok &= np.asarray(allow, dtype=bool)[a]
     nxt = np.full(len(f), -1, dtype=np.int64)
     origin, dest = f["origin"].to_numpy(object), f["dest"].to_numpy(object)
     began = origin.copy()  # where each flight's chain began, carried forward in time order
@@ -353,6 +357,10 @@ def main(argv=None) -> None:
                     help="longest gap, s, between legs that join into one flight (default 7200)")
     ap.add_argument("--continue", dest="continue_h", type=float, default=12.0,
                     help="longest time on the ground, hours, for a flight to continue as the next (default 12)")
+    ap.add_argument("--history-files", type=Path, nargs="+", default=[], metavar="FILE",
+                    help="history files (history.py) of the days before: continuations only for operators that fly a "
+                    f"schedule (a share of at least {history.CUT} of their flights on routes flown on {history.MIN_DAYS}+ "
+                    "days; operators with too few flights to say count as scheduled); without them, every operator")
     ap.add_argument("-j", "--jobs", type=int, default=4, help="input directories read at once (default 4)")
     opts = ap.parse_args(argv)
 
@@ -365,7 +373,13 @@ def main(argv=None) -> None:
                       for r, g in legs.groupby("region")], ignore_index=True)
     flights, legs = build_flights(legs, naive=opts.naive, max_join_s=opts.max_join)
     if len(flights):
-        flights = pd.concat([flights, continuations(flights, opts.continue_h * 3600)], axis=1)
+        allow = None
+        if opts.history_files:  # only operators that fly a schedule continue (NetJets' hops are charters)
+            scores = history.operator_scores(history.read(opts.history_files))
+            allow = history.scheduled(scores, flights["airline"])
+            print(f"continuations for {sum(allow):,} of {len(allow):,} flights' operators, from "
+                  f"{len(opts.history_files)} days of history", file=sys.stderr)
+        flights = pd.concat([flights, continuations(flights, opts.continue_h * 3600, allow)], axis=1)
     opts.out.parent.mkdir(parents=True, exist_ok=True)
     flights.to_parquet(opts.out, index=False)
     legs_out = opts.out.with_name(opts.out.stem + "_legs.parquet")

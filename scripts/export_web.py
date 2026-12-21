@@ -225,8 +225,9 @@ BOX_REACH_M = 600_000    # and covers only positions this near the expected airp
 def diversions_table(csv: pd.DataFrame, flights: pd.DataFrame, fid: np.ndarray, x: np.ndarray, y: np.ndarray,
                      t: np.ndarray, day: str | None = None) -> dict:
     """The diversions.py candidates among this export's flights (those of the local day, if given): each matched to
-    its row by aircraft and the minute it was first seen, with the row of the flight it continued as (next_flight,
-    -1 if none or not in this export). Per expected airport, a cluster: how many of each level, a box (projected
+    its row by aircraft and the minute it was first seen, with the row of the flight it continued as (next_flight, else
+    the flight on that diversions.py found, onward_min after it landed; -1 if none or not in this export), and when
+    that left and landed. Per expected airport, a cluster: how many of each level, a box (projected
     metres) round the flights' last hour and their onward flights near the airport (where the onward flights landed,
     or else the middle of the diversions' landings), and when its page starts (UTC seconds)."""
     rows = pd.Series(np.arange(len(flights)), index=flights["flight_id"].to_numpy())
@@ -240,15 +241,24 @@ def diversions_table(csv: pd.DataFrame, flights: pd.DataFrame, fid: np.ndarray, 
         f[["icao", "minute", "row", "t1", "flight_id", *(["next_flight"] if "next_flight" in f else [])]],
         on=["icao", "minute"]).drop_duplicates("line").drop_duplicates("row").sort_values("t1")
     out = []
+    starts = f.set_index("icao")[["t0", "row"]]
     for r in m.itertuples():
         nxt = getattr(r, "next_flight", None)
         nrow = int(rows.get(int(nxt), -1)) if nxt is not None and not pd.isna(nxt) else -1
+        wait = getattr(r, "onward_min", None)
+        if nrow < 0 and wait is not None and not pd.isna(wait):
+            # no continuation (flights.py links only scheduled operators' stops): the flight on diversions.py found,
+            # the same aircraft's flight first seen onward_min (rounded) after this one landed
+            mine = starts.loc[[r.icao]] if r.icao in starts.index else starts.iloc[:0]
+            near = mine[(mine["t0"] - (r.t1 + 60 * float(wait))).abs() <= 90]
+            nrow = int(near["row"].iat[0]) if len(near) else -1
         # first seen in the air (diversions.UNSEEN): the flights table may know it from another region (apply_links)
         linked = flights["origin"].iat[int(r.row)] if "origin" in flights else None
         origin = r.origin if isinstance(r.origin, str) else linked if isinstance(linked, str) else "?"
         out.append(dict(row=int(r.row), level=r.level, reason=r.reason, origin=origin, expected=r.expected,
                         dest=r.dest, landed=int(r.t1), next=nrow, holds=int(getattr(r, "holds", 0) or 0),
                         entered=None,
+                        onward_left=int(flights["t0"].iat[nrow]) if nrow >= 0 else None,
                         onward_landed=int(flights["t1"].iat[nrow]) if nrow >= 0 else None))
     clusters = {}
     for code in dict.fromkeys(d["expected"] for d in out):

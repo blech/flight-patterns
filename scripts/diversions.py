@@ -38,7 +38,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-import region_config
+import history as history_files
+from history import UNSEEN, local_day  # noqa: F401 (local_day: used here and by callers)
 
 AIRLINERS = ("A3", "A4", "A5")
 COLUMNS = ["flight_id", "icao", "callsign", "airline", "category", "type", "region", "origin", "start_kind",
@@ -55,35 +56,28 @@ def load(paths: list[Path]) -> pd.DataFrame:
     return f.reset_index(drop=True)
 
 
-def local_day(f: pd.DataFrame) -> pd.Series:
-    """The local day (export_web's, from 03:00) each flight left in, in its region's time zone."""
-    out = pd.Series(index=f.index, dtype=object)
-    for region, g in f.groupby("region"):
-        t = pd.to_datetime(g["t0"], unit="s", utc=True).dt.tz_convert(region_config.tz(region))
-        start = region_config.DAY_START
-        out.loc[g.index] = (t - pd.Timedelta(hours=start.hour, minutes=start.minute)).dt.date
-    return out
-
-
-UNSEEN = "?"  # the origin key of a flight first seen in the air: from outside the region (an international arrival,
-              # first seen offshore) or out of coverage; its callsign alone says where it usually goes
-
-
 def _okey(f: pd.DataFrame) -> pd.Series:
     return f["origin"].astype(object).where(f["origin"].notna(), UNSEEN)
 
 
-def _counts(f: pd.DataFrame) -> pd.DataFrame:
-    """Flights per callsign, origin (UNSEEN if unknown), destination and local day (not back to the origin)."""
+def _counts(f: pd.DataFrame, hist: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Flights per callsign, origin (UNSEEN if unknown), destination and local day (not back to the origin). With
+    hist (history.read), its days come from it instead of f: each file is a whole day, where a flights table's first
+    day starts at a UTC midnight."""
     f = f.assign(okey=_okey(f))
     k = f[f["dest"].notna() & (f["okey"] != f["dest"])]
-    return k.groupby(["callsign", "okey", "dest", "day"]).size().rename("n").reset_index()
+    own = k.groupby(["callsign", "okey", "dest", "day"]).size().rename("n").reset_index()
+    if hist is None or hist.empty:
+        return own
+    h = hist[(hist["airliner"] == 1) & (hist["origin"] != hist["dest"])].rename(columns={"origin": "okey"})
+    h = h.groupby(["callsign", "okey", "dest", "day"])["n"].sum().reset_index()
+    return pd.concat([own[~own["day"].isin(set(h["day"]))], h], ignore_index=True)
 
 
-def usual(f: pd.DataFrame, history=14, min_seen=3, share=0.8) -> pd.DataFrame:
+def usual(f: pd.DataFrame, history=14, min_seen=3, share=0.8, hist: pd.DataFrame | None = None) -> pd.DataFrame:
     """expected destination (or None), seen and total, indexed by flight_id, from the --history days before."""
     f = f.assign(day=local_day(f)) if "day" not in f else f
-    counts = _counts(f)
+    counts = _counts(f, hist)
     k = f.assign(okey=_okey(f)).loc[f["callsign"].notna(), ["flight_id", "callsign", "okey", "day"]]
     m = k.merge(counts, on=["callsign", "okey"], suffixes=("", "_h"))
     lag = np.array([(a - b).days for a, b in zip(m["day"], m["day_h"])])
@@ -120,10 +114,10 @@ def _holds(c: pd.DataFrame, holds: pd.DataFrame) -> pd.DataFrame:
 
 
 def find(f: pd.DataFrame, history=14, min_seen=3, share=0.8, onward_h=12.0,
-         holds: pd.DataFrame | None = None) -> pd.DataFrame:
+         holds: pd.DataFrame | None = None, hist: pd.DataFrame | None = None) -> pd.DataFrame:
     """Candidate diversions, one row each (see the module docstring)."""
     f = f.assign(day=local_day(f)).sort_values(["icao", "t0"]).reset_index(drop=True)
-    exp = usual(f, history, min_seen, share)
+    exp = usual(f, history, min_seen, share, hist)
     f["expected"], f["seen"], f["total"] = (exp[c].to_numpy() for c in ("expected", "seen", "total"))
     nxt = f.groupby("icao").shift(-1)
     for col in ("origin", "dest", "callsign", "t0"):
@@ -134,7 +128,7 @@ def find(f: pd.DataFrame, history=14, min_seen=3, share=0.8, onward_h=12.0,
     wait = (c["next_t0"] - c["t1"]) / 60
     onward = (c["next_origin"] == c["dest"]) & (c["next_dest"] == c["expected"]) & (wait <= onward_h * 60)
     returned = (c["dest"] == c["origin"]).to_numpy()
-    elsewhere = _elsewhere(c, _counts(f), history)
+    elsewhere = _elsewhere(c, _counts(f, hist), history)
     likely = (onward & (c["next_callsign"] == c["callsign"])).to_numpy()
     c["level"] = np.where(likely, "likely", np.where(returned | ~elsewhere, "possible", None))
     c["reason"] = np.where(returned, "returned", np.where(likely, "diverted", "one-off"))
@@ -179,13 +173,16 @@ def main(argv=None) -> None:
     ap.add_argument("--share", type=float, default=0.8, help="share of them that went there (default 0.8)")
     ap.add_argument("--onward", type=float, default=12.0, help="hours to fly on to the usual airport (default 12)")
     ap.add_argument("--holds", type=Path, help="holds table from find_loops.py")
+    ap.add_argument("--history-files", type=Path, nargs="+", default=[], metavar="FILE",
+                    help="history files (history.py) for the days before the tables': a day in both comes from its file")
     opts = ap.parse_args(argv)
 
     f = load(opts.flights)
     holds = pd.read_parquet(opts.holds, columns=["icao", "t0", "t1"]) if opts.holds else None
-    d = find(f, opts.history, opts.min_seen, opts.share, opts.onward, holds)
+    hist = history_files.read(opts.history_files) if opts.history_files else None
+    d = find(f, opts.history, opts.min_seen, opts.share, opts.onward, holds, hist)
     days = sorted(set(local_day(f)))
-    first, last = parse_days(opts.days) if opts.days else (days[0] + timedelta(days=opts.min_seen), days[-1])
+    first, last = parse_days(opts.days) if opts.days else (days[0] + timedelta(days=0 if hist is not None else opts.min_seen), days[-1])
     d = d[(d["day"] >= first) & (d["day"] <= last)]
     print(f"{len(f):,} airline flights; {len(d):,} candidates on {first}..{last}", file=sys.stderr)
     print(summary(d), file=sys.stderr)

@@ -158,3 +158,19 @@ def test_continuations_link_a_stop_under_one_callsign():
     # 2 -> 3 returns to where the chain began (MCI): the trip back, not part of this one
     assert nxt["next_flight"].dropna().to_dict() == {1: 2, 6: 7, 8: 9}
     assert nxt["prev_flight"].dropna().to_dict() == {2: 1, 7: 6, 9: 8}
+
+
+def test_continuations_only_for_operators_allowed():
+    # NetJets keeps a callsign per aircraft, so its charter hops look like a stop under one callsign
+    from flights import continuations
+    H = 3600.0
+    f = _fl([
+        (1, "a1", "UAL2051", "MCI", "airport", "FAT", "airport", 0, 3 * H),
+        (2, "a1", "UAL2051", "FAT", "airport", "SFO", "airport", 5 * H, 6 * H),
+        (3, "b1", "EJA149", "PBI", "airport", "TEB", "airport", 0, 3 * H),
+        (4, "b1", "EJA149", "TEB", "airport", "RDU", "airport", 5 * H, 7 * H),
+    ])
+    nxt = continuations(f, allow=[True, True, False, False]).set_index(f["flight_id"])
+    assert nxt["next_flight"].dropna().to_dict() == {1: 2}
+    assert nxt["prev_flight"].dropna().to_dict() == {2: 1}
+    assert continuations(f)["next_flight"].notna().sum() == 2  # without allow: every operator

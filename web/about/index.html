@@ -43,29 +43,32 @@
     </ul>
 
     <h2>
-        Routes, airlines and types
+        Routes
     </h2>
     <p>
-        Under "Filter", there are options to choose which flights are shown. Although ADS-B doesn't contain information on a flight's route, it's usually possible to use the start and end points of a trace. Doing so enables the route filter, as well as aircraft arriving at or leaving an airport. (Filters combine, routes show both directions, and they can be comma separated lists).
+        Under "Filter", there are options to choose which flights are shown. Although ADS-B doesn't contain information on a flight's route, it's usually possible to use the start and end points of a trace. That's what enables the route and airport filters.
     </p>
     <p>
-        Flights between the regions shown here, such as London to San Francisco, disappear over the ocean and turn up hours later on another map. They are matched by aircraft, callsign and timing, so both maps know where the flight came from and where it went, although each only draws its own part of the journey. Click such a flight and its card links to the part on the other map.
+        It's worth noting that ADS-B data is not comprehensive. Notably, coverage only exists where people are able to host receivers and share their data, so that eliminates oceans, unpopulated areas, and countries that restrict access to such equipment. Expect to see planes vanish as they fly over open ocean, desert, and so on. Airports with poor coverage won't show up.
     </p>
     <p>
-        An aircraft that lands and then takes off again under the same callsign, from the same airport, is treated as one flight carrying on: a diversion and the hop on to where it was going, or a through flight that stops on the way. Each part keeps its own route, and the card links to the part before or after. An aircraft that flies back to where it started is treated as making a new trip, not carrying on.
+        Clicking on the map will highlight the nearest trace, showing callsign and other information. (Note that callsign is the ID that air traffic control uses, not the flight number shown on a ticket; if you prefer, they're ICAO IDs, not IATA ones.)
     </p>
     <p>
-        It's worth noting that ADS-B data is not comprehensive. Notably, coverage only exists where people are able to host receivers and share their data, so that eliminates oceans, unpopulated areas, and countries that restrict access to such equipment. Expect to see planes vanish as they fly over open ocean, desert, and so on.
+        Callsigns also allow tracking a plane across regions (for example, London to New York flights), and continuing flights, either scheduled multi-leg journeys, or diversions that later continue to their original airport.
     </p>
+
+    <h2>
+        Other Filters
+    </h2>
     <p>
         ADS-B data does expose operating airlines (via the callsign) and ICAO aircraft types (like B738 for a Boeing 737-800, A20N for an Airbus A320 Neo), and those are also available as the filters Airline and Type respectively.
     </p>
     <p>
         Altitude is also an available filter; this is useful for splitting planes landing or taking off at airports from those passing higher overhead. There's also a setting that controls whether traces not matching the filter are dimmed (the default) or hidden entirely.
     </p>
-    <p>
-        Clicking on the map will highlight the nearest trace, showing callsign and other information. (Note that callsign is the ID that air traffic control uses, not the flight number shown on a ticket.)
-    </p>
+
+    <h2>
 
     <h2>
         Keyboard Controls

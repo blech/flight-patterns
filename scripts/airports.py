@@ -86,6 +86,12 @@ def _elevations(t100_db: Path) -> dict[str, float]:
     return {c: float(a) if isinstance(a, (int, float)) else 0.0 for c, a in rows}
 
 
+@lru_cache(maxsize=None)
+def field_elevations(t100_db: Path | None = None) -> dict[str, float]:
+    """Field elevation in feet of each openflights airport by IATA code (0 where unknown)."""
+    return _elevations(t100_db or T100_DB)
+
+
 def _busiest_us(t100_db: Path, by: str = "passengers") -> list[tuple[str, int]]:
     col = {"passengers": "passengers", "freight": "freight"}[by]
     con = connect(t100_db)

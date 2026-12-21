@@ -116,3 +116,8 @@ def test_region_for():
     assert region_for(0, 51.5) == "europe"
     assert region_for(139.8, 35.6) == "neasia"
     assert region_for(100, 13) == "europe"   # outside every box: the old east-of-30°W fallback
+
+
+def test_field_elevations_has_denver():
+    from airports import field_elevations
+    assert field_elevations()["DEN"] > 5000

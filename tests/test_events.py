@@ -149,3 +149,63 @@ def test_area_map_groups_bay_area():
     a = area_map("us")
     assert a.loc["SFO", "area"] == a.loc["OAK", "area"]
     assert a.loc["SFO", "rank"] < a.loc["OAK", "rank"]
+
+
+# ---- Task 4: series and episodes
+
+BASE = [date(2026, 11, 4) + pd.Timedelta(days=k) for k in range(14)]       # 4-17 Nov, before D
+
+
+def counts_for(area, days, n_to=10, n_aff=0, slots=range(30, 80), today=None):
+    """Departures to area of n_to per slot (and n_aff affected) on each day; today: {slot: (n_to, n_aff)} for D."""
+    rows = [dict(day=d, area=area, slot=s, n_to=n_to, n_from=n_to, n_aff=n_aff) for d in days for s in slots]
+    for s in slots:
+        to, aff = (today or {}).get(s, (n_to, 0))
+        rows.append(dict(day=D, area=area, slot=s, n_to=to, n_from=to, n_aff=aff))
+    return pd.DataFrame(rows)
+
+
+def run_episodes(counts, areas):
+    from events import episodes, region_short, series
+    s = series(counts, D, BASE + [D], areas)
+    return episodes(s, region_short(s))
+
+
+def test_spike_makes_episode(areas):
+    e = run_episodes(counts_for("SF", BASE, today={50: (10, 3), 51: (10, 3)}), areas)
+    assert len(e) == 1 and e[0].area == "SF" and not e[0].departures_only
+
+
+def test_steady_busy_area_no_episode(areas):
+    today = {s: (10, 2 if s == 52 else 1) for s in range(30, 80)}
+    assert run_episodes(counts_for("SF", BASE, n_aff=1, today=today), areas) == []
+
+
+def test_departures_only_episode(areas):
+    sf = counts_for("SF", BASE, today={s: (0, 0) for s in range(50, 56)})
+    la = counts_for("LA", BASE, n_to=40)
+    e = run_episodes(pd.concat([sf, la]), areas)
+    assert [(x.area, x.departures_only) for x in e] == [("SF", True)]
+
+
+def test_departures_only_suppressed_region_wide(areas):
+    stop = {s: (0, 0) for s in range(50, 56)}
+    both = pd.concat([counts_for("SF", BASE, today=stop), counts_for("LA", BASE, n_to=40, today=stop)])
+    assert run_episodes(both, areas) == []
+
+
+def test_short_gap_does_not_split(areas):
+    today = {50: (10, 3), 51: (10, 3), 57: (10, 3), 58: (10, 3)}
+    assert len(run_episodes(counts_for("SF", BASE, today=today), areas)) == 1
+
+
+def test_long_gap_splits(areas):
+    today = {50: (10, 3), 51: (10, 3), 61: (10, 3), 62: (10, 3)}
+    assert len(run_episodes(counts_for("SF", BASE, today=today), areas)) == 2
+
+
+def test_affected_counts_bins_first_symptom(areas):
+    from events import affected_counts
+    o = pd.DataFrame(dict(area=["SF", "SF"], first_t=[ts("2026-11-18T19:00"), ts("2026-11-18T19:10")]))
+    c = affected_counts(o, areas)
+    assert list(c["n_aff"]) == [2] and c["slot"].iloc[0] == (8 * 60) // 15   # 11:00 PST is 8 h after 03:00

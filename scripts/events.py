@@ -22,6 +22,7 @@ All thresholds are module constants and starting points, to be tuned on known ca
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -202,3 +203,131 @@ def usual(counts: pd.DataFrame, day: date, cols=("n_to", "n_from"), keys=("area"
     grid = grid.groupby(level=list(range(len(keys) + 1))).sum().reindex(full, fill_value=0)
     out = grid.groupby(level=list(range(1, len(keys) + 1))).median()
     return out[(out != 0).any(axis=1)].astype(float).reset_index()
+
+
+# ---- series and episodes
+
+AFFECTED_MIN = 3       # affected arrivals in a rolling hour that can make a bin abnormal
+AFFECTED_FACTOR = 3.0  # ... and at least this many times the usual for that hour
+DEP_SHARE = 0.5        # departures to the area in a rolling hour at or below this share of usual
+DEP_MIN_USUAL = 8      # ... where the usual for that hour is at least this many
+GAP_S = 2700           # quiet stretches shorter than this inside an episode don't split it
+WINDOW = 4             # bins in the rolling hour
+SPAN_SLOTS = 24        # the series runs this many slots (6 h) either side of the day
+
+
+def affected_counts(outcomes: pd.DataFrame, areas: pd.DataFrame) -> pd.DataFrame:
+    """Affected arrivals per area, local day and slot of their first symptom: day, area, slot, n_aff."""
+    if outcomes.empty:
+        return pd.DataFrame(columns=["day", "area", "slot", "n_aff"])
+    tz = areas.drop_duplicates("area").set_index("area")["tz"]
+    day, slot = _local(outcomes["first_t"].to_numpy(), outcomes["area"].map(tz).to_numpy())
+    c = pd.DataFrame(dict(day=day, area=outcomes["area"].to_numpy(), slot=slot))
+    return c.groupby(["day", "area", "slot"]).size().rename("n_aff").reset_index()
+
+
+def _slot_t(day: date, slots: np.ndarray, zone: str) -> np.ndarray:
+    """UTC seconds at the start of each slot of day (slots may run below 0 or past the day), in zone's wall clock."""
+    start = pd.Timestamp(day) + pd.Timedelta(hours=DAY_START_H)
+    wall = start + pd.to_timedelta(slots * 15, unit="min")
+    loc = pd.DatetimeIndex(wall).tz_localize(zone, ambiguous="NaT", nonexistent="shift_forward")
+    t = (loc.tz_convert("UTC").tz_localize(None) - pd.Timestamp("1970-01-01")).total_seconds().to_numpy()
+    return np.where(np.isfinite(t), t, (start - pd.Timestamp("1970-01-01")).total_seconds() + slots * SLOT_S)
+
+
+def series(counts: pd.DataFrame, day: date, available, areas: pd.DataFrame) -> pd.DataFrame:
+    """Per area with any counts near day, its 15-minute bins from SPAN_SLOTS before the day to SPAN_SLOTS after it:
+    area, slot (from the day's 03:00), bin_t (UTC seconds), and affected, dep_to, dep_from with their usual
+    (usual_affected, usual_to, usual_from). A bin outside the day takes its own day's counts and usual. counts: the
+    union of slot_counts and affected_counts (missing columns count 0)."""
+    counts = counts.copy()
+    for c in ("n_to", "n_from", "n_aff"):
+        counts[c] = counts[c].fillna(0) if c in counts else 0
+    tz = areas.drop_duplicates("area").set_index("area")["tz"]
+    near = {day - timedelta(days=1): -96, day: 0, day + timedelta(days=1): 96}
+    parts = []
+    for d, off in near.items():
+        own = counts[counts["day"] == d].groupby(["area", "slot"])[["n_to", "n_from", "n_aff"]].sum()
+        u = usual(counts, d, cols=("n_to", "n_from", "n_aff"), available=available)
+        u = u.set_index(["area", "slot"]) if len(u) else u
+        u = u.add_suffix("_u") if len(u) else pd.DataFrame(columns=["n_to_u", "n_from_u", "n_aff_u"])
+        both = own.join(u, how="outer")
+        both = both.fillna(0).reset_index()
+        both["slot"] = both["slot"] + off
+        parts.append(both)
+    s = pd.concat(parts, ignore_index=True)
+    s = s[(s["slot"] >= -SPAN_SLOTS) & (s["slot"] < 96 + SPAN_SLOTS) & s["area"].isin(tz.index)]
+    out = []
+    for area, g in s.groupby("area"):
+        full = pd.DataFrame(dict(slot=np.arange(-SPAN_SLOTS, 96 + SPAN_SLOTS)))
+        g = full.merge(g, on="slot", how="left").fillna({c: 0 for c in g.columns if c not in ("area", "slot")})
+        g["area"] = area
+        g["bin_t"] = _slot_t(day, g["slot"].to_numpy(), tz[area])
+        out.append(g)
+    cols = ["area", "slot", "bin_t", "affected", "usual_affected", "dep_to", "usual_to", "dep_from", "usual_from"]
+    if not out:
+        return pd.DataFrame(columns=cols)
+    s = pd.concat(out, ignore_index=True).rename(columns={
+        "n_aff": "affected", "n_aff_u": "usual_affected", "n_to": "dep_to", "n_to_u": "usual_to",
+        "n_from": "dep_from", "n_from_u": "usual_from"})
+    return s[cols].sort_values(["area", "slot"]).reset_index(drop=True)
+
+
+def _roll(s: pd.DataFrame, col: str) -> pd.Series:
+    return s.groupby("area")[col].transform(lambda x: x.rolling(WINDOW, min_periods=1).sum())
+
+
+def region_short(s: pd.DataFrame) -> pd.Series:
+    """For each bin time, whether the whole region's departures over the rolling hour were at or below DEP_SHARE of
+    usual (a countrywide stop, left to a later region-wide check). Indexed by bin_t."""
+    r = s.groupby("bin_t")[["dep_to", "usual_to"]].sum().sort_index()
+    rr = r.rolling(WINDOW, min_periods=1).sum()
+    return (rr["usual_to"] >= DEP_MIN_USUAL) & (rr["dep_to"] <= DEP_SHARE * rr["usual_to"])
+
+
+@dataclass
+class Episode:
+    area: str
+    start: float           # UTC seconds: the start of the rolling hour of the first abnormal bin
+    end: float             # UTC seconds: the end of the last abnormal bin
+    departures_only: bool  # no bin was abnormal for affected arrivals
+    peak_t: float = 0.0    # the bin with the most affected arrivals over the rolling hour (or the deepest shortfall)
+    bins: list = field(default_factory=list)
+
+
+def episodes(s: pd.DataFrame, short: pd.Series) -> list[Episode]:
+    """Runs of abnormal bins per area (see the constants), joined across quiet stretches under GAP_S, that begin on the
+    day itself (slots 0-95). A departures-only bin is not abnormal while the whole region is short."""
+    if s.empty:
+        return []
+    s = s.copy()
+    for c in ("affected", "usual_affected", "dep_to", "usual_to"):
+        s[f"r_{c}"] = _roll(s, c)
+    s["aff"] = (s["r_affected"] >= AFFECTED_MIN) & (s["r_affected"] >= AFFECTED_FACTOR * s["r_usual_affected"])
+    s["dep"] = (s["r_usual_to"] >= DEP_MIN_USUAL) & (s["r_dep_to"] <= DEP_SHARE * s["r_usual_to"])
+    wide = s["bin_t"].map(short).fillna(False).astype(bool)
+    s["bad"] = s["aff"] | (s["dep"] & ~wide)
+    out = []
+    for area, g in s.groupby("area"):
+        g = g[g["bad"]].sort_values("bin_t")
+        if g.empty:
+            continue
+        run = [g.iloc[0]]
+        for _, r in list(g.iterrows())[1:]:
+            if r["bin_t"] - (run[-1]["bin_t"] + SLOT_S) < GAP_S:
+                run.append(r)
+            else:
+                out.append(_episode(area, run))
+                run = [r]
+        out.append(_episode(area, run))
+    return [e for e in out if 0 <= e.bins[0] < 96]
+
+
+def _episode(area: str, run: list) -> Episode:
+    r = pd.DataFrame(run)
+    aff = bool(r["aff"].any())
+    key = r["r_affected"] if aff else (r["r_usual_to"] - r["r_dep_to"])
+    peak = r.loc[key.idxmax()]
+    return Episode(area=area, start=float(r["bin_t"].iloc[0] - (WINDOW - 1) * SLOT_S),
+                   end=float(r["bin_t"].iloc[-1] + SLOT_S), departures_only=not aff, peak_t=float(peak["bin_t"]),
+                   bins=[int(x) for x in r["slot"]])

@@ -257,19 +257,23 @@ def operators_allowed(flights: pd.DataFrame, files: list[Path]) -> list[bool] | 
     return allow
 
 
-GROUND_BLIP_S = 600  # a "flight" from an airport back to it in less time than this never flew
+GROUND_BLIP_S = 600  # an airliner's "flight" from an airport back to it in less time than this never flew
+BLIP_CATEGORIES = ("A3", "A4", "A5")  # not light aircraft (A1) or rotorcraft (A7): their circuits and hops are real
 
 
 def drop_ground_blips(flights: pd.DataFrame, legs: pd.DataFrame,
                       min_s: float = GROUND_BLIP_S) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Flights and legs without the ground blips: a transponder briefly reporting airborne on the ground (lining
     up, say) makes an airport-to-same-airport "flight" of seconds, just before the real one. Real turn-backs take 10
-    minutes or more; in 14-19 Dec 2026 (US), 85 of 141 returns flagged by diversions.py were blips. Their points
-    stay in the Parquet, so they still draw, as traffic of no flight."""
+    minutes or more; in 14-19 Dec 2026 (US), 85 of 141 returns flagged by diversions.py were blips. Airliners only
+    (A3-A5, about 450 in those days, a few seconds to a minute): 28,000 others were real, mostly light aircraft
+    flying circuits (about 4 minutes) and helicopters. Their points stay in the Parquet, so they still draw, as
+    traffic of no flight."""
     if flights.empty:
         return flights, legs
     blip = ((flights["start_kind"] == "airport") & (flights["end_kind"] == "airport")
-            & (flights["origin"] == flights["dest"]) & ((flights["t1"] - flights["t0"]) < min_s))
+            & (flights["origin"] == flights["dest"]) & ((flights["t1"] - flights["t0"]) < min_s)
+            & flights["category"].isin(BLIP_CATEGORIES))
     gone = set(flights.loc[blip, "flight_id"])
     return flights[~blip].reset_index(drop=True), legs[~legs["flight_id"].isin(gone)].reset_index(drop=True)
 

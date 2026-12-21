@@ -329,8 +329,8 @@ def history_window(region: str, first: date, opts) -> list[str]:
                 p.write_bytes(data)
     paths = history.window(folder, region, first)
     if len(paths) < HISTORY_MIN:
-        print(f"  {region}: only {len(paths)} of {history.DAYS} days of history before {first}: diversions and "
-              "scheduled operators are judged by fewer", file=sys.stderr)
+        print(f"  {region}: only {len(paths)} of {history.DAYS} days of history before {first}: diversions are "
+              "judged by fewer", file=sys.stderr)
     return [str(p.relative_to(ROOT)) for p in paths]
 
 

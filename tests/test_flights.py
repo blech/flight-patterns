@@ -199,7 +199,8 @@ def test_a_few_seconds_at_one_airport_is_a_ground_blip_not_a_flight():
         (3, "b1", "DAL5", "ATL", "airport", "ATL", "airport", 0, 25 * 60),         # a real turn-back
         (4, "c1", "JBU1", "BOS", "airport", "BOS", "airport", 0, 9 * 60),           # nine minutes: still a blip
         (5, "d1", "UAL9", "DEN", "airport", None, "air", 0, 60),                    # landing not seen: left alone
-    ])
-    legs = pd.DataFrame({"flight_id": [1, 2, 3, 4, 5], "leg_id": [10, 20, 30, 40, 50]})
+        (6, "e1", "N123AB", "PAO", "airport", "PAO", "airport", 0, 4 * 60),         # a light aircraft's circuit
+    ]).assign(category=["A5", "A5", "A3", "A3", "A3", "A1"])
+    legs = pd.DataFrame({"flight_id": [1, 2, 3, 4, 5, 6], "leg_id": [10, 20, 30, 40, 50, 60]})
     kept, kept_legs = drop_ground_blips(f, legs)
-    assert kept["flight_id"].tolist() == [2, 3, 5] and kept_legs["leg_id"].tolist() == [20, 30, 50]
+    assert kept["flight_id"].tolist() == [2, 3, 5, 6] and kept_legs["leg_id"].tolist() == [20, 30, 50, 60]

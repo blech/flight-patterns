@@ -51,9 +51,12 @@ def area_map(region: str) -> pd.DataFrame:
 
 
 def load_flights(paths: list[Path]) -> pd.DataFrame:
-    """Airliner flights with an airline callsign, not military, from flights tables (newest first: where tables
-    overlap, the first copy of a flight is kept, diversions.load)."""
+    """Airliner flights with an airline callsign, not military, not ground blips (flights.drop_ground_blips, for
+    tables made before flights.py dropped them), from flights tables (newest first: where tables overlap, the first
+    copy of a flight is kept, diversions.load)."""
+    import flights as flights_mod
     f = diversions.load(paths)
+    f, _ = flights_mod.drop_ground_blips(f, pd.DataFrame(columns=["flight_id"]))
     ok = f["callsign"].fillna("").str.match(AIRLINE_CALLSIGN)
     f = f[ok & ~np.array(military.military_mask(f["icao"], f["callsign"], f["type"]), dtype=bool)]
     return f.reset_index(drop=True)

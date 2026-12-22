@@ -366,3 +366,13 @@ def test_main_writes_json(tmp_path):
     assert doc["region"] == "us" and doc["days"] == ["2026-11-18"]
     assert [e["code"] for e in doc["events"]] == ["SFO"]
     assert doc["events"][0]["arrivals"]["go_around"] == 4
+
+
+def test_load_flights_drops_blips_military_and_non_airline(tmp_path):
+    from events import load_flights
+    f = flights(("b1", "UPS945", "OAK", "OAK", "2026-11-18T10:00", "2026-11-18T10:01"),   # a ground blip
+                ("b2", "UPS945", "OAK", "SDF", "2026-11-18T10:05", "2026-11-18T14:00"),
+                ("m1", "RCH123", "SFO", "LAX", "2026-11-18T10:00", "2026-11-18T11:00"),   # military callsign
+                ("n1", "N123AB", "SFO", "LAX", "2026-11-18T10:00", "2026-11-18T11:00"))   # not an airline's
+    f.to_parquet(tmp_path / "f.parquet")
+    assert list(load_flights([tmp_path / "f.parquet"])["icao"]) == ["b2"]

@@ -555,3 +555,115 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
     for e in events:
         del e["_lat"], e["_lon"]
     return events
+
+
+# ---- command line
+
+def whole_days(f: pd.DataFrame, region: str) -> list[date]:
+    """The local days (03:00 to 03:00 in the region's time zone) that the flights cover from start to end."""
+    import region_config
+    zone = region_config.tz(region)
+    lo, hi = f["t0"].min(), f["t0"].max()
+    first = pd.Timestamp(lo, unit="s", tz="UTC").tz_convert(zone).date() - timedelta(days=1)
+    last = pd.Timestamp(hi, unit="s", tz="UTC").tz_convert(zone).date()
+    out = []
+    d = first
+    while d <= last:
+        a = _slot_t(d, np.array([0]), zone)[0]
+        b = _slot_t(d + timedelta(days=1), np.array([0]), zone)[0]
+        if a >= lo - SLOT_S and b <= hi + SLOT_S:
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def turn_away_times(outcomes: pd.DataFrame, parquet: list[Path], areas: pd.DataFrame) -> dict:
+    """{(icao, t0): when it turned away} for the diverted and turned-back flights, from their positions."""
+    import pyarrow.compute as pc
+    import pyarrow.dataset as pads
+    d = outcomes[outcomes["outcome"].isin(["diverted", "turned back"])]
+    if d.empty or not parquet:
+        return {}
+    pts = pd.concat([pads.dataset(str(p), format="parquet").to_table(
+        columns=["icao", "t", "lat", "lon"], filter=pc.field("icao").isin(list(set(d["icao"])))).to_pandas()
+        for p in parquet], ignore_index=True)
+    out = {}
+    for r in d.itertuples():
+        target = _coords(r.expected, areas)
+        p = pts[(pts["icao"] == r.icao) & (pts["t"] >= r.t0) & (pts["t"] <= r.t1)].sort_values("t")
+        if target is None or len(p) < 2:
+            continue
+        # no earlier than the end of its last hold or go-around
+        ends = [t + (60 * x if k == "hold" else 0) for t, k, x in r.symptoms if k in ("hold", "go-around")]
+        out[(r.icao, r.t0)] = turn_away(p["t"], p["lat"], p["lon"], target, max(ends, default=r.t0))
+    return out
+
+
+def _read(paths: list[Path], cols: list[str]) -> pd.DataFrame:
+    parts = [pd.read_parquet(p) for p in paths]
+    parts = [p for p in parts if len(p)]
+    return pd.concat(parts, ignore_index=True)[cols] if parts else pd.DataFrame(columns=cols)
+
+
+def table(events: list[dict], areas: pd.DataFrame) -> str:
+    """The landing page's columns, as text."""
+    lines = [f"{'Date':10}  {'Code':7} {'Area':24} {'Airports':16} {'Time span':13} {'Hours':>5} {'Arr':>4} "
+             f"{'Dep':>5}"]
+    for e in events:
+        code = e["code"].split("-")[0]
+        zone = areas.at[code, "tz"] if code in areas.index else "UTC"
+        loc = [pd.Timestamp(t, unit="s", tz="UTC").tz_convert(zone).strftime("%H:%M") for t in (e["start"], e["end"])]
+        dep = -e["departures"]["to_short"] if e["departures"]["to_short"] > 0 else 0
+        lines.append(f"{e['day']:10}  {e['code']:7} {', '.join(e['area_names'])[:24]:24} "
+                     f"{' '.join(e['airports'])[:16]:16} {loc[0]}-{loc[1]:7} {(e['end'] - e['start']) / 3600:5.1f} "
+                     f"{e['arrivals']['total']:4d} {dep:5d}")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> None:
+    import argparse
+    import json
+    import sys
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--region", required=True)
+    ap.add_argument("--flights", type=Path, nargs="+", required=True,
+                    help="flights tables (flights.py), newest first: where they overlap the first copy is kept")
+    ap.add_argument("--holds", type=Path, nargs="*", default=[], help="holds tables (find_loops.py)")
+    ap.add_argument("--go-arounds", type=Path, nargs="*", default=[], help="go-around tables (go_arounds.py)")
+    ap.add_argument("--parquet", type=Path, nargs="*", default=[],
+                    help="Parquet folders, for when diverted flights turned away (else their landing time)")
+    ap.add_argument("--days", help="local days A..B to find events on (default: every whole day)")
+    ap.add_argument("-o", "--out", type=Path, required=True, help="events JSON")
+    opts = ap.parse_args(argv)
+
+    areas = area_map(opts.region)
+    f = load_flights(opts.flights)
+    f = f[f["region"] == opts.region].reset_index(drop=True)
+    holds = _read(opts.holds, ["icao", "t0", "t1"])
+    gas = _read(opts.go_arounds, ["icao", "t", "airport"])
+    div = diversions.find(f)
+    print(f"{len(f):,} flights, {len(holds):,} holds, {len(gas):,} go-arounds, {len(div):,} diversion candidates",
+          file=sys.stderr)
+    outcomes = flight_outcomes(f, div, holds, gas, areas)
+    ta = turn_away_times(outcomes, opts.parquet, areas)
+    if ta:
+        outcomes = flight_outcomes(f, div, holds, gas, areas, turn_away=ta)
+    counts = slot_counts(f, areas).merge(affected_counts(outcomes, areas), on=["day", "area", "slot"], how="outer")
+    available = whole_days(f, opts.region)
+    days = available
+    if opts.days:
+        a, b = diversions.parse_days(opts.days)
+        days = [d for d in available if a <= d <= b]
+    events = []
+    for day in days:
+        s = series(counts, day, available, areas)
+        evs = build_events(episodes(s, region_short(s)), outcomes, s, areas, opts.region)
+        events += [e for e in evs if e["day"] == day.isoformat()]
+    opts.out.parent.mkdir(parents=True, exist_ok=True)
+    opts.out.write_text(json.dumps(dict(region=opts.region, days=[d.isoformat() for d in days], events=events)))
+    print(table(events, areas), file=sys.stderr)
+    print(f"{len(events)} events on {len(days)} days; wrote {opts.out}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

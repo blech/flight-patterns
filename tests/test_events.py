@@ -337,3 +337,32 @@ def test_box_takes_other_airports_landings(areas):
     outs = [outcome("s1", "SF", "2026-11-18T18:00", dest="SMF")]
     e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:00")], outs, areas)[0]
     assert e["box"][3] > 38.6
+
+
+# ---- Task 6: the command line
+
+def test_main_writes_json(tmp_path):
+    import json
+    from events import main
+    rows, n = [], 0
+    for k in range(20):                                    # 1-20 Nov, an LAX-SFO flight every 15 minutes
+        day = date(2026, 11, 1) + pd.Timedelta(days=k)
+        for q in range(56, 120):
+            n += 1
+            t0 = datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() + q * 900
+            rows.append(dict(flight_id=n, icao=f"a{n:05x}", callsign=f"UAL{n}", airline="UAL", category="A3",
+                             type="A320", region="us", origin="LAX", start_kind="airport", dest="SFO",
+                             end_kind="airport", t0=t0, t1=t0 + 4800))
+    f = pd.DataFrame(rows)
+    f.to_parquet(tmp_path / "flights-us-2026-11-01-to-2026-11-20.parquet")
+    on18 = f[(f["t0"] >= ts("2026-11-18T16:15")) & (f["t0"] < ts("2026-11-18T17:15"))]
+    pd.DataFrame(dict(icao=on18["icao"], t=ts("2026-11-18T17:30"), airport="SFO")).to_parquet(tmp_path / "ga.parquet")
+    pd.DataFrame(columns=["icao", "t0", "t1"]).astype(float).to_parquet(tmp_path / "holds.parquet")
+    out = tmp_path / "events.json"
+    main(["--region", "us", "--flights", str(tmp_path / "flights-us-2026-11-01-to-2026-11-20.parquet"),
+          "--holds", str(tmp_path / "holds.parquet"), "--go-arounds", str(tmp_path / "ga.parquet"),
+          "--days", "2026-11-18..2026-11-18", "-o", str(out)])
+    doc = json.loads(out.read_text())
+    assert doc["region"] == "us" and doc["days"] == ["2026-11-18"]
+    assert [e["code"] for e in doc["events"]] == ["SFO"]
+    assert doc["events"][0]["arrivals"]["go_around"] == 4

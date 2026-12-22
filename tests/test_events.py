@@ -449,7 +449,7 @@ def test_small_departures_only_dip_is_not_an_event(areas, monkeypatch):
     import events
     from events import episodes, region_short, series
     la = counts_for("LA", BASE, n_to=40)
-    sf = counts_for("SF", BASE, today={s: (0, 0) for s in range(50, 52)})     # 2 slots: 20 fewer
+    sf = counts_for("SF", BASE, today={s: (2, 0) for s in range(50, 53)})     # 3 slots at 2: 24 fewer
     s = series(pd.concat([sf, la]), D, BASE + [D], areas)
     eps = episodes(s, region_short(s))
     assert build(eps, [], areas, s) == []
@@ -494,3 +494,26 @@ def test_main_min_arrivals_option(tmp_path):
           "--holds", str(tmp_path / "holds.parquet"), "--go-arounds", str(tmp_path / "ga.parquet"),
           "--days", "2026-11-18..2026-11-18", "--min-arrivals", "5", "-o", str(out)])
     assert json.loads(out.read_text())["events"] == []
+
+
+def test_departures_judged_against_regions_day(areas):
+    # a holiday: the whole region flies 30% less all day; SF's dip to 40% of usual is no worse than that allows
+    la = counts_for("LA", BASE, n_to=40, today={s: (28, 0) for s in range(30, 80)})
+    sf = counts_for("SF", BASE, today={s: (4 if 50 <= s < 56 else 7, 0) for s in range(30, 80)})
+    assert run_episodes(pd.concat([sf, la]), areas) == []
+    # the same dip on an ordinary day is an episode
+    la = counts_for("LA", BASE, n_to=40)
+    sf = counts_for("SF", BASE, today={s: (4, 0) for s in range(50, 56)})
+    assert [x.area for x in run_episodes(pd.concat([sf, la]), areas)] == ["SF"]
+
+
+def test_held_usual_uses_all_days(areas):
+    # the two Wednesdays before had no holds; the other twelve days had 2 a slot. Today 3 a slot for an hour is
+    # nothing special against all fourteen days
+    rows = []
+    for d in BASE:
+        h = 0 if d.weekday() == D.weekday() else 2
+        rows += [dict(day=d, area="LON", slot=s, n_to=10, n_from=10, n_aff=0, n_held=h) for s in range(30, 80)]
+    rows += [dict(day=D, area="LON", slot=s, n_to=10, n_from=10, n_aff=0, n_held=3 if 50 <= s < 54 else 0)
+             for s in range(30, 80)]
+    assert run_episodes(pd.DataFrame(rows), areas) == []

@@ -204,11 +204,11 @@ def baseline_days(day: date, available, n: int = BASELINE_DAYS, same_weekday: bo
 
 
 def usual(counts: pd.DataFrame, day: date, cols=("n_to", "n_from"), keys=("area", "slot"),
-          available=None) -> pd.DataFrame:
+          available=None, same_weekday: bool = True) -> pd.DataFrame:
     """The median of cols per keys over the baseline days for day, a key missing on a day counting as 0. available:
     the days processed (default: those in counts; a processed day with no rows at all must be named here)."""
     keys, cols = list(keys), list(cols)
-    base = baseline_days(day, set(counts["day"]) if available is None else set(available))
+    base = baseline_days(day, set(counts["day"]) if available is None else set(available), same_weekday=same_weekday)
     c = counts[counts["day"].isin(base)]
     if c.empty:
         return pd.DataFrame(columns=keys + cols)
@@ -266,9 +266,12 @@ def series(counts: pd.DataFrame, day: date, available, areas: pd.DataFrame) -> p
     parts = []
     for d, off in near.items():
         own = counts[counts["day"] == d].groupby(["area", "slot"])[["n_to", "n_from", "n_aff", "n_held"]].sum()
-        u = usual(counts, d, cols=("n_to", "n_from", "n_aff", "n_held"), available=available)
-        u = u.set_index(["area", "slot"]) if len(u) else u
-        u = u.add_suffix("_u") if len(u) else pd.DataFrame(columns=["n_to_u", "n_from_u", "n_aff_u", "n_held_u"])
+        u = usual(counts, d, cols=("n_to", "n_from", "n_aff"), available=available)
+        # holding is judged against all fourteen days, not two of the same weekday: at airports where holding is
+        # routine, two quiet days would make an ordinary one look bad
+        uh = usual(counts, d, cols=("n_held",), available=available, same_weekday=False)
+        u = u.merge(uh, on=["area", "slot"], how="outer").set_index(["area", "slot"])
+        u = u.reindex(columns=["n_to", "n_from", "n_aff", "n_held"]).add_suffix("_u")
         both = own.join(u, how="outer")
         both = both.fillna(0).reset_index()
         both["slot"] = both["slot"] + off
@@ -305,6 +308,14 @@ def region_short(s: pd.DataFrame) -> pd.Series:
     return (rr["usual_to"] >= DEP_MIN_USUAL) & (rr["dep_to"] <= DEP_SHARE * rr["usual_to"])
 
 
+def region_day_ratio(s: pd.DataFrame) -> float:
+    """The whole region's departures over the day (slots 0-95) as a share of usual, at most 1: under 1 on a holiday,
+    or the day after a countrywide stop. An area's departures must fall DEP_SHARE below this, not below usual."""
+    d = s[(s["slot"] >= 0) & (s["slot"] < 96)]
+    u = d["usual_to"].sum()
+    return float(min(1.0, d["dep_to"].sum() / u)) if u > 0 else 1.0
+
+
 @dataclass
 class Episode:
     area: str
@@ -330,7 +341,7 @@ def episodes(s: pd.DataFrame, short: pd.Series) -> list[Episode]:
     held = (s["r_held"] >= AFFECTED_MIN) & (s["r_held"] >= HOLD_FACTOR * s["r_usual_held"])
     s["aff"] = other | held
     s["r_affected"] = s["r_affected"] + s["r_held"]
-    s["dep"] = (s["r_usual_to"] >= DEP_MIN_USUAL) & (s["r_dep_to"] <= DEP_SHARE * s["r_usual_to"])
+    s["dep"] = (s["r_usual_to"] >= DEP_MIN_USUAL) & (s["r_dep_to"] <= DEP_SHARE * region_day_ratio(s) * s["r_usual_to"])
     wide = s["bin_t"].map(short).fillna(False).astype(bool)
     s["bad"] = s["aff"] | (s["dep"] & ~wide)
     out = []
@@ -404,7 +415,7 @@ def _coords(code: str, areas: pd.DataFrame):
     return (float(info[2]), float(info[3])) if info else None
 
 
-def _dep_profile(s: pd.DataFrame, area: str, lo: float, hi: float) -> dict:
+def _dep_profile(s: pd.DataFrame, area: str, lo: float, hi: float, ratio: float = 1.0) -> dict:
     """Departures to and from area over [lo, hi]: the first short bin (start of its rolling hour), the last short
     bin, recovery after it, and when departures from the area stopped."""
     g = s[(s["area"] == area)].sort_values("bin_t")
@@ -414,12 +425,12 @@ def _dep_profile(s: pd.DataFrame, area: str, lo: float, hi: float) -> dict:
         return out
     r_to = g["dep_to"].rolling(WINDOW, min_periods=1).sum().to_numpy()
     r_uto = g["usual_to"].rolling(WINDOW, min_periods=1).sum().to_numpy()
-    short = (r_uto >= DEP_MIN_USUAL) & (r_to <= DEP_SHARE * r_uto)
+    short = (r_uto >= DEP_MIN_USUAL) & (r_to <= DEP_SHARE * ratio * r_uto)
     bt = g["bin_t"].to_numpy()
     if short.any():
         k0, k1 = np.flatnonzero(short)[[0, -1]]
         out["first"], out["last"] = float(bt[k0] - (WINDOW - 1) * SLOT_S), float(bt[k1])
-        ok = g["dep_to"].to_numpy() >= RECOVER_SHARE * g["usual_to"].to_numpy()
+        ok = g["dep_to"].to_numpy() >= RECOVER_SHARE * ratio * g["usual_to"].to_numpy()
         ok &= g["usual_to"].to_numpy() > 0
         for k in range(k1 + 1, len(g) - RECOVER_BINS + 1):
             if ok[k:k + RECOVER_BINS].all():
@@ -451,6 +462,7 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
     """Episodes gathered into events (merged when they overlap in time and share flights or lie within MERGE_KM),
     with their flights, counts, departures, moments and related events; sorted by start."""
     cen = _centres(areas)
+    ratio = region_day_ratio(s) if len(s) else 1.0
     eps = sorted(eps, key=lambda e: e.start)
     area_of = areas["area"].to_dict()
 
@@ -504,7 +516,7 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
         fl = [r for i in members for r in assigned[i]]
         lo = min(eps[i].start for i in members) - 3600
         hi = max(eps[i].end for i in members) + CAP_S
-        deps = {a: _dep_profile(s, a, lo, hi) for a in ev_areas}
+        deps = {a: _dep_profile(s, a, lo, hi, ratio) for a in ev_areas}
         firsts = [r["first_t"] for r in fl] + [d["first"] for d in deps.values() if d["first"] is not None]
         start = min(firsts) if firsts else min(eps[i].start for i in members)
         last = max([t for r in fl for t, _, _ in r["symptoms"]] +

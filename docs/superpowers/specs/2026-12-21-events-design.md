@@ -138,6 +138,14 @@ it more than doubles, write a separate per-area slot count instead).
 
 Numbers with `~` are starting points for stage 1, to be tuned against the known cases.
 
+**Settled in stage 1 (22 December 2026, with the user):** at least 10 affected arrivals per event (20 lost real
+mid-sized events such as Orlando's second wave), or 30 fewer departures for a departures-only event; flights that only
+held judged against holding's own usual, 5× in an hour and on a day with 1.5× a usual day's total (the median of whole
+days, over all 14 days, not the same weekday); departures judged against the region's own shortfall that day
+(holidays), and departures-only held back 12 h after a region-wide shortfall (recovery from 13 November); merging within
+150 km, or 400 km when flights of one landed in the other, never because a flight merely started there. Miami's event
+is 17 December. Go-arounds also need the climb within 5 minutes of the low point.
+
 ## What an event records
 
 - Areas and airport codes; start and end (UTC); the frame (a box round the affected flights' last hour near the

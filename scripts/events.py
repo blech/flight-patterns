@@ -331,3 +331,227 @@ def _episode(area: str, run: list) -> Episode:
     return Episode(area=area, start=float(r["bin_t"].iloc[0] - (WINDOW - 1) * SLOT_S),
                    end=float(r["bin_t"].iloc[-1] + SLOT_S), departures_only=not aff, peak_t=float(peak["bin_t"]),
                    bins=[int(x) for x in r["slot"]])
+
+
+# ---- events
+
+CAP_S = 6 * 3600         # an event ends no later than this after its last symptom or shortfall
+MERGE_KM = 150           # overlapping episodes this close (busiest airports) are one event, shared flights or not
+RELATED_KM = 800         # events this close that start within RELATED_S of each other are related
+RELATED_S = 6 * 3600
+RECOVER_SHARE = 0.8      # departures back to this share of usual, for RECOVER_BINS bins in a row, is recovery
+RECOVER_BINS = 4
+STOP_BINS = 2            # departures from the area at 0 for this many bins in a row (where usual is 2+) is a stop
+BOX_REACH_KM = 600       # landings farther than this from the event's airport don't stretch its box
+KM_PER_DEG = 111.32
+
+
+def _km(lat1, lon1, lat2, lon2):
+    x = (np.asarray(lon2) - lon1) * KM_PER_DEG * np.cos(np.radians((np.asarray(lat2) + lat1) / 2))
+    return np.hypot(x, (np.asarray(lat2) - lat1) * KM_PER_DEG)
+
+
+def turn_away(t, lat, lon, target: tuple[float, float], not_before: float) -> float:
+    """When a flight turned away from target (lat, lon): its closest point to it at or after not_before (the end of
+    its last hold or go-around there, if any)."""
+    t, lat, lon = (np.asarray(a, dtype=np.float64) for a in (t, lat, lon))
+    ok = t >= not_before
+    if not ok.any():
+        return float(t[-1])
+    d = _km(target[0], target[1], lat[ok], lon[ok])
+    return float(t[ok][int(np.argmin(d))])
+
+
+def _centres(areas: pd.DataFrame) -> pd.DataFrame:
+    """Each area's busiest airport: indexed by area, with code, lat, lon, tz, area_name, rank."""
+    a = areas.reset_index().sort_values("rank")
+    return a.drop_duplicates("area").set_index("area")[["code", "lat", "lon", "tz", "area_name", "rank"]]
+
+
+def _coords(code: str, areas: pd.DataFrame):
+    if code in areas.index:
+        return float(areas.at[code, "lat"]), float(areas.at[code, "lon"])
+    info = airports.airport_info(code) if isinstance(code, str) else None
+    return (float(info[2]), float(info[3])) if info else None
+
+
+def _dep_profile(s: pd.DataFrame, area: str, lo: float, hi: float) -> dict:
+    """Departures to and from area over [lo, hi]: the first short bin (start of its rolling hour), the last short
+    bin, recovery after it, and when departures from the area stopped."""
+    g = s[(s["area"] == area)].sort_values("bin_t")
+    g = g[(g["bin_t"] >= lo) & (g["bin_t"] <= hi)]
+    out = dict(first=None, last=None, recovered=None, stop=None)
+    if g.empty:
+        return out
+    r_to = g["dep_to"].rolling(WINDOW, min_periods=1).sum().to_numpy()
+    r_uto = g["usual_to"].rolling(WINDOW, min_periods=1).sum().to_numpy()
+    short = (r_uto >= DEP_MIN_USUAL) & (r_to <= DEP_SHARE * r_uto)
+    bt = g["bin_t"].to_numpy()
+    if short.any():
+        k0, k1 = np.flatnonzero(short)[[0, -1]]
+        out["first"], out["last"] = float(bt[k0] - (WINDOW - 1) * SLOT_S), float(bt[k1])
+        ok = g["dep_to"].to_numpy() >= RECOVER_SHARE * g["usual_to"].to_numpy()
+        ok &= g["usual_to"].to_numpy() > 0
+        for k in range(k1 + 1, len(g) - RECOVER_BINS + 1):
+            if ok[k:k + RECOVER_BINS].all():
+                out["recovered"] = float(bt[k])
+                break
+    stopped = (g["dep_from"].to_numpy() == 0) & (g["usual_from"].to_numpy() >= 2)
+    for k in range(len(g) - STOP_BINS + 1):
+        if stopped[k:k + STOP_BINS].all():
+            out["stop"] = float(bt[k])
+            break
+    return out
+
+
+def _local_day(t: float, zone: str) -> str:
+    loc = pd.Timestamp(t, unit="s", tz="UTC").tz_convert(zone).tz_localize(None) - pd.Timedelta(hours=DAY_START_H)
+    return loc.date().isoformat()
+
+
+def _subject(r) -> str:
+    return f"{r['icao']}/{int(r['t0'])}"
+
+
+TEXT = {"go-around": "{cs} goes around", "hold": "{cs} holds ({d} min)", "turn-away": "{cs} turns away for {d}",
+        "turn-back": "{cs} turns back to {d}"}
+
+
+def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, areas: pd.DataFrame,
+                 region: str) -> list[dict]:
+    """Episodes gathered into events (merged when they overlap in time and share flights or lie within MERGE_KM),
+    with their flights, counts, departures, moments and related events; sorted by start."""
+    cen = _centres(areas)
+    eps = sorted(eps, key=lambda e: e.start)
+    area_of = areas["area"].to_dict()
+
+    # each affected flight to the episode of its area that covers its first symptom; a turned-back flight to its
+    # origin's episode if that area was disrupted then and the area it was going to wasn't
+    def cover(area, t):
+        return next((i for i, e in enumerate(eps) if e.area == area and e.start - SLOT_S <= t <= e.end + SLOT_S),
+                    None)
+    assigned: dict[int, list] = {i: [] for i in range(len(eps))}
+    for _, r in (outcomes.iterrows() if len(outcomes) else []):
+        i = cover(r["area"], r["first_t"])
+        if r["outcome"] == "turned back" and i is None and isinstance(r["origin_area"], str):
+            i = cover(r["origin_area"], r["first_t"])
+        if i is not None:
+            assigned[i].append(r)
+
+    # merge
+    parent = list(range(len(eps)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def touches(i, j):
+        for a, b in ((i, j), (j, i)):
+            for r in assigned[a]:
+                if area_of.get(r["dest"]) == eps[b].area or r["origin_area"] == eps[b].area:
+                    return True
+        return False
+    for i in range(len(eps)):
+        for j in range(i + 1, len(eps)):
+            a, b = eps[i], eps[j]
+            if a.area == b.area or not (a.start < b.end and b.start < a.end):
+                continue
+            ca, cb = cen.loc[a.area], cen.loc[b.area]
+            if touches(i, j) or _km(ca["lat"], ca["lon"], cb["lat"], cb["lon"]) <= MERGE_KM:
+                parent[find(j)] = find(i)
+    groups: dict[int, list] = {}
+    for i in range(len(eps)):
+        groups.setdefault(find(i), []).append(i)
+
+    events = []
+    for members in groups.values():
+        ev_areas = sorted({eps[i].area for i in members}, key=lambda a: cen.at[a, "rank"])
+        top = cen.loc[ev_areas[0]]
+        fl = [r for i in members for r in assigned[i]]
+        lo = min(eps[i].start for i in members) - 3600
+        hi = max(eps[i].end for i in members) + CAP_S
+        deps = {a: _dep_profile(s, a, lo, hi) for a in ev_areas}
+        firsts = [r["first_t"] for r in fl] + [d["first"] for d in deps.values() if d["first"] is not None]
+        start = min(firsts) if firsts else min(eps[i].start for i in members)
+        last = max([t for r in fl for t, _, _ in r["symptoms"]] +
+                   [d["last"] + SLOT_S for d in deps.values() if d["last"] is not None] + [start])
+        landed = [max(r["t1"], r["onward_t1"]) if np.isfinite(r["onward_t1"]) else r["t1"] for r in fl]
+        recov = [d["recovered"] for d in deps.values() if d["recovered"] is not None]
+        end = max(landed + recov) if landed or recov else max(eps[i].end for i in members)
+        end = min(end, last + CAP_S)
+
+        intended = {r["expected"] if isinstance(r["expected"], str) else r["dest"] for r in fl}
+        codes = sorted((c for c in intended if c in areas.index), key=lambda c: areas.at[c, "rank"])
+        if not codes:
+            codes = [cen.at[a, "code"] for a in ev_areas]
+
+        pts = [(cen.at[a, "lat"], cen.at[a, "lon"]) for a in ev_areas]
+        for r in fl:
+            c = _coords(r["dest"], areas)
+            if c and _km(top["lat"], top["lon"], c[0], c[1]) <= BOX_REACH_KM:
+                pts.append(c)
+        lats, lons = [p[0] for p in pts], [p[1] for p in pts]
+
+        span = s[s["area"].isin(ev_areas) & (s["bin_t"] >= start) & (s["bin_t"] < end)]
+        dep = dict(to_short=int(round((span["usual_to"] - span["dep_to"]).sum())),
+                   to_usual=int(round(span["usual_to"].sum())),
+                   from_short=int(round((span["usual_from"] - span["dep_from"]).sum())),
+                   from_usual=int(round(span["usual_from"].sum())))
+        count = {o: sum(r["outcome"] == o for r in fl) for o in OUTCOMES}
+
+        moments, seen = [], set()
+        for r in sorted(fl, key=lambda r: r["first_t"]):
+            for t, kind, detail in r["symptoms"]:
+                if not start - SLOT_S <= t <= end:
+                    continue
+                moments.append([float(t), _subject(r), kind, TEXT[kind].format(cs=r["callsign"], d=detail),
+                                kind not in seen])
+                seen.add(kind)
+        for a, d in deps.items():
+            code = cen.at[a, "code"]
+            if d["first"] is not None:
+                moments.append([d["first"], code, "dep-low", f"departures for {code} fall below half", True])
+            if d["stop"] is not None and start <= d["stop"] <= end:
+                moments.append([d["stop"], code, "dep-stop", f"departures from {code} stop", True])
+            if d["recovered"] is not None:
+                moments.append([d["recovered"], code, "dep-resume", f"departures for {code} recover", True])
+        if fl:
+            a = span.groupby("bin_t")["affected"].sum().rolling(WINDOW, min_periods=1).sum()
+            if len(a) and a.max() > 0:
+                moments.append([float(a.idxmax()), top["code"], "peak",
+                                f"{int(a.max())} affected arrivals in an hour", True])
+        moments.sort(key=lambda m: m[0])
+        if moments:
+            moments[0][4] = True          # the first sign of trouble always pauses
+        moments.append([float(end), top["code"], "recovered", "recovered", True])
+
+        events.append(dict(
+            code=top["code"], day=_local_day(start, top["tz"]), region=region, areas=ev_areas,
+            area_names=[cen.at[a, "area_name"] for a in ev_areas], airports=codes, start=float(start),
+            end=float(end), box=[min(lons), min(lats), max(lons), max(lats)],
+            arrivals=dict(total=len(fl), diverted=count["diverted"], turned_back=count["turned back"],
+                          go_around=count["go-around"], held=count["held"]),
+            departures=dep,
+            flights=[dict(icao=r["icao"], callsign=r["callsign"], t0=float(r["t0"]), t1=float(r["t1"]),
+                          origin=r["origin"], dest=r["dest"],
+                          expected=r["expected"] if isinstance(r["expected"], str) else None,
+                          outcome=r["outcome"], symptoms=[[float(t), k, d] for t, k, d in r["symptoms"]])
+                     for r in sorted(fl, key=lambda r: r["first_t"])],
+            moments=moments, related=[], _lat=float(top["lat"]), _lon=float(top["lon"])))
+
+    events.sort(key=lambda e: e["start"])
+    seen_codes: dict[tuple, int] = {}
+    for e in events:
+        k = (e["day"], e["code"])
+        seen_codes[k] = seen_codes.get(k, 0) + 1
+        if seen_codes[k] > 1:
+            e["code"] = f"{e['code']}-{seen_codes[k]}"
+    for e in events:
+        e["related"] = [dict(code=o["code"], day=o["day"], start=o["start"]) for o in events if o is not e
+                        and abs(o["start"] - e["start"]) <= RELATED_S
+                        and _km(e["_lat"], e["_lon"], o["_lat"], o["_lon"]) <= RELATED_KM]
+    for e in events:
+        del e["_lat"], e["_lon"]
+    return events

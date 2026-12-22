@@ -209,3 +209,131 @@ def test_affected_counts_bins_first_symptom(areas):
     o = pd.DataFrame(dict(area=["SF", "SF"], first_t=[ts("2026-11-18T19:00"), ts("2026-11-18T19:10")]))
     c = affected_counts(o, areas)
     assert list(c["n_aff"]) == [2] and c["slot"].iloc[0] == (8 * 60) // 15   # 11:00 PST is 8 h after 03:00
+
+
+# ---- Task 5: events
+
+def outcome(icao, area, first, outcome="diverted", cs=None, origin="LAX", dest="FAT", expected="SFO",
+            origin_area="LA", t1=None, onward_t1=np.nan, symptoms=None):
+    t = ts(first)
+    sym = symptoms or [(t, {"diverted": "turn-away", "turned back": "turn-back", "go-around": "go-around",
+                            "held": "hold"}[outcome], {"diverted": dest, "turned back": origin}.get(outcome, "SFO"))]
+    return dict(flight_id=hash(icao) % 10**6, icao=icao, callsign=cs or f"UAL{abs(hash(icao)) % 1000}", t0=t - 3600,
+                t1=ts(t1) if t1 else t + 1800, origin=origin, dest=dest, expected=expected, area=area,
+                origin_area=origin_area, outcome=outcome, first_t=t, symptoms=sym, onward_t1=onward_t1)
+
+
+def ep(area, a, b, departures_only=False):
+    from events import Episode
+    return Episode(area=area, start=ts(a), end=ts(b), departures_only=departures_only, peak_t=ts(a), bins=[40])
+
+
+NO_SERIES = pd.DataFrame(columns=["area", "slot", "bin_t", "affected", "usual_affected", "dep_to", "usual_to",
+                                  "dep_from", "usual_from"])
+
+
+def build(eps, outs, areas, s=NO_SERIES):
+    from events import build_events
+    return build_events(eps, pd.DataFrame(outs), s, areas, "us")
+
+
+def test_merge_overlapping_shared_flight(areas):
+    # SF's diversions landed at Fresno while Fresno had its own episode: one event
+    outs = [outcome("a1", "SF", "2026-11-18T18:00", dest="FAT"), outcome("a2", "SF", "2026-11-18T18:10", dest="FAT"),
+            outcome("a3", "SF", "2026-11-18T18:20"),
+            outcome("f1", "FAT", "2026-11-18T18:30", outcome="held", dest="FAT", expected=None)]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:30"), ep("FAT", "2026-11-18T18:15", "2026-11-18T19:00")],
+              outs, areas)
+    assert len(e) == 1 and set(e[0]["areas"]) == {"SF", "FAT"} and e[0]["code"] == "SFO"
+
+
+def test_no_merge_hours_apart_but_related(areas):
+    outs = [outcome(f"s{k}", "SF", "2026-11-18T15:00") for k in range(3)] + \
+           [outcome(f"l{k}", "LA", "2026-11-18T19:30", outcome="held", dest="LAX", expected=None, origin="SFO",
+                    origin_area="SF") for k in range(3)]
+    e = build([ep("SF", "2026-11-18T14:45", "2026-11-18T16:00"), ep("LA", "2026-11-18T19:15", "2026-11-18T20:30")],
+              outs, areas)
+    assert sorted(x["code"] for x in e) == ["LAX", "SFO"]
+    by = {x["code"]: x for x in e}
+    assert [r["code"] for r in by["SFO"]["related"]] == ["LAX"]
+    assert [r["code"] for r in by["LAX"]["related"]] == ["SFO"]
+
+
+def test_turned_back_to_disrupted_origin(areas):
+    # an SFO departure for LAX came back to SFO during SF's event, LA calm: counts at SF
+    outs = [outcome("a1", "SF", "2026-11-18T18:00"), outcome("a2", "SF", "2026-11-18T18:05"),
+            outcome("b1", "LA", "2026-11-18T18:10", outcome="turned back", origin="SFO", dest="SFO", expected="LAX",
+                    origin_area="SF")]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:00")], outs, areas)
+    assert len(e) == 1 and e[0]["arrivals"]["turned_back"] == 1 and e[0]["arrivals"]["total"] == 3
+
+
+def test_event_across_utc_midnight_is_one(areas):
+    outs = [outcome(f"m{k}", "SF", t) for k, t in enumerate(["2026-11-18T23:10", "2026-11-19T00:20",
+                                                            "2026-11-19T01:40"])]
+    e = build([ep("SF", "2026-11-18T23:00", "2026-11-19T02:00")], outs, areas)
+    assert len(e) == 1 and e[0]["day"] == "2026-11-18" and e[0]["arrivals"]["total"] == 3
+
+
+def test_code_busiest_and_suffix(areas):
+    outs = [outcome("o1", "SF", "2026-11-18T15:00", expected="OAK"), outcome("o2", "SF", "2026-11-18T21:00",
+                                                                          expected="OAK")]
+    e = build([ep("SF", "2026-11-18T14:45", "2026-11-18T15:30"), ep("SF", "2026-11-18T20:45", "2026-11-18T21:30")],
+              outs, areas)
+    assert [x["code"] for x in sorted(e, key=lambda x: x["start"])] == ["SFO", "SFO-2"]
+    assert e[0]["airports"] == ["OAK"]
+
+
+def test_end_waits_for_onward_flight(areas):
+    outs = [outcome("w1", "SF", "2026-11-18T18:00", t1="2026-11-18T18:40", onward_t1=ts("2026-11-18T21:15"))]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T18:30")], outs, areas)
+    assert e[0]["end"] == ts("2026-11-18T21:15")
+
+
+def test_end_capped(areas):
+    from events import CAP_S
+    outs = [outcome("c1", "SF", "2026-11-18T18:00", t1="2026-11-18T18:40", onward_t1=ts("2026-11-19T04:00"))]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T18:30")], outs, areas)
+    assert e[0]["end"] == ts("2026-11-18T18:00") + CAP_S
+
+
+def test_moments_first_of_kind_key_rest_not(areas):
+    outs = [outcome("g1", "SF", "2026-11-18T17:33", outcome="go-around", cs="ASA597"),
+            outcome("g2", "SF", "2026-11-18T17:40", outcome="go-around", cs="UAL500"),
+            outcome("d1", "SF", "2026-11-18T18:05", cs="UAL1534", dest="FAT")]
+    e = build([ep("SF", "2026-11-18T17:15", "2026-11-18T19:00")], outs, areas)[0]
+    m = [(x[2], x[3], x[4]) for x in e["moments"]]
+    assert ("go-around", "ASA597 goes around", True) in m
+    assert ("go-around", "UAL500 goes around", False) in m
+    assert ("turn-away", "UAL1534 turns away for FAT", True) in m
+    assert m[-1][0] == "recovered" and m[-1][2]
+    assert [x[0] for x in e["moments"]] == sorted(x[0] for x in e["moments"])
+
+
+def test_departures_only_event_moments(areas):
+    from events import series
+    sf = counts_for("SF", BASE, today={s: (0, 0) for s in range(50, 56)})
+    s = series(sf, D, BASE + [D], areas)
+    e = build([ep("SF", "2026-11-18T22:45", "2026-11-19T00:00", departures_only=True)], [], areas, s)[0]
+    assert e["arrivals"]["total"] == 0 and e["departures"]["to_short"] >= 50
+    kinds = [x[2] for x in e["moments"]]
+    assert "dep-low" in kinds and "dep-resume" in kinds
+    assert e["airports"] == ["SFO"]
+
+
+def test_turn_away_closest_point_before_climbout():
+    from events import turn_away
+    t = np.arange(0, 1000, 10.0)
+    # towards the target (0, 0) along latitude until t=400, then away
+    lat = np.abs(t - 400) / 4000.0 + 0.02
+    lon = np.zeros_like(t)
+    assert turn_away(t, lat, lon, (0.0, 0.0), not_before=0) == 400
+    # a hold near the target ends at 600: the turn-away is no earlier
+    assert turn_away(t, lat, lon, (0.0, 0.0), not_before=600) == 600
+
+
+def test_box_takes_other_airports_landings(areas):
+    # diverted to Sacramento (not in the area list): the box reaches it (38.70 N)
+    outs = [outcome("s1", "SF", "2026-11-18T18:00", dest="SMF")]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:00")], outs, areas)[0]
+    assert e["box"][3] > 38.6

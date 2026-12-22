@@ -236,7 +236,7 @@ def ep(area, a, b, departures_only=False):
 
 
 NO_SERIES = pd.DataFrame(columns=["area", "slot", "bin_t", "affected", "usual_affected", "held", "usual_held",
-                                  "dep_to", "usual_to", "dep_from", "usual_from"])
+                                  "usual_held_day", "dep_to", "usual_to", "dep_from", "usual_from"])
 
 
 def build(eps, outs, areas, s=NO_SERIES):
@@ -548,5 +548,18 @@ def test_held_usual_uses_all_days(areas):
         h = 0 if d.weekday() == D.weekday() else 2
         rows += [dict(day=d, area="LON", slot=s, n_to=10, n_from=10, n_aff=0, n_held=h) for s in range(30, 80)]
     rows += [dict(day=D, area="LON", slot=s, n_to=10, n_from=10, n_aff=0, n_held=3 if 50 <= s < 54 else 0)
+             for s in range(30, 80)]
+    assert run_episodes(pd.DataFrame(rows), areas) == []
+
+
+def test_bad_day_judged_by_whole_days_not_slot_medians(areas):
+    # each earlier day had a burst of 8 held in one hour, at a different hour each day: every slot's usual is 0,
+    # but a usual day has 8. Today's burst of 8 is an ordinary day
+    rows = []
+    for k, d in enumerate(BASE):
+        burst = range(30 + 3 * k, 34 + 3 * k)
+        rows += [dict(day=d, area="LON", slot=s, n_to=10, n_from=10, n_aff=0, n_held=2 if s in burst else 0)
+                 for s in range(30, 80)]
+    rows += [dict(day=D, area="LON", slot=s, n_to=10, n_from=10, n_aff=0, n_held=2 if 60 <= s < 64 else 0)
              for s in range(30, 80)]
     assert run_episodes(pd.DataFrame(rows), areas) == []

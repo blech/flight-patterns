@@ -289,11 +289,18 @@ def series(counts: pd.DataFrame, day: date, available, areas: pd.DataFrame) -> p
         g["area"] = area
         g["bin_t"] = _slot_t(day, g["slot"].to_numpy(), tz[area])
         out.append(g)
-    cols = ["area", "slot", "bin_t", "affected", "usual_affected", "held", "usual_held", "dep_to", "usual_to",
-            "dep_from", "usual_from"]
+    cols = ["area", "slot", "bin_t", "affected", "usual_affected", "held", "usual_held", "usual_held_day", "dep_to",
+            "usual_to", "dep_from", "usual_from"]
     if not out:
         return pd.DataFrame(columns=cols)
-    s = pd.concat(out, ignore_index=True).rename(columns={
+    # a usual day's holding: the median of whole days' totals (bursts come at different times, so the sum of each
+    # slot's median would be far too low)
+    daily = counts.groupby(["day", "area"])["n_held"].sum().reset_index()
+    uday = usual(daily, day, cols=("n_held",), keys=("area",), available=available, same_weekday=False)
+    uday = uday.set_index("area")["n_held"] if len(uday) else pd.Series(dtype=float)
+    s = pd.concat(out, ignore_index=True)
+    s["usual_held_day"] = s["area"].map(uday).fillna(0.0).to_numpy()
+    s = s.rename(columns={
         "n_aff": "affected", "n_aff_u": "usual_affected", "n_held": "held", "n_held_u": "usual_held",
         "n_to": "dep_to", "n_to_u": "usual_to",
         "n_from": "dep_from", "n_from_u": "usual_from"})
@@ -345,8 +352,11 @@ def episodes(s: pd.DataFrame, short: pd.Series) -> list[Episode]:
     for c in ("affected", "usual_affected", "held", "usual_held", "dep_to", "usual_to"):
         s[f"r_{c}"] = _roll(s, c)
     other = (s["r_affected"] >= AFFECTED_MIN) & (s["r_affected"] >= AFFECTED_FACTOR * s["r_usual_affected"])
-    day = s[(s["slot"] >= 0) & (s["slot"] < 96)].groupby("area")[["held", "usual_held"]].sum()
-    bad_day = (day["held"] >= HOLD_DAY_FACTOR * day["usual_held"]).reindex(s["area"]).fillna(False).to_numpy()
+    if "usual_held_day" not in s:
+        s["usual_held_day"] = 0.0
+    day = s[(s["slot"] >= 0) & (s["slot"] < 96)].groupby("area").agg(held=("held", "sum"),
+                                                                       usual=("usual_held_day", "first"))
+    bad_day = (day["held"] >= HOLD_DAY_FACTOR * day["usual"]).reindex(s["area"]).fillna(False).to_numpy()
     held = (s["r_held"] >= AFFECTED_MIN) & (s["r_held"] >= HOLD_FACTOR * s["r_usual_held"]) & bad_day
     s["aff"] = other | held
     s["r_affected"] = s["r_affected"] + s["r_held"]

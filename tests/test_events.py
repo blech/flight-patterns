@@ -376,3 +376,75 @@ def test_load_flights_drops_blips_military_and_non_airline(tmp_path):
                 ("n1", "N123AB", "SFO", "LAX", "2026-11-18T10:00", "2026-11-18T11:00"))   # not an airline's
     f.to_parquet(tmp_path / "f.parquet")
     assert list(load_flights([tmp_path / "f.parquet"])["icao"]) == ["b2"]
+
+
+def test_turn_away_times_from_parquet(tmp_path, areas):
+    from fixtures import _row, write_parquet
+    from events import turn_away_times
+    # heads north to within 3 km of SFO at 18:10, then away; another aircraft nearby is ignored
+    t0 = ts("2026-11-18T17:30")
+    rows = []
+    for k in range(0, 80):
+        t = t0 + k * 60
+        lat = 37.62 + 0.027 + abs(40 - k) * 0.02
+        rows.append(_row(1, "a1", t, lat, -122.38, 8000, 0.0))
+        rows.append(_row(2, "zz", t, 37.62, -122.38, 3000, 0.0))
+    d = write_parquet(tmp_path / "2026-11-18-us", rows)
+    o = pd.DataFrame([outcome("a1", "SF", "2026-11-18T19:00", t1="2026-11-18T18:49")])
+    o["t0"] = t0
+    o["symptoms"] = [[(ts("2026-11-18T18:49"), "turn-away", "FAT")]]
+    got = turn_away_times(o, [d], areas)
+    assert got == {("a1", t0): ts("2026-11-18T18:10")}
+
+
+def test_no_merge_by_origin_alone(areas):
+    # SF's diversions started at LAX while LA had its own episode: two events (the flights didn't go there)
+    outs = [outcome(f"a{k}", "SF", "2026-11-18T18:00", dest="FAT", origin="LAX", origin_area="LA") for k in range(3)]
+    outs += [outcome(f"l{k}", "LA", "2026-11-18T18:10", outcome="held", dest="LAX", expected=None, origin="SFO",
+                     origin_area="SF") for k in range(3)]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:30"), ep("LA", "2026-11-18T17:50", "2026-11-18T19:00")],
+              outs, areas)
+    assert sorted(x["code"] for x in e) == ["LAX", "SFO"]
+
+
+def test_merge_by_turn_back_to_other_area(areas):
+    # a Fresno departure for SFO turned back to Fresno (250 km) while Fresno had its own episode: one event
+    outs = [outcome(f"a{k}", "SF", "2026-11-18T18:00", origin="SEA", origin_area=None) for k in range(2)]
+    outs += [outcome("t1", "SF", "2026-11-18T18:05", outcome="turned back", origin="FAT", dest="FAT",
+                     origin_area="FAT")]
+    outs += [outcome(f"f{k}", "FAT", "2026-11-18T18:10", outcome="held", dest="FAT", expected=None, origin="DEN",
+                     origin_area=None) for k in range(3)]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:30"), ep("FAT", "2026-11-18T17:50", "2026-11-18T19:00")],
+              outs, areas)
+    assert len(e) == 1
+
+
+def test_shared_landings_far_apart_relate_not_merge(areas):
+    # SF's diversions went on to LA (540 km) while LA had its own episode: related, not one event
+    outs = [outcome(f"a{k}", "SF", "2026-11-18T18:00", dest="LAX", origin="SEA", origin_area=None) for k in range(3)]
+    outs += [outcome(f"l{k}", "LA", "2026-11-18T18:10", outcome="held", dest="LAX", expected=None, origin="DEN",
+                     origin_area=None) for k in range(3)]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:30"), ep("LA", "2026-11-18T17:50", "2026-11-18T19:00")],
+              outs, areas)
+    assert sorted(x["code"] for x in e) == ["LAX", "SFO"]
+    assert [r["code"] for r in e[0]["related"]]
+
+
+def test_departures_counted_to_usual_destination_when_unseen(areas):
+    from events import slot_counts
+    f = flights(("u1", "UAL5", "LAX", None, "2026-11-18T16:00", "2026-11-18T17:00"))
+    f["count_dest"] = ["SFO"]     # where its callsign usually goes: it left, we just didn't see it arrive
+    c = slot_counts(f, areas).set_index("area")
+    assert c.loc["SF", "n_to"] == 1
+
+
+def test_small_departures_only_dip_is_not_an_event(areas, monkeypatch):
+    import events
+    from events import episodes, region_short, series
+    la = counts_for("LA", BASE, n_to=40)
+    sf = counts_for("SF", BASE, today={s: (0, 0) for s in range(50, 52)})     # 2 slots: 20 fewer
+    s = series(pd.concat([sf, la]), D, BASE + [D], areas)
+    eps = episodes(s, region_short(s))
+    assert build(eps, [], areas, s) == []
+    monkeypatch.setattr(events, "DEP_ONLY_MIN_SHORT", 0)
+    assert len(build(eps, [], areas, s)) == 1

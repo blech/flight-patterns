@@ -63,11 +63,19 @@ def load_flights(paths: list[Path]) -> pd.DataFrame:
 
 
 def _symptom_rows(f: pd.DataFrame, events: pd.DataFrame, tcol: str) -> pd.DataFrame:
-    """events (with icao and a time tcol) matched to the flight they happened in, by aircraft and time."""
+    """events (with icao and a time tcol) matched to the flight they happened in, by aircraft and time: the
+    aircraft's latest flight starting at or before tcol, if it hadn't ended."""
+    cols = ["flight_id", "t0", "t1"]
     if events is None or events.empty:
-        return pd.DataFrame(columns=["flight_id", *events.columns] if events is not None else ["flight_id"])
-    m = f[["flight_id", "icao", "t0", "t1"]].merge(events, on="icao", suffixes=("", "_e"))
-    return m[(m[tcol] >= m["t0"]) & (m[tcol] <= m["t1"])]
+        return pd.DataFrame(columns=cols + (list(events.columns) if events is not None else []))
+    e = events[events["icao"].isin(set(f["icao"]))].copy()
+    e[tcol] = e[tcol].astype(np.float64)
+    e = e.sort_values(tcol)
+    ff = f[["flight_id", "icao", "t0", "t1"]].astype({"t0": np.float64}).sort_values("t0")
+    m = pd.merge_asof(e, ff, left_on=tcol, right_on="t0", by="icao", direction="backward",
+                      suffixes=("_e", ""))
+    m = m[m["flight_id"].notna() & (m[tcol] <= m["t1"])]
+    return m.astype({"flight_id": f["flight_id"].dtype})
 
 
 def flight_outcomes(f: pd.DataFrame, div: pd.DataFrame, holds: pd.DataFrame, gas: pd.DataFrame,
@@ -159,8 +167,11 @@ def _local(t: pd.Series, tz: pd.Series) -> tuple[list, list]:
 def slot_counts(f: pd.DataFrame, areas: pd.DataFrame) -> pd.DataFrame:
     """Departures per area, local day and 15-minute slot (from 03:00 in the area airport's own time zone): n_to, the
     flights that left a seen airport for the area, and n_from, the flights that left the area. Not training flights
-    (back to their origin)."""
+    (back to their origin). A count_dest column, if present, stands in for a destination not seen (so a coverage
+    gap at the destination doesn't look like flights not leaving)."""
     f = f[f["origin"].notna() & (f["start_kind"] == "airport") & (f["origin"] != f["dest"])]
+    if "count_dest" in f:   # its usual destination where it wasn't seen arriving (a coverage gap there)
+        f = f.assign(dest=f["dest"].where(f["dest"].notna(), f["count_dest"]))
     parts = []
     for side, col in (("n_to", "dest"), ("n_from", "origin")):
         g = f[f[col].isin(areas.index)]
@@ -340,8 +351,10 @@ def _episode(area: str, run: list) -> Episode:
 
 CAP_S = 6 * 3600         # an event ends no later than this after its last symptom or shortfall
 MERGE_KM = 150           # overlapping episodes this close (busiest airports) are one event, shared flights or not
+MERGE_SHARED_KM = 400    # ... and this close if flights of one landed in the other (farther: related, not merged)
 RELATED_KM = 800         # events this close that start within RELATED_S of each other are related
 RELATED_S = 6 * 3600
+DEP_ONLY_MIN_SHORT = 30  # a departures-only event needs at least this many fewer departures to it than usual
 RECOVER_SHARE = 0.8      # departures back to this share of usual, for RECOVER_BINS bins in a row, is recovery
 RECOVER_BINS = 4
 STOP_BINS = 2            # departures from the area at 0 for this many bins in a row (where usual is 2+) is a stop
@@ -453,7 +466,9 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
     def touches(i, j):
         for a, b in ((i, j), (j, i)):
             for r in assigned[a]:
-                if area_of.get(r["dest"]) == eps[b].area or r["origin_area"] == eps[b].area:
+                # it landed there: a diversion to it, or a turn-back to it (a flight that only started there
+                # doesn't tie the two together)
+                if area_of.get(r["dest"]) == eps[b].area:
                     return True
         return False
     for i in range(len(eps)):
@@ -462,7 +477,8 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
             if a.area == b.area or not (a.start < b.end and b.start < a.end):
                 continue
             ca, cb = cen.loc[a.area], cen.loc[b.area]
-            if touches(i, j) or _km(ca["lat"], ca["lon"], cb["lat"], cb["lon"]) <= MERGE_KM:
+            km = _km(ca["lat"], ca["lon"], cb["lat"], cb["lon"])
+            if km <= MERGE_KM or (km <= MERGE_SHARED_KM and touches(i, j)):
                 parent[find(j)] = find(i)
     groups: dict[int, list] = {}
     for i in range(len(eps)):
@@ -544,6 +560,7 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
                      for r in sorted(fl, key=lambda r: r["first_t"])],
             moments=moments, related=[], _lat=float(top["lat"]), _lon=float(top["lon"])))
 
+    events = [e for e in events if e["arrivals"]["total"] or e["departures"]["to_short"] >= DEP_ONLY_MIN_SHORT]
     events.sort(key=lambda e: e["start"])
     seen_codes: dict[tuple, int] = {}
     for e in events:
@@ -587,19 +604,35 @@ def turn_away_times(outcomes: pd.DataFrame, parquet: list[Path], areas: pd.DataF
     d = outcomes[outcomes["outcome"].isin(["diverted", "turned back"])]
     if d.empty or not parquet:
         return {}
-    pts = pd.concat([pads.dataset(str(p), format="parquet").to_table(
-        columns=["icao", "t", "lat", "lon"], filter=pc.field("icao").isin(list(set(d["icao"])))).to_pandas()
-        for p in parquet], ignore_index=True)
+    want = pc.field("icao").isin(sorted(set(d["icao"])))
+    want &= (pc.field("t") >= float(d["t0"].min())) & (pc.field("t") <= float(d["t1"].max()))
+    pts = pd.concat([pads.dataset(str(p), format="parquet").to_table(columns=["icao", "t", "lat", "lon"],
+                                                                     filter=want).to_pandas() for p in parquet],
+                    ignore_index=True).sort_values(["icao", "t"], kind="stable")
+    icao = pts["icao"].to_numpy()
+    t, lat, lon = (pts[c].to_numpy(np.float64) for c in ("t", "lat", "lon"))
+    first = {k: (a, b) for k, a, b in zip(*_runs(icao))}
     out = {}
     for r in d.itertuples():
         target = _coords(r.expected, areas)
-        p = pts[(pts["icao"] == r.icao) & (pts["t"] >= r.t0) & (pts["t"] <= r.t1)].sort_values("t")
-        if target is None or len(p) < 2:
+        if target is None or r.icao not in first:
+            continue
+        a, b = first[r.icao]
+        i, j = a + np.searchsorted(t[a:b], r.t0, "left"), a + np.searchsorted(t[a:b], r.t1, "right")
+        if j - i < 2:
             continue
         # no earlier than the end of its last hold or go-around
-        ends = [t + (60 * x if k == "hold" else 0) for t, k, x in r.symptoms if k in ("hold", "go-around")]
-        out[(r.icao, r.t0)] = turn_away(p["t"], p["lat"], p["lon"], target, max(ends, default=r.t0))
+        ends = [st + (60 * x if k == "hold" else 0) for st, k, x in r.symptoms if k in ("hold", "go-around")]
+        out[(r.icao, r.t0)] = turn_away(t[i:j], lat[i:j], lon[i:j], target, max(ends, default=r.t0))
     return out
+
+
+def _runs(keys: np.ndarray):
+    """The distinct values of a sorted array, with the start and end of each one's run."""
+    if len(keys) == 0:
+        return [], [], []
+    edge = np.r_[0, np.flatnonzero(keys[1:] != keys[:-1]) + 1]
+    return keys[edge], edge, np.r_[edge[1:], len(keys)]
 
 
 def _read(paths: list[Path], cols: list[str]) -> pd.DataFrame:
@@ -645,6 +678,7 @@ def main(argv=None) -> None:
     holds = _read(opts.holds, ["icao", "t0", "t1"])
     gas = _read(opts.go_arounds, ["icao", "t", "airport"])
     div = diversions.find(f)
+    f["count_dest"] = diversions.usual(f)["expected"].to_numpy()
     print(f"{len(f):,} flights, {len(holds):,} holds, {len(gas):,} go-arounds, {len(div):,} diversion candidates",
           file=sys.stderr)
     outcomes = flight_outcomes(f, div, holds, gas, areas)
@@ -660,7 +694,9 @@ def main(argv=None) -> None:
     events = []
     for day in days:
         s = series(counts, day, available, areas)
-        evs = build_events(episodes(s, region_short(s)), outcomes, s, areas, opts.region)
+        lo, hi = s["bin_t"].min(), s["bin_t"].max() + SLOT_S
+        near = outcomes[(outcomes["first_t"] >= lo) & (outcomes["first_t"] <= hi)]
+        evs = build_events(episodes(s, region_short(s)), near, s, areas, opts.region)
         events += [e for e in evs if e["day"] == day.isoformat()]
     opts.out.parent.mkdir(parents=True, exist_ok=True)
     opts.out.write_text(json.dumps(dict(region=opts.region, days=[d.isoformat() for d in days], events=events)))

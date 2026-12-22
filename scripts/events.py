@@ -223,6 +223,8 @@ def usual(counts: pd.DataFrame, day: date, cols=("n_to", "n_from"), keys=("area"
 
 AFFECTED_MIN = 3       # affected arrivals in a rolling hour that can make a bin abnormal
 AFFECTED_FACTOR = 3.0  # ... and at least this many times the usual for that hour
+HOLD_FACTOR = 5.0      # flights that only held judged on their own: this many times the usual held, as holding is
+                       # routine at some airports (Heathrow's stacks)
 DEP_SHARE = 0.5        # departures to the area in a rolling hour at or below this share of usual
 DEP_MIN_USUAL = 8      # ... where the usual for that hour is at least this many
 GAP_S = 2700           # quiet stretches shorter than this inside an episode don't split it
@@ -231,13 +233,15 @@ SPAN_SLOTS = 24        # the series runs this many slots (6 h) either side of th
 
 
 def affected_counts(outcomes: pd.DataFrame, areas: pd.DataFrame) -> pd.DataFrame:
-    """Affected arrivals per area, local day and slot of their first symptom: day, area, slot, n_aff."""
+    """Affected arrivals per area, local day and slot of their first symptom: day, area, slot, n_aff (diverted,
+    turned back, went around) and n_held (only held)."""
     if outcomes.empty:
-        return pd.DataFrame(columns=["day", "area", "slot", "n_aff"])
+        return pd.DataFrame(columns=["day", "area", "slot", "n_aff", "n_held"])
     tz = areas.drop_duplicates("area").set_index("area")["tz"]
     day, slot = _local(outcomes["first_t"].to_numpy(), outcomes["area"].map(tz).to_numpy())
-    c = pd.DataFrame(dict(day=day, area=outcomes["area"].to_numpy(), slot=slot))
-    return c.groupby(["day", "area", "slot"]).size().rename("n_aff").reset_index()
+    held = (outcomes["outcome"] == "held").to_numpy() if "outcome" in outcomes else np.zeros(len(outcomes), bool)
+    c = pd.DataFrame(dict(day=day, area=outcomes["area"].to_numpy(), slot=slot, n_aff=~held, n_held=held))
+    return c.groupby(["day", "area", "slot"])[["n_aff", "n_held"]].sum().astype("int64").reset_index()
 
 
 def _slot_t(day: date, slots: np.ndarray, zone: str) -> np.ndarray:
@@ -255,16 +259,16 @@ def series(counts: pd.DataFrame, day: date, available, areas: pd.DataFrame) -> p
     (usual_affected, usual_to, usual_from). A bin outside the day takes its own day's counts and usual. counts: the
     union of slot_counts and affected_counts (missing columns count 0)."""
     counts = counts.copy()
-    for c in ("n_to", "n_from", "n_aff"):
+    for c in ("n_to", "n_from", "n_aff", "n_held"):
         counts[c] = counts[c].fillna(0) if c in counts else 0
     tz = areas.drop_duplicates("area").set_index("area")["tz"]
     near = {day - timedelta(days=1): -96, day: 0, day + timedelta(days=1): 96}
     parts = []
     for d, off in near.items():
-        own = counts[counts["day"] == d].groupby(["area", "slot"])[["n_to", "n_from", "n_aff"]].sum()
-        u = usual(counts, d, cols=("n_to", "n_from", "n_aff"), available=available)
+        own = counts[counts["day"] == d].groupby(["area", "slot"])[["n_to", "n_from", "n_aff", "n_held"]].sum()
+        u = usual(counts, d, cols=("n_to", "n_from", "n_aff", "n_held"), available=available)
         u = u.set_index(["area", "slot"]) if len(u) else u
-        u = u.add_suffix("_u") if len(u) else pd.DataFrame(columns=["n_to_u", "n_from_u", "n_aff_u"])
+        u = u.add_suffix("_u") if len(u) else pd.DataFrame(columns=["n_to_u", "n_from_u", "n_aff_u", "n_held_u"])
         both = own.join(u, how="outer")
         both = both.fillna(0).reset_index()
         both["slot"] = both["slot"] + off
@@ -278,11 +282,13 @@ def series(counts: pd.DataFrame, day: date, available, areas: pd.DataFrame) -> p
         g["area"] = area
         g["bin_t"] = _slot_t(day, g["slot"].to_numpy(), tz[area])
         out.append(g)
-    cols = ["area", "slot", "bin_t", "affected", "usual_affected", "dep_to", "usual_to", "dep_from", "usual_from"]
+    cols = ["area", "slot", "bin_t", "affected", "usual_affected", "held", "usual_held", "dep_to", "usual_to",
+            "dep_from", "usual_from"]
     if not out:
         return pd.DataFrame(columns=cols)
     s = pd.concat(out, ignore_index=True).rename(columns={
-        "n_aff": "affected", "n_aff_u": "usual_affected", "n_to": "dep_to", "n_to_u": "usual_to",
+        "n_aff": "affected", "n_aff_u": "usual_affected", "n_held": "held", "n_held_u": "usual_held",
+        "n_to": "dep_to", "n_to_u": "usual_to",
         "n_from": "dep_from", "n_from_u": "usual_from"})
     return s[cols].sort_values(["area", "slot"]).reset_index(drop=True)
 
@@ -315,9 +321,15 @@ def episodes(s: pd.DataFrame, short: pd.Series) -> list[Episode]:
     if s.empty:
         return []
     s = s.copy()
-    for c in ("affected", "usual_affected", "dep_to", "usual_to"):
+    for c in ("held", "usual_held"):
+        if c not in s:
+            s[c] = 0.0
+    for c in ("affected", "usual_affected", "held", "usual_held", "dep_to", "usual_to"):
         s[f"r_{c}"] = _roll(s, c)
-    s["aff"] = (s["r_affected"] >= AFFECTED_MIN) & (s["r_affected"] >= AFFECTED_FACTOR * s["r_usual_affected"])
+    other = (s["r_affected"] >= AFFECTED_MIN) & (s["r_affected"] >= AFFECTED_FACTOR * s["r_usual_affected"])
+    held = (s["r_held"] >= AFFECTED_MIN) & (s["r_held"] >= HOLD_FACTOR * s["r_usual_held"])
+    s["aff"] = other | held
+    s["r_affected"] = s["r_affected"] + s["r_held"]
     s["dep"] = (s["r_usual_to"] >= DEP_MIN_USUAL) & (s["r_dep_to"] <= DEP_SHARE * s["r_usual_to"])
     wide = s["bin_t"].map(short).fillna(False).astype(bool)
     s["bad"] = s["aff"] | (s["dep"] & ~wide)
@@ -355,6 +367,7 @@ MERGE_SHARED_KM = 400    # ... and this close if flights of one landed in the ot
 RELATED_KM = 800         # events this close that start within RELATED_S of each other are related
 RELATED_S = 6 * 3600
 DEP_ONLY_MIN_SHORT = 30  # a departures-only event needs at least this many fewer departures to it than usual
+MIN_ARRIVALS = 10        # any other event needs at least this many affected arrivals
 RECOVER_SHARE = 0.8      # departures back to this share of usual, for RECOVER_BINS bins in a row, is recovery
 RECOVER_BINS = 4
 STOP_BINS = 2            # departures from the area at 0 for this many bins in a row (where usual is 2+) is a stop
@@ -537,7 +550,7 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
             if d["recovered"] is not None:
                 moments.append([d["recovered"], code, "dep-resume", f"departures for {code} recover", True])
         if fl:
-            a = span.groupby("bin_t")["affected"].sum().rolling(WINDOW, min_periods=1).sum()
+            a = (span["affected"] + span["held"]).groupby(span["bin_t"]).sum().rolling(WINDOW, min_periods=1).sum()
             if len(a) and a.max() > 0:
                 moments.append([float(a.idxmax()), top["code"], "peak",
                                 f"{int(a.max())} affected arrivals in an hour", True])
@@ -560,7 +573,8 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
                      for r in sorted(fl, key=lambda r: r["first_t"])],
             moments=moments, related=[], _lat=float(top["lat"]), _lon=float(top["lon"])))
 
-    events = [e for e in events if e["arrivals"]["total"] or e["departures"]["to_short"] >= DEP_ONLY_MIN_SHORT]
+    events = [e for e in events if e["arrivals"]["total"] >= max(MIN_ARRIVALS, 1)
+              or (e["arrivals"]["total"] == 0 and e["departures"]["to_short"] >= DEP_ONLY_MIN_SHORT)]
     events.sort(key=lambda e: e["start"])
     seen_codes: dict[tuple, int] = {}
     for e in events:
@@ -657,6 +671,7 @@ def table(events: list[dict], areas: pd.DataFrame) -> str:
 
 
 def main(argv=None) -> None:
+    global MIN_ARRIVALS
     import argparse
     import json
     import sys
@@ -669,8 +684,11 @@ def main(argv=None) -> None:
     ap.add_argument("--parquet", type=Path, nargs="*", default=[],
                     help="Parquet folders, for when diverted flights turned away (else their landing time)")
     ap.add_argument("--days", help="local days A..B to find events on (default: every whole day)")
+    ap.add_argument("--min-arrivals", type=int, default=MIN_ARRIVALS,
+                    help=f"affected arrivals an event needs, unless departures alone fell short (default {MIN_ARRIVALS})")
     ap.add_argument("-o", "--out", type=Path, required=True, help="events JSON")
     opts = ap.parse_args(argv)
+    MIN_ARRIVALS = opts.min_arrivals
 
     areas = area_map(opts.region)
     f = load_flights(opts.flights)

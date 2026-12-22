@@ -8,6 +8,13 @@ import pytest
 D = date(2026, 11, 18)
 
 
+@pytest.fixture(autouse=True)
+def any_size(monkeypatch):
+    """Most tests build events of a few flights: no minimum, unless a test sets one."""
+    import events
+    monkeypatch.setattr(events, "MIN_ARRIVALS", 0)
+
+
 def ts(s: str) -> float:
     """UTC seconds of an ISO time such as '2026-11-18T17:30'."""
     return datetime.fromisoformat(s).replace(tzinfo=timezone.utc).timestamp()
@@ -228,8 +235,8 @@ def ep(area, a, b, departures_only=False):
     return Episode(area=area, start=ts(a), end=ts(b), departures_only=departures_only, peak_t=ts(a), bins=[40])
 
 
-NO_SERIES = pd.DataFrame(columns=["area", "slot", "bin_t", "affected", "usual_affected", "dep_to", "usual_to",
-                                  "dep_from", "usual_from"])
+NO_SERIES = pd.DataFrame(columns=["area", "slot", "bin_t", "affected", "usual_affected", "held", "usual_held",
+                                  "dep_to", "usual_to", "dep_from", "usual_from"])
 
 
 def build(eps, outs, areas, s=NO_SERIES):
@@ -448,3 +455,42 @@ def test_small_departures_only_dip_is_not_an_event(areas, monkeypatch):
     assert build(eps, [], areas, s) == []
     monkeypatch.setattr(events, "DEP_ONLY_MIN_SHORT", 0)
     assert len(build(eps, [], areas, s)) == 1
+
+
+# ---- tuning: holds against their own usual, a minimum of affected flights
+
+def held_counts(area, days, n_held, today):
+    rows = [dict(day=d, area=area, slot=s, n_to=10, n_from=10, n_aff=0, n_held=n_held) for d in days
+            for s in range(30, 80)]
+    rows += [dict(day=D, area=area, slot=s, n_to=10, n_from=10, n_aff=0, n_held=today.get(s, n_held))
+             for s in range(30, 80)]
+    return pd.DataFrame(rows)
+
+
+def test_routine_holding_needs_hold_factor(areas):
+    # usually 1 held a slot (4 an hour); today 4 a slot for an hour (16): 4x, under HOLD_FACTOR 5
+    four = held_counts("LON", BASE, 1, {s: 4 for s in range(50, 54)})
+    assert run_episodes(four, areas) == []
+    six = held_counts("LON", BASE, 1, {s: 6 for s in range(50, 54)})
+    assert len(run_episodes(six, areas)) == 1
+
+
+def test_min_arrivals(areas, monkeypatch):
+    import events
+    outs = [outcome(f"a{k}", "SF", "2026-11-18T18:00") for k in range(4)]
+    eps = [ep("SF", "2026-11-18T17:45", "2026-11-18T19:00")]
+    monkeypatch.setattr(events, "MIN_ARRIVALS", 5)
+    assert build(eps, outs, areas) == []
+    monkeypatch.setattr(events, "MIN_ARRIVALS", 4)
+    assert len(build(eps, outs, areas)) == 1
+
+
+def test_main_min_arrivals_option(tmp_path):
+    import json
+    test_main_writes_json(tmp_path)          # builds the inputs, 4 go-arounds at SFO
+    from events import main
+    out = tmp_path / "strict.json"
+    main(["--region", "us", "--flights", str(tmp_path / "flights-us-2026-11-01-to-2026-11-20.parquet"),
+          "--holds", str(tmp_path / "holds.parquet"), "--go-arounds", str(tmp_path / "ga.parquet"),
+          "--days", "2026-11-18..2026-11-18", "--min-arrivals", "5", "-o", str(out)])
+    assert json.loads(out.read_text())["events"] == []

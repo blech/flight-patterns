@@ -338,6 +338,7 @@ class Episode:
     departures_only: bool  # no bin was abnormal for affected arrivals
     peak_t: float = 0.0    # the bin with the most affected arrivals over the rolling hour (or the deepest shortfall)
     bins: list = field(default_factory=list)
+    dep_bins: list = field(default_factory=list)   # bin_t of its bins whose rolling hour of departures was short
 
 
 def episodes(s: pd.DataFrame, short: pd.Series) -> list[Episode]:
@@ -386,7 +387,8 @@ def _episode(area: str, run: list) -> Episode:
     peak = r.loc[key.idxmax()]
     return Episode(area=area, start=float(r["bin_t"].iloc[0] - (WINDOW - 1) * SLOT_S),
                    end=float(r["bin_t"].iloc[-1] + SLOT_S), departures_only=not aff, peak_t=float(peak["bin_t"]),
-                   bins=[int(x) for x in r["slot"]])
+                   bins=[int(x) for x in r["slot"]],
+                   dep_bins=[float(x) for x in r.loc[r["dep"].astype(bool), "bin_t"]] if "dep" in r else [])
 
 
 # ---- events
@@ -434,31 +436,40 @@ def _coords(code: str, areas: pd.DataFrame):
     return (float(info[2]), float(info[3])) if info else None
 
 
-def _dep_profile(s: pd.DataFrame, area: str, lo: float, hi: float, ratio: float = 1.0) -> dict:
-    """Departures to and from area over [lo, hi]: the first short bin (start of its rolling hour), the last short
-    bin, recovery after it, and when departures from the area stopped."""
-    g = s[(s["area"] == area)].sort_values("bin_t")
-    g = g[(g["bin_t"] >= lo) & (g["bin_t"] <= hi)]
-    out = dict(first=None, last=None, recovered=None, stop=None)
-    if g.empty:
+def _dep_profile(s: pd.DataFrame, area: str, bins: list, hi: float, ratio: float = 1.0) -> dict:
+    """Departures to and from area for an event whose episodes had short rolling hours ending at bins (bin_t): the
+    start of the first one's hour, the last one, recovery after it (before hi), when departures from the area
+    stopped, and the shortfall over those hours against usual scaled by the region's day (ratio)."""
+    out = dict(first=None, last=None, recovered=None, stop=None, to_short=0.0, to_usual=0.0, from_short=0.0,
+               from_usual=0.0)
+    if not bins:
         return out
-    r_to = g["dep_to"].rolling(WINDOW, min_periods=1).sum().to_numpy()
-    r_uto = g["usual_to"].rolling(WINDOW, min_periods=1).sum().to_numpy()
-    short = (r_uto >= DEP_MIN_USUAL) & (r_to <= DEP_SHARE * ratio * r_uto)
+    g = s[(s["area"] == area)].sort_values("bin_t")
+    first, last = min(bins) - (WINDOW - 1) * SLOT_S, max(bins)
+    out["first"], out["last"] = float(first), float(last)
     bt = g["bin_t"].to_numpy()
-    if short.any():
-        k0, k1 = np.flatnonzero(short)[[0, -1]]
-        out["first"], out["last"] = float(bt[k0] - (WINDOW - 1) * SLOT_S), float(bt[k1])
-        ok = g["dep_to"].to_numpy() >= RECOVER_SHARE * ratio * g["usual_to"].to_numpy()
-        ok &= g["usual_to"].to_numpy() > 0
-        for k in range(k1 + 1, len(g) - RECOVER_BINS + 1):
-            if ok[k:k + RECOVER_BINS].all():
-                out["recovered"] = float(bt[k])
-                break
-    stopped = (g["dep_from"].to_numpy() == 0) & (g["usual_from"].to_numpy() >= 2)
-    for k in range(len(g) - STOP_BINS + 1):
+    covered = np.zeros(len(g), bool)
+    for b in bins:
+        covered |= (bt >= b - (WINDOW - 1) * SLOT_S) & (bt <= b)
+    c = g[covered]
+    for k in ("to", "from"):
+        u = ratio * c[f"usual_{k}"]
+        out[f"{k}_usual"] = float(u.sum())
+        out[f"{k}_short"] = float(max(0.0, (u - c[f"dep_{k}"]).sum()))
+    after = g[(bt > last) & (bt <= hi)]
+    ok = (after["dep_to"].to_numpy() >= RECOVER_SHARE * ratio * after["usual_to"].to_numpy())
+    ok &= after["usual_to"].to_numpy() > 0
+    abt = after["bin_t"].to_numpy()
+    for k in range(len(after) - RECOVER_BINS + 1):
+        if ok[k:k + RECOVER_BINS].all():
+            out["recovered"] = float(abt[k])
+            break
+    w = g[(bt >= first) & (bt <= hi)]
+    stopped = (w["dep_from"].to_numpy() == 0) & (w["usual_from"].to_numpy() >= 2)
+    wbt = w["bin_t"].to_numpy()
+    for k in range(len(w) - STOP_BINS + 1):
         if stopped[k:k + STOP_BINS].all():
-            out["stop"] = float(bt[k])
+            out["stop"] = float(wbt[k])
             break
     return out
 
@@ -477,9 +488,11 @@ TEXT = {"go-around": "{cs} goes around", "hold": "{cs} holds ({d} min)", "turn-a
 
 
 def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, areas: pd.DataFrame,
-                 region: str) -> list[dict]:
-    """Episodes gathered into events (merged when they overlap in time and share flights or lie within MERGE_KM),
-    with their flights, counts, departures, moments and related events; sorted by start."""
+                 region: str, day: date | None = None) -> list[dict]:
+    """Episodes gathered into events (merged when they overlap in time and share flights or lie within MERGE_KM,
+    and when two events of one area would overlap), with their flights, counts, departures, moments and related
+    events; sorted by start. day: the local day the episodes belong to (episodes() keeps those whose first
+    abnormal bin is on it), which every event takes; else the local day of its start."""
     cen = _centres(areas)
     ratio = region_day_ratio(s) if len(s) else 1.0
     eps = sorted(eps, key=lambda e: e.start)
@@ -524,23 +537,23 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
             km = _km(ca["lat"], ca["lon"], cb["lat"], cb["lon"])
             if km <= MERGE_KM or (km <= MERGE_SHARED_KM and touches(i, j)):
                 parent[find(j)] = find(i)
-    groups: dict[int, list] = {}
-    for i in range(len(eps)):
-        groups.setdefault(find(i), []).append(i)
-
-    events = []
-    for members in groups.values():
+    def make(members):
         ev_areas = sorted({eps[i].area for i in members}, key=lambda a: cen.at[a, "rank"])
         top = cen.loc[ev_areas[0]]
         fl = [r for i in members for r in assigned[i]]
         lo = min(eps[i].start for i in members) - 3600
         hi = max(eps[i].end for i in members) + CAP_S
-        deps = {a: _dep_profile(s, a, lo, hi, ratio) for a in ev_areas}
+        deps = {a: _dep_profile(s, a, [b for i in members if eps[i].area == a for b in eps[i].dep_bins], hi, ratio)
+                for a in ev_areas}
         firsts = [r["first_t"] for r in fl] + [d["first"] for d in deps.values() if d["first"] is not None]
         start = min(firsts) if firsts else min(eps[i].start for i in members)
         last = max([t for r in fl for t, _, _ in r["symptoms"]] +
                    [d["last"] + SLOT_S for d in deps.values() if d["last"] is not None] + [start])
-        landed = [max(r["t1"], r["onward_t1"]) if np.isfinite(r["onward_t1"]) else r["t1"] for r in fl]
+        # a diversion or turn-back ends when its flight on lands; others when they land (a through flight's next
+        # leg isn't part of the disruption)
+        landed = [max(r["t1"], r["onward_t1"])
+                  if r["outcome"] in ("diverted", "turned back") and np.isfinite(r["onward_t1"]) else r["t1"]
+                  for r in fl]
         recov = [d["recovered"] for d in deps.values() if d["recovered"] is not None]
         end = max(landed + recov) if landed or recov else max(eps[i].end for i in members)
         end = min(end, last + CAP_S)
@@ -558,10 +571,8 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
         lats, lons = [p[0] for p in pts], [p[1] for p in pts]
 
         span = s[s["area"].isin(ev_areas) & (s["bin_t"] >= start) & (s["bin_t"] < end)]
-        dep = dict(to_short=int(round((span["usual_to"] - span["dep_to"]).sum())),
-                   to_usual=int(round(span["usual_to"].sum())),
-                   from_short=int(round((span["usual_from"] - span["dep_from"]).sum())),
-                   from_usual=int(round(span["usual_from"].sum())))
+        dep = {k: int(round(sum(d[k] for d in deps.values())))
+               for k in ("to_short", "to_usual", "from_short", "from_usual")}
         count = {o: sum(r["outcome"] == o for r in fl) for o in OUTCOMES}
 
         moments, seen = [], set()
@@ -578,7 +589,7 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
                 moments.append([d["first"], code, "dep-low", f"departures for {code} fall below half", True])
             if d["stop"] is not None and start <= d["stop"] <= end:
                 moments.append([d["stop"], code, "dep-stop", f"departures from {code} stop", True])
-            if d["recovered"] is not None:
+            if d["recovered"] is not None and d["recovered"] <= end:
                 moments.append([d["recovered"], code, "dep-resume", f"departures for {code} recover", True])
         if fl:
             a = (span["affected"] + span["held"]).groupby(span["bin_t"]).sum().rolling(WINDOW, min_periods=1).sum()
@@ -590,8 +601,8 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
             moments[0][4] = True          # the first sign of trouble always pauses
         moments.append([float(end), top["code"], "recovered", "recovered", True])
 
-        events.append(dict(
-            code=top["code"], day=_local_day(start, top["tz"]), region=region, areas=ev_areas,
+        return dict(
+            code=top["code"], day=day.isoformat() if day else _local_day(start, top["tz"]), region=region, areas=ev_areas,
             area_names=[cen.at[a, "area_name"] for a in ev_areas], airports=codes, start=float(start),
             end=float(end), box=[min(lons), min(lats), max(lons), max(lats)],
             arrivals=dict(total=len(fl), diverted=count["diverted"], turned_back=count["turned back"],
@@ -602,7 +613,27 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
                           expected=r["expected"] if isinstance(r["expected"], str) else None,
                           outcome=r["outcome"], symptoms=[[float(t), k, d] for t, k, d in r["symptoms"]])
                      for r in sorted(fl, key=lambda r: r["first_t"])],
-            moments=moments, related=[], _lat=float(top["lat"]), _lon=float(top["lon"])))
+            moments=moments, related=[], _lat=float(top["lat"]), _lon=float(top["lon"]), _members=members)
+
+    groups: dict[int, list] = {}
+    for i in range(len(eps)):
+        groups.setdefault(find(i), []).append(i)
+    events = [make(m) for m in groups.values()]
+    # two events of one area that overlap (the first's flights still landing, or its departures not yet back when
+    # the second began) are one
+    merged = True
+    while merged:
+        merged = False
+        for x in range(len(events)):
+            for y in range(x + 1, len(events)):
+                a, b = events[x], events[y]
+                if set(a["areas"]) & set(b["areas"]) and a["start"] < b["end"] and b["start"] < a["end"]:
+                    events[x] = make(sorted(a["_members"] + b["_members"]))
+                    del events[y]
+                    merged = True
+                    break
+            if merged:
+                break
 
     events = [e for e in events if e["arrivals"]["total"] >= max(MIN_ARRIVALS, 1)
               or (e["arrivals"]["total"] == 0 and e["departures"]["to_short"] >= DEP_ONLY_MIN_SHORT)]
@@ -618,7 +649,7 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
                         and abs(o["start"] - e["start"]) <= RELATED_S
                         and _km(e["_lat"], e["_lon"], o["_lat"], o["_lon"]) <= RELATED_KM]
     for e in events:
-        del e["_lat"], e["_lon"]
+        del e["_lat"], e["_lon"], e["_members"]
     return events
 
 
@@ -745,7 +776,7 @@ def main(argv=None) -> None:
         s = series(counts, day, available, areas)
         lo, hi = s["bin_t"].min(), s["bin_t"].max() + SLOT_S
         near = outcomes[(outcomes["first_t"] >= lo) & (outcomes["first_t"] <= hi)]
-        evs = build_events(episodes(s, region_short(s)), near, s, areas, opts.region)
+        evs = build_events(episodes(s, region_short(s)), near, s, areas, opts.region, day=day)
         events += [e for e in evs if e["day"] == day.isoformat()]
     opts.out.parent.mkdir(parents=True, exist_ok=True)
     opts.out.write_text(json.dumps(dict(region=opts.region, days=[d.isoformat() for d in days], events=events)))

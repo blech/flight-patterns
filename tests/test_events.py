@@ -318,10 +318,13 @@ def test_moments_first_of_kind_key_rest_not(areas):
 
 
 def test_departures_only_event_moments(areas):
-    from events import series
+    from events import episodes, region_short, series
+    la = counts_for("LA", BASE, n_to=40)
     sf = counts_for("SF", BASE, today={s: (0, 0) for s in range(50, 56)})
-    s = series(sf, D, BASE + [D], areas)
-    e = build([ep("SF", "2026-11-18T22:45", "2026-11-19T00:00", departures_only=True)], [], areas, s)[0]
+    s = series(pd.concat([sf, la]), D, BASE + [D], areas)
+    eps = episodes(s, region_short(s))
+    assert [x.departures_only for x in eps] == [True]
+    e = build(eps, [], areas, s)[0]
     assert e["arrivals"]["total"] == 0 and e["departures"]["to_short"] >= 50
     kinds = [x[2] for x in e["moments"]]
     assert "dep-low" in kinds and "dep-resume" in kinds
@@ -563,3 +566,55 @@ def test_bad_day_judged_by_whole_days_not_slot_medians(areas):
     rows += [dict(day=D, area="LON", slot=s, n_to=10, n_from=10, n_aff=0, n_held=2 if 60 <= s < 64 else 0)
              for s in range(30, 80)]
     assert run_episodes(pd.DataFrame(rows), areas) == []
+
+
+def test_event_day_is_the_run_day_even_if_symptoms_start_before_0300(areas):
+    # the episode's first abnormal bin is 03:15 PST on D (it belongs to D), the first symptom 02:30 PST
+    from events import build_events
+    outs = [outcome("a1", "SF", "2026-11-18T10:30")]
+    e = build_events([ep("SF", "2026-11-18T10:30", "2026-11-18T12:00")], pd.DataFrame(outs), NO_SERIES, areas,
+                     "us", day=D)
+    assert [x["day"] for x in e] == ["2026-11-18"]
+
+
+def two_dips(areas):
+    from events import episodes, region_short, series
+    la = counts_for("LA", BASE, n_to=40)
+    sf = counts_for("SF", BASE, today={s: (0, 0) for s in list(range(40, 46)) + list(range(64, 70))})
+    s = series(pd.concat([sf, la]), D, BASE + [D], areas)
+    return episodes(s, region_short(s)), s
+
+
+def test_departure_dips_of_one_area_stay_apart(areas):
+    eps, s = two_dips(areas)
+    assert len(eps) == 2
+    e = build(eps, [], areas, s)
+    assert len(e) == 2 and e[0]["end"] <= e[1]["start"]
+    # each counts its own dip only: 6 slots of 10 missing (against usual scaled by the region's day, 0.95)
+    assert all(50 <= x["departures"]["to_short"] <= 60 for x in e)
+    assert [[m[2] for m in x["moments"]].count("dep-resume") for x in e] == [1, 1]
+
+
+def test_same_area_episodes_merge_while_flights_still_landing(areas):
+    outs = [outcome("a1", "SF", "2026-11-18T17:30", t1="2026-11-18T19:30"),
+            outcome("b1", "SF", "2026-11-18T19:15")]
+    e = build([ep("SF", "2026-11-18T17:00", "2026-11-18T18:00"), ep("SF", "2026-11-18T19:00", "2026-11-18T20:00")],
+              outs, areas)
+    assert len(e) == 1 and e[0]["arrivals"]["total"] == 2
+
+
+def test_onward_flight_extends_only_diversions(areas):
+    outs = [outcome("h1", "SF", "2026-11-18T18:00", outcome="held", t1="2026-11-18T18:40",
+                    onward_t1=ts("2026-11-18T21:40"))]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T18:45")], outs, areas)[0]
+    assert e["end"] == ts("2026-11-18T18:40")
+
+
+def test_departures_column_only_counts_short_bins(areas):
+    # departures a little under usual all day (8 of 10), never short: an arrivals event shows no shortfall
+    from events import series
+    sf = counts_for("SF", BASE, today={s: (8, 0) for s in range(30, 80)})
+    s = series(sf, D, BASE + [D], areas)
+    outs = [outcome("a1", "SF", "2026-11-18T18:00"), outcome("a2", "SF", "2026-11-18T18:10")]
+    e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:00")], outs, areas, s)[0]
+    assert e["departures"]["to_short"] == 0

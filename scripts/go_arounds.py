@@ -40,7 +40,11 @@ CLIMB_FT = 1000.0    # how far it climbs after the low point, before it next get
 CLIMB_S = 300.0      # and within this long (a landing without the ground flag, then a departure on the same leg, is
                      # not a go-around)
 LAND_AFTER_S = 120.0  # a leg ending this soon after the low point landed
-PREFILTER_FT = 6000.0  # only points below this (any field's elevation plus LOW_AGL_FT, with room) are looked at
+PREFILTER_MARGIN_FT = 1000.0  # only points below the highest field's elevation plus LOW_AGL_FT and this are looked at
+
+
+def _prefilter_ft(fields) -> float:
+    return max((f[3] for f in fields), default=0.0) + LOW_AGL_FT + PREFILTER_MARGIN_FT
 KM_PER_DEG = 111.32
 COLUMNS = ["leg_id", "icao", "t", "lon", "lat", "alt", "callsign", "category", "type"]
 
@@ -70,7 +74,7 @@ def find_go_arounds(t, lat, lon, alt, fields) -> list[dict]:
     if len(t) < 3:
         return []
     near = np.full(len(t), -1)
-    cand = alt < PREFILTER_FT
+    cand = alt < _prefilter_ft(fields)
     if not cand.any():
         return []
     near[cand] = _nearest_field(lat[cand], lon[cand], fields)
@@ -113,7 +117,7 @@ def go_arounds_in_dir(path: str, index: int, fields: list[tuple] | None = None) 
     df = pads.dataset(str(p), format="parquet").to_table(columns=COLUMNS).to_pandas()
     alt = df["alt"].to_numpy(np.float64, na_value=np.nan)
     # legs that have any point low near some field: the only ones worth the per-leg work
-    low = np.flatnonzero(alt < PREFILTER_FT)
+    low = np.flatnonzero(alt < _prefilter_ft(fields))
     if len(low):
         sub = df.iloc[low]
         near = _nearest_field(sub["lat"].to_numpy(np.float64), sub["lon"].to_numpy(np.float64), fields)

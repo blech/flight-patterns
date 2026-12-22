@@ -112,3 +112,12 @@ def test_turnaround_without_ground_flag_is_not():
             return 20.0               # 170 km at 0.07 km/s: about 40 minutes "low"
         return min(20 + (x - 170) * 600, 5000) if x < 200 else None
     assert find_go_arounds(*leg(p), FIELDS) == []
+
+
+def test_go_around_at_a_high_field():
+    from go_arounds import find_go_arounds
+    den = ("MEX", 19.436, -99.072, 7316.0)
+    climb = approach_then(lambda x: min(300 + x * 600, 3000) if x < 30 else None)
+    t, lat, lon, alt = leg(climb, field=den)
+    r = find_go_arounds(t, lat, lon, alt + den[3], [den])
+    assert [g["airport"] for g in r] == ["MEX"]

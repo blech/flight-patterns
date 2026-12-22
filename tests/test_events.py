@@ -468,11 +468,44 @@ def held_counts(area, days, n_held, today):
 
 
 def test_routine_holding_needs_hold_factor(areas):
-    # usually 1 held a slot (4 an hour); today 4 a slot for an hour (16): 4x, under HOLD_FACTOR 5
-    four = held_counts("LON", BASE, 1, {s: 4 for s in range(50, 54)})
-    assert run_episodes(four, areas) == []
-    six = held_counts("LON", BASE, 1, {s: 6 for s in range(50, 54)})
-    assert len(run_episodes(six, areas)) == 1
+    # usually 1 held a slot in the morning only (slots 30-40); today a burst of 6 a slot for an hour in the afternoon,
+    # which makes the day's total over 1.5x usual: an event
+    base = {s: 1 for s in range(30, 41)}
+
+    def day(burst):
+        rows = [dict(day=d, area="LON", slot=s, n_to=10, n_from=10, n_aff=0, n_held=base.get(s, 0)) for d in BASE
+                for s in range(30, 80)]
+        rows += [dict(day=D, area="LON", slot=s, n_to=10, n_from=10, n_aff=0,
+                      n_held=burst if 50 <= s < 54 else base.get(s, 0)) for s in range(30, 80)]
+        return pd.DataFrame(rows)
+    assert len(run_episodes(day(6), areas)) == 1
+
+
+def test_holds_only_needs_bad_day(areas):
+    # an hour of 6 a slot (24, 6x the hour's usual of 4) on a day that is only 1.4x its usual total: not an event
+    assert run_episodes(held_counts("LON", BASE, 1, {s: 6 for s in range(50, 54)}), areas) == []
+    # the same hour on a bad day (2 a slot all day): an event
+    bad = held_counts("LON", BASE, 1, {s: (6 if 50 <= s < 54 else 2) for s in range(30, 80)})
+    assert len(run_episodes(bad, areas)) == 1
+
+
+def test_departures_only_held_back_after_region_short(areas):
+    from events import REGION_AFTER_S, SLOT_S
+
+    def counts(dip):
+        rows = []
+        for area, n in (("SF", 10), ("LA", 40)):
+            rows += [dict(day=d, area=area, slot=s, n_to=n, n_from=n, n_aff=0, n_held=0) for d in BASE
+                     for s in range(0, 96)]
+            for s in range(0, 96):
+                to = 0 if s < 8 else n           # the whole region stopped for the first two hours
+                if area == "SF" and dip <= s < dip + 6:
+                    to = 0
+                rows.append(dict(day=D, area=area, slot=s, n_to=to, n_from=to, n_aff=0, n_held=0))
+        return pd.DataFrame(rows)
+    assert run_episodes(counts(20), areas) == []                       # 3 h after: held back
+    late = 8 + REGION_AFTER_S // SLOT_S + 8
+    assert [e.area for e in run_episodes(counts(late), areas)] == ["SF"]
 
 
 def test_min_arrivals(areas, monkeypatch):

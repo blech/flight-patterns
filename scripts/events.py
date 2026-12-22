@@ -225,11 +225,15 @@ AFFECTED_MIN = 3       # affected arrivals in a rolling hour that can make a bin
 AFFECTED_FACTOR = 3.0  # ... and at least this many times the usual for that hour
 HOLD_FACTOR = 5.0      # flights that only held judged on their own: this many times the usual held, as holding is
                        # routine at some airports (Heathrow's stacks)
+HOLD_DAY_FACTOR = 1.5  # ... on a day when the area's holding was this many times its usual daily total (Heathrow's
+                       # holding is mostly 05:00-13:00, so an evening burst is "5x" an hour that is usually empty)
+REGION_AFTER_S = 12 * 3600  # departures-only episodes are held back this long after a region-wide shortfall (the
+                            # recovery from a countrywide stop)
 DEP_SHARE = 0.5        # departures to the area in a rolling hour at or below this share of usual
 DEP_MIN_USUAL = 8      # ... where the usual for that hour is at least this many
 GAP_S = 2700           # quiet stretches shorter than this inside an episode don't split it
 WINDOW = 4             # bins in the rolling hour
-SPAN_SLOTS = 24        # the series runs this many slots (6 h) either side of the day
+SPAN_SLOTS = 48        # the series runs this many slots (12 h) either side of the day
 
 
 def affected_counts(outcomes: pd.DataFrame, areas: pd.DataFrame) -> pd.DataFrame:
@@ -305,7 +309,10 @@ def region_short(s: pd.DataFrame) -> pd.Series:
     usual (a countrywide stop, left to a later region-wide check). Indexed by bin_t."""
     r = s.groupby("bin_t")[["dep_to", "usual_to"]].sum().sort_index()
     rr = r.rolling(WINDOW, min_periods=1).sum()
-    return (rr["usual_to"] >= DEP_MIN_USUAL) & (rr["dep_to"] <= DEP_SHARE * rr["usual_to"])
+    short = (rr["usual_to"] >= DEP_MIN_USUAL) & (rr["dep_to"] <= DEP_SHARE * rr["usual_to"])
+    # and for REGION_AFTER_S after it ends
+    after = short.astype(int).rolling(int(REGION_AFTER_S // SLOT_S) + 1, min_periods=1).max()
+    return after.astype(bool)
 
 
 def region_day_ratio(s: pd.DataFrame) -> float:
@@ -338,7 +345,9 @@ def episodes(s: pd.DataFrame, short: pd.Series) -> list[Episode]:
     for c in ("affected", "usual_affected", "held", "usual_held", "dep_to", "usual_to"):
         s[f"r_{c}"] = _roll(s, c)
     other = (s["r_affected"] >= AFFECTED_MIN) & (s["r_affected"] >= AFFECTED_FACTOR * s["r_usual_affected"])
-    held = (s["r_held"] >= AFFECTED_MIN) & (s["r_held"] >= HOLD_FACTOR * s["r_usual_held"])
+    day = s[(s["slot"] >= 0) & (s["slot"] < 96)].groupby("area")[["held", "usual_held"]].sum()
+    bad_day = (day["held"] >= HOLD_DAY_FACTOR * day["usual_held"]).reindex(s["area"]).fillna(False).to_numpy()
+    held = (s["r_held"] >= AFFECTED_MIN) & (s["r_held"] >= HOLD_FACTOR * s["r_usual_held"]) & bad_day
     s["aff"] = other | held
     s["r_affected"] = s["r_affected"] + s["r_held"]
     s["dep"] = (s["r_usual_to"] >= DEP_MIN_USUAL) & (s["r_dep_to"] <= DEP_SHARE * region_day_ratio(s) * s["r_usual_to"])

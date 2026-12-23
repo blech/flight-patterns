@@ -47,7 +47,10 @@
       <div id="days-caption"></div>
       <div id="days-grid" role="grid"></div>
     </div>
-    <input id="time" type="range" min="0" max="86400" step="1" value="0" title="Time (← → step 5 min)">
+    <span id="time-wrap">
+      <input id="time" type="range" min="0" max="86400" step="1" value="0" title="Time (← → step 5 min)">
+      <span id="marks"></span>  <!-- one event's key moments -->
+    </span>
     <button type="button" id="play" title="Play / pause (space)">▶</button>
     <select id="speed" title="Playback speed">
       <option value="300">5 min/s</option>

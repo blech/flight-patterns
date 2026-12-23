@@ -29,3 +29,11 @@ export function showing(moments, t, lastSeen = () => undefined) {
 }
 
 export const labelText = (m, time) => `${time}, ${m.text}`;
+
+// the playback bar's marks: [fraction along it, moment] for each key moment inside the window [lo, hi] (seconds after
+// the day's start, dayStart UTC)
+export function marks(moments, dayStart, lo, hi) {
+  if (!(hi > lo)) return [];
+  return moments.filter((m) => m.key && m.t - dayStart >= lo && m.t - dayStart <= hi)
+    .map((m) => [(m.t - dayStart - lo) / (hi - lo), m]);
+}

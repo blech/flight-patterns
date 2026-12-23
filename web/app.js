@@ -23,8 +23,8 @@ import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, position
 import { capacity, REF_WLU, WEIGHT_STEPS, weights } from "./capacity.js";
 import { CLIMB_RGB, climbRgb, climbs, directionRgb, MIXED_RGB, WHEEL } from "./motion.js";
 import { dayPath, pathFor, routeName, split, sectionDays } from "./route.js";
-import { evBox, evCounts, evEnd, evEvents, evRows, evStart, tallyText, OUTCOMES } from "./events.js";
-import { crossed, labelText, momentsFor, showing } from "./guide.js";
+import { evBox, evCounts, evEnd, evEvents, evRows, evStart, evWindow, tallyText, OUTCOMES } from "./events.js";
+import { crossed, labelText, marks, momentsFor, showing } from "./guide.js";
 import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
 // Display's Colour; the shaders' u_mode is the index. Capacity is the single colour with each trail's weight scaled by
@@ -841,8 +841,6 @@ function setCurrent(d, how = "replace") {
   state.day = d;
   state.meta = d.meta;
   state.flights = d.flights;
-  // a partial day's slider still spans the whole day; the hours not yet released can't be reached
-  $("time").max = Math.floor((d.meta.full_end ?? d.meta.end) - d.meta.start);
   showDay(d.name);
   writePath(d.name, how);
   fillDatalists();
@@ -1736,7 +1734,8 @@ $("play").addEventListener("click", () => togglePlay());
 
 // play from the start again if playback stopped at the end of the day (or of the data)
 function togglePlay() {
-  if (!state.playing && state.meta && state.T >= state.meta.end - state.meta.start) state.T = 0;
+  const [lo, hi] = timeWindow();
+  if (!state.playing && state.meta && state.T >= Math.min(hi, state.meta.end - state.meta.start)) state.T = lo;
   setPlaying(!state.playing);
 }
 
@@ -2348,9 +2347,12 @@ function overlays() {
     if ($("ev-tally").textContent !== text) $("ev-tally").textContent = text;
   }
   const slider = $("time");
+  const [lo, hi] = timeWindow();
+  if (+slider.min !== lo || +slider.max !== hi) setWindow(lo, hi);
   if (document.activeElement !== slider) slider.value = Math.floor(state.T);
-  slider.style.setProperty("--p", `${(100 * slider.value) / slider.max}%`);  // the played part of the track
-  slider.style.setProperty("--a", `${(100 * (m.end - m.start)) / slider.max}%`);  // the part with data
+  const frac = (v) => `${Math.min(100, (100 * (v - lo)) / (hi - lo || 1))}%`;
+  slider.style.setProperty("--p", frac(+slider.value));  // the played part of the track
+  slider.style.setProperty("--a", frac(m.end - m.start));  // the part with data
 }
 
 function draw() {
@@ -2425,6 +2427,26 @@ function draw() {
   drawBasemap(W, H, s);
 }
 
+// the playback bar's range, seconds after the day's start: one event's own span on its page (evWindow), else the whole
+// day (a partial day's too: the hours not yet released can't be reached)
+function timeWindow() {
+  const d = state.day;
+  if (!d) return [0, 86400];
+  const end = d.meta.full_end ?? d.meta.end;
+  const w = state.ev && d.ev && evWindow(d.ev, state.ev.code, d.meta.start, end);
+  return w ? [Math.floor(w[0]), Math.floor(w[1])] : [0, Math.floor(end - d.meta.start)];
+}
+// set the bar's range, and mark one event's key moments under it (click: go there, as in the panel)
+function setWindow(lo, hi) {
+  const slider = $("time");
+  slider.min = lo;
+  slider.max = hi;
+  const d = state.day, ms = state.ev && state.ev.code ? marks(guideMoments(), d.meta.start, lo, hi) : [];
+  $("marks").replaceChildren(...ms.map(([f, mo]) => el("button", {
+    type: "button", style: `--f: ${f}`, title: labelText(mo, timeText(mo.t * 1000, d.meta.tz, state.dates)),
+    onclick: () => pauseAt(mo) })));
+}
+
 let last = performance.now();
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.1);
@@ -2450,7 +2472,8 @@ function frame(now) {
         else state.T = 0;
       }
     }
-    state.T = Math.min(Math.max(state.T, 0), state.meta.end - state.meta.start);
+    const [lo, hi] = timeWindow();
+    state.T = Math.min(Math.max(state.T, lo), hi, state.meta.end - state.meta.start);
     draw();
     drawPath();
     updateCard();

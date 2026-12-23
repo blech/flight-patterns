@@ -59,3 +59,14 @@ export function tallyText(n) {
   const parts = [...OUTCOMES, ["flew_on", "flew on"]].filter(([k]) => n[k]).map(([k, w]) => `${n[k]} ${w}`);
   return parts.length ? parts.join(", ") : "no flights affected yet";
 }
+
+export const AFTER_S = 120;  // one event's playback stops this long after its end (its last affected landing)
+
+// one event's playback bar, [lo, hi] in seconds after the day's start (dayStart, dayEnd: UTC seconds): from ENTER_S
+// before it to AFTER_S after it, within the day; null for all the day's events (or none), which get the whole day
+export function evWindow(ev, code, dayStart, dayEnd) {
+  if (!code) return null;
+  const lo = evStart(ev, code), hi = evEnd(ev, code);
+  if (lo === null) return null;
+  return [Math.max(lo, dayStart) - dayStart, Math.min(hi + AFTER_S, dayEnd) - dayStart];
+}

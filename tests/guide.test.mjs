@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GONE_S, LABEL_S, MAX_LABELS, crossed, labelText, momentsFor, showing } from "../web/guide.js";
+import { GONE_S, LABEL_S, MAX_LABELS, crossed, labelText, marks, momentsFor, showing } from "../web/guide.js";
 
 // as attach_events.py writes them
 const m = (t, kind, key, row = 5, airport = null) => ({ t, row, airport, kind, text: `${kind} text`, key });
@@ -46,4 +46,11 @@ test("an aircraft's label goes GONE_S after it was last seen, as its trail fades
   const lastSeen = (x) => (x.row === 5 ? 1000 : undefined);
   assert.deepEqual(showing(ms, 1000 + GONE_S - 1, lastSeen).map((x) => x.kind), ["divert", "dep-stop"]);
   assert.deepEqual(showing(ms, 1000 + GONE_S, lastSeen).map((x) => x.kind), ["dep-stop"]);  // an airport's stays
+});
+
+test("the bar's marks: key moments as fractions of the window [lo, hi] (seconds after the day's start)", () => {
+  const ms = [m(1500, "go-around", true), m(1600, "hold", false), m(3000, "turn-away", true), m(9000, "recovered", true)];
+  // the day starts at 1000; the window is 0 to 4000 after it
+  assert.deepEqual(marks(ms, 1000, 0, 4000).map(([f, x]) => [f, x.t]), [[0.125, 1500], [0.5, 3000]]);
+  assert.deepEqual(marks(ms, 1000, 0, 0), []);
 });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ENTER_S, evBox, evCounts, evEnd, evEvents, evRows, evStart, tallyText } from "../web/events.js";
+import { AFTER_S, ENTER_S, evBox, evCounts, evEnd, evEvents, evRows, evStart, evWindow, tallyText } from "../web/events.js";
 
 // as attach_events.py writes events-<h>.json
 const f = (row, outcome, first, landed, next = -1, onward_landed = null) =>
@@ -51,4 +51,13 @@ test("tally words leave out the outcomes not seen; nothing yet says so", () => {
   assert.equal(tallyText({ diverted: 12, turned_back: 0, go_around: 0, held: 0, flew_on: 5 }), "12 diverted, 5 flew on");
   assert.equal(tallyText({ diverted: 0, turned_back: 1, go_around: 0, held: 0 }), "1 turned back");
   assert.equal(tallyText({ diverted: 0, turned_back: 0, go_around: 0, held: 0 }), "no flights affected yet");
+});
+
+test("one event's playback bar: ENTER_S before it to AFTER_S after it, within the day (seconds after its start)", () => {
+  // the day runs 300 to 30000 UTC
+  assert.deepEqual(evWindow(EV, "SFO", 300, 30000), [1000 - ENTER_S - 300, 9000 + AFTER_S - 300]);
+  assert.deepEqual(evWindow(EV, "SFO", 900, 30000), [0, 9000 + AFTER_S - 900]);         // it began before the day
+  assert.deepEqual(evWindow(EV, "SFO-2", 500, 25500), [20000 - ENTER_S - 500, 25500 - 500]); // runs past the day's end
+  assert.equal(evWindow(EV, "", 500, 30000), null);   // all the day's events: the whole day
+  assert.equal(evWindow(EV, "JFK", 500, 30000), null);
 });

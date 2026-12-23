@@ -3,7 +3,7 @@
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export const SORTS = ["date", "hours", "arrivals", "departures"];
-export const SHOWS = ["", "diverted"];   // every event, or only those with a diversion
+export const SHOWS = ["diverted", "all"];   // only events with a diversion (the default), or every event
 
 const KEY = {
   date: (r) => r.start,

@@ -31,7 +31,7 @@ test("filtered by month, and by airport: any code, or the area's name", () => {
 
 test("only events with diversions, if asked", () => {
   assert.deepEqual(filterRows(ROWS, { show: "diverted" }).map((r) => r.code), ["MIA", "JFK"]);
-  assert.equal(filterRows(ROWS, { show: "" }).length, 3);
+  assert.equal(filterRows(ROWS, { show: "all" }).length, 3);
 });
 
 test("months with events, newest first", () => {
@@ -56,8 +56,17 @@ test("the query keeps choices that differ from the defaults", () => {
   assert.deepEqual(readQuery("?region=europe&airport=LHR&sort=arrivals&dir=asc", d),
     { region: "europe", month: "", airport: "LHR", show: "", sort: "arrivals", dir: "asc" });
   assert.equal(readQuery("?show=diverted", d).show, "diverted");
-  assert.equal(readQuery("?show=bogus", d).show, "");
+  assert.equal(readQuery("?show=bogus", d).show, d.show);
   assert.deepEqual(readQuery("?sort=bogus", d), d);
   assert.equal(queryFor({ ...d, month: "2026-12", sort: "hours" }, d), "?month=2026-12&sort=hours");
+  assert.equal(queryFor(d, d), "");
+});
+
+test("the table shows events with diversions unless the query says all (?show=all)", () => {
+  const d = { region: "us", month: "", airport: "", show: "diverted", sort: "date", dir: "desc" };
+  assert.equal(readQuery("", d).show, "diverted");
+  assert.equal(readQuery("?show=all", d).show, "all");
+  assert.equal(readQuery("?show=diverted", d).show, "diverted");   // older links
+  assert.equal(queryFor({ ...d, show: "all" }, d), "?show=all");
   assert.equal(queryFor(d, d), "");
 });

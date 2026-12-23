@@ -3,7 +3,7 @@ import { areaText, dateText, eventPath, filterRows, hoursText, monthText, months
   spanText } from "/events-table.js";
 
 const $ = (id) => document.getElementById(id);
-const DEFAULTS = { region: "us", month: "", airport: "", show: "", sort: "date", dir: "desc" };
+const DEFAULTS = { region: "us", month: "", airport: "", show: "diverted", sort: "date", dir: "desc" };
 const data = {};          // region -> index.json
 let state;
 

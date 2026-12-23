@@ -3,7 +3,7 @@ import { areaText, dateText, eventPath, filterRows, hoursText, monthText, months
   spanText } from "/events-table.js";
 
 const $ = (id) => document.getElementById(id);
-const DEFAULTS = { region: "us", month: "", airport: "", sort: "date", dir: "desc" };
+const DEFAULTS = { region: "us", month: "", airport: "", show: "", sort: "date", dir: "desc" };
 const data = {};          // region -> index.json
 let state;
 
@@ -27,6 +27,7 @@ function render() {
     ...months(all).map((m) => el("option", { value: m, textContent: monthText(m) })));
   month.value = state.month;
   $("airport").value = state.airport;
+  $("show").value = state.show;
   $("region").value = state.region;
 
   const rows = sortRows(filterRows(all, state), state.sort, state.dir);
@@ -68,6 +69,7 @@ async function load() {
 
 $("region").addEventListener("change", (e) => { state = { ...state, region: e.target.value, month: "" }; render(); });
 $("month").addEventListener("change", (e) => { state.month = e.target.value; render(); });
+$("show").addEventListener("change", (e) => { state.show = e.target.value; render(); });
 $("airport").addEventListener("input", (e) => { state.airport = e.target.value; render(); });
 for (const th of document.querySelectorAll("th[data-sort]")) {
   th.tabIndex = 0;

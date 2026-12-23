@@ -6,7 +6,7 @@ import { areaText, dateText, eventPath, filterRows, hoursText, months, queryFor,
 // as events_index.py writes web/data/events/<region>/index.json
 const row = (code, day, start, hours, arrivals, short, areas = ["San Francisco, CA"], airports = ["SFO", "OAK"]) =>
   ({ code, day, tz: "America/Los_Angeles", areas, airports, start, end: start + hours * 3600,
-     arrivals: { total: arrivals }, departures: { to_short: short, to_usual: 100 } });
+     arrivals: { total: arrivals, diverted: code === "SFO" ? 0 : 3 }, departures: { to_short: short, to_usual: 100 } });
 const ROWS = [
   row("SFO", "2026-11-18", 1795500000, 12.1, 46, 0),
   row("MIA", "2026-12-17", 1797500000, 9.7, 58, 41, ["Miami, FL"], ["MIA", "FLL"]),
@@ -29,6 +29,11 @@ test("filtered by month, and by airport: any code, or the area's name", () => {
   assert.deepEqual(filterRows(ROWS, { month: "2026-11", airport: "MIA" }), []);
 });
 
+test("only events with diversions, if asked", () => {
+  assert.deepEqual(filterRows(ROWS, { show: "diverted" }).map((r) => r.code), ["MIA", "JFK"]);
+  assert.equal(filterRows(ROWS, { show: "" }).length, 3);
+});
+
 test("months with events, newest first", () => {
   assert.deepEqual(months(ROWS), ["2026-12", "2026-11"]);
 });
@@ -47,9 +52,11 @@ test("words: the date, the local time span (+1 past midnight), hours, the area",
 });
 
 test("the query keeps choices that differ from the defaults", () => {
-  const d = { region: "us", month: "", airport: "", sort: "date", dir: "desc" };
+  const d = { region: "us", month: "", airport: "", show: "", sort: "date", dir: "desc" };
   assert.deepEqual(readQuery("?region=europe&airport=LHR&sort=arrivals&dir=asc", d),
-    { region: "europe", month: "", airport: "LHR", sort: "arrivals", dir: "asc" });
+    { region: "europe", month: "", airport: "LHR", show: "", sort: "arrivals", dir: "asc" });
+  assert.equal(readQuery("?show=diverted", d).show, "diverted");
+  assert.equal(readQuery("?show=bogus", d).show, "");
   assert.deepEqual(readQuery("?sort=bogus", d), d);
   assert.equal(queryFor({ ...d, month: "2026-12", sort: "hours" }, d), "?month=2026-12&sort=hours");
   assert.equal(queryFor(d, d), "");

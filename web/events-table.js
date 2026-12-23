@@ -3,6 +3,7 @@
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export const SORTS = ["date", "hours", "arrivals", "departures"];
+export const SHOWS = ["", "diverted"];   // every event, or only those with a diversion
 
 const KEY = {
   date: (r) => r.start,
@@ -18,10 +19,12 @@ export function sortRows(rows, key = "date", dir = "desc") {
   return [...rows].sort((a, b) => s * (k(a) - k(b)) || b.start - a.start);
 }
 
-// rows in month ("YYYY-MM", "" for any) whose airport codes start with airport, or whose area names contain it
-export function filterRows(rows, { month = "", airport = "" } = {}) {
+// rows in month ("YYYY-MM", "" for any) whose airport codes start with airport, or whose area names contain it;
+// with show "diverted", only those where at least one flight diverted
+export function filterRows(rows, { month = "", airport = "", show = "" } = {}) {
   const q = airport.trim().toLowerCase();
   return rows.filter((r) => (!month || r.day.startsWith(month)) &&
+    (show !== "diverted" || r.arrivals.diverted > 0) &&
     (!q || r.airports.some((c) => c.toLowerCase().startsWith(q)) ||
       r.areas.some((a) => a.toLowerCase().includes(q))));
 }
@@ -68,6 +71,7 @@ export function readQuery(search, defaults) {
   const out = { ...defaults };
   for (const k of Object.keys(defaults)) if (q.has(k)) out[k] = q.get(k);
   if (!SORTS.includes(out.sort)) out.sort = defaults.sort;
+  if (!SHOWS.includes(out.show)) out.show = defaults.show;
   if (out.dir !== "asc" && out.dir !== "desc") out.dir = defaults.dir;
   return out;
 }

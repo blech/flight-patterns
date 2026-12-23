@@ -288,6 +288,22 @@ body:has(#ui.hidden, #ui.idle) header h1 { font-size: 20px; line-height: 30px; l
 #div-list > .cluster > .muted { grid-column: 2 / -1; }
 #display > label[hidden], #diversions > label[hidden] { display: none; }
 
+/* ------------------------------------------------------------ guided playback: labels by the aircraft or airport */
+
+#guide { position: fixed; inset: 0; pointer-events: none; }
+#guide .mark { position: absolute; width: 10px; height: 10px; border: 1.5px solid var(--accent); border-radius: 50%; transform: translate(-50%, -50%); }
+#guide .mark.ring { width: 26px; height: 26px; }
+#guide .label {
+  position: absolute; transform: translate(14px, -50%); white-space: nowrap; color: #eee;
+  background: var(--overlay); padding: 2px 8px; line-height: 1.5; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+#guide .label.key { border-left: 2px solid var(--accent); }
+#guide .label.ring { transform: translate(20px, -50%); }
+#guide .label.left { transform: translate(calc(-100% - 14px), -50%); border-left: none; }
+#guide .label.left.key { border-right: 2px solid var(--accent); }
+#guide .label.left.ring { transform: translate(calc(-100% - 20px), -50%); }
+#div-list > .moment > span:last-child { grid-column: 2 / -1; }
+
 /* ------------------------------------------------------------ overlays */
 
 .overlay {

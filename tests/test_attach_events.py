@@ -118,3 +118,18 @@ def test_unknown_airports_are_null_not_nan(tmp_path):
         raise ValueError(c)
     f = json.loads(text, parse_constant=refuse)["events"][0]["flights"][0]
     assert f["origin"] is None and f["expected"] is None
+
+
+def test_moments_name_a_row_or_an_airport(tmp_path):
+    d = tmp_path / "2026-11-18-us"
+    write_export(d, [(0, [(0, 0, START + 1000), (5_000, 0, START + 5000)])], [("UAL1", "a")])
+    ev = event([flight("a", START + 1000, START + 5000, "held")])
+    ev["moments"] = [[START + 1600, f"a/{int(START + 1000)}", "hold", "UAL1 holds (12 min)", True],
+                     [START + 2000, "zz/123", "go-around", "XYZ9 goes around", False],    # not in the export
+                     [START + 3000, "SFO", "dep-stop", "departures from SFO stop", True],
+                     [START + 9000, "SFO", "recovered", "recovered", True]]
+    doc = json.loads((d / attach(d, [ev])).read_text())
+    assert doc["events"][0]["moments"] == [
+        dict(t=START + 1600, row=0, airport=None, kind="hold", text="UAL1 holds (12 min)", key=True),
+        dict(t=START + 3000, row=-1, airport="SFO", kind="dep-stop", text="departures from SFO stop", key=True),
+        dict(t=START + 9000, row=-1, airport="SFO", kind="recovered", text="recovered", key=True)]

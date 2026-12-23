@@ -12,7 +12,9 @@ to rows of the export's flights table by aircraft and first-seen time (the expor
 first seen before the day's start is first seen at it there), and a diversion's or turn-back's onward flight is the
 same aircraft's next row under the same callsign, first seen within ONWARD_S of its landing. The file:
 
-    {"events": [{code, areas (names), airports, tz, start, end (UTC seconds), arrivals, departures, moments,
+    {"events": [{code, areas (names), airports, tz, start, end (UTC seconds), arrivals, departures,
+                 moments: [{t, row (of the flight, or -1), airport (for departures, the peak and recovery), kind,
+                            text, key (pause there)}, ...],
                  box (projected metres: the flights from 10 minutes before the start to their landing, and their
                       onward flights, within BOX_REACH_M of where they were at their first symptom; padded),
                  flights: [{row, outcome, origin, expected, dest, first (first symptom), landed, next (row of the
@@ -96,12 +98,13 @@ def events_doc(events: list[dict], flights: dict, v: dict, day_start: float) -> 
         first.setdefault(cols["icao"][r], []).append((r, fs))
     out, missing = [], 0
     for e in events:
-        fl, sel, starts = [], np.zeros(len(v["t"]), bool), []
+        fl, sel, starts, row_of = [], np.zeros(len(v["t"]), bool), [], {}
         for f in sorted(e["flights"], key=lambda f: f["symptoms"][0][0] if f["symptoms"] else f["t0"]):
             row = match_rows(f["icao"], f["t0"], first, day_start)
             if row < 0:
                 missing += 1
                 continue
+            row_of[f"{f['icao']}/{int(f['t0'])}"] = row
             nxt = -1
             if f["outcome"] in ("diverted", "turned back"):
                 later = [(fs, r) for r, fs in first.get(f["icao"], []) if r != row
@@ -120,10 +123,20 @@ def events_doc(events: list[dict], flights: dict, v: dict, day_start: float) -> 
                            dest=_code(f["dest"]), first=t_first, landed=f["t1"], next=nxt,
                            onward_left=seen[nxt][0] if nxt >= 0 else None,
                            onward_landed=seen[nxt][1] if nxt >= 0 else None, symptoms=sym))
+        # each moment's subject: a row of the flights table ("icao/t0" in events.py), or an airport code; moments of a
+        # flight not found here are left out
+        moments = []
+        for t, subject, kind, text, key in e["moments"]:
+            if "/" in subject:
+                if subject not in row_of:
+                    continue
+                moments.append(dict(t=t, row=row_of[subject], airport=None, kind=kind, text=text, key=key))
+            else:
+                moments.append(dict(t=t, row=-1, airport=subject, kind=kind, text=text, key=key))
         centre = tuple(np.median(np.array(starts), axis=0)) if starts else None
         out.append(dict(code=e["code"], areas=e["area_names"], airports=e["airports"], tz=e.get("tz"),
                         start=e["start"], end=e["end"], arrivals=e["arrivals"], departures=e["departures"],
-                        moments=e["moments"], box=_box(v, sel, centre), flights=fl))
+                        moments=moments, box=_box(v, sel, centre), flights=fl))
     return dict(events=out), missing
 
 

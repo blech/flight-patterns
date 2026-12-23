@@ -24,6 +24,7 @@ import { capacity, REF_WLU, WEIGHT_STEPS, weights } from "./capacity.js";
 import { CLIMB_RGB, climbRgb, climbs, directionRgb, MIXED_RGB, WHEEL } from "./motion.js";
 import { dayPath, pathFor, routeName, split, sectionDays } from "./route.js";
 import { evBox, evCounts, evEnd, evEvents, evRows, evStart, tallyText, OUTCOMES } from "./events.js";
+import { crossed, labelText, momentsFor, showing } from "./guide.js";
 import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
 // Display's Colour; the shaders' u_mode is the index. Capacity is the single colour with each trail's weight scaled by
@@ -97,6 +98,7 @@ const state = {
   div: null,
   // on an events page (/events/...): {day, code ("" for all of the day's events)}
   ev: null,
+  guide: true,  // on an events page, pause at each key moment (?guide=0: plain playback, labels still shown)
 };
 
 function fail(msg) {
@@ -550,6 +552,8 @@ async function loadBasemap(view) {
   const airports = bm.airports.slice().sort((a, b) => a[3] - b[3]);
   state.basemap = { view, layers, airports, grid: bm.grid || [] };
   labelKey = "";
+  // a departures-only event is framed on its airport, which comes from here
+  if (state.ev && state.day && state.day.ev && !evBox(state.day.ev, state.ev.code)) frameDiversions();
 }
 
 // fade from 0 at half of z0 to 1 at z0
@@ -1363,6 +1367,7 @@ function dimOthers() {
 const held = ({ day, row }) => ({ day, row, path: flightPath(day, row), have: day.have });
 
 function select(match, matches, at) {
+  guideSel = false;
   state.sel = { ...held(match), matches, at, view: "flight" };
   state.preview = null;
   wanted = null;
@@ -1720,6 +1725,7 @@ function strokePath(path, T, width, alpha) {
 let autoplay = false;
 
 function setPlaying(p) {
+  if (p && guideSel) clearSelection();  // a moment's aircraft, selected by the pause there
   autoplay = false;
   state.playing = p;
   noteView();  // the time is in the hash only while paused
@@ -1963,8 +1969,12 @@ function divPath() {
 
 // zoom to the box round the shown diversions or events, in the space beside the open panel or below it
 function frameDiversions() {
-  const box = state.day && (state.div ? divBox(state.day.div, state.div.airport, state.div.possible)
+  let box = state.day && (state.div ? divBox(state.day.div, state.div.airport, state.div.possible)
     : evBox(state.day.ev, state.ev.code));
+  if (!box && state.ev && state.day) {  // a departures-only event has no flights to frame: its airport, 250 km across
+    const e = evEvents(state.day.ev, state.ev.code)[0], at = e && airportAt(e.airports[0]);
+    if (at) box = [at.x - 125e3, at.y - 125e3, at.x + 125e3, at.y + 125e3];
+  }
   if (!box) return;
   const gap = 24, W = innerWidth, H = innerHeight, dpr = window.devicePixelRatio || 1;
   const top = $("play").closest(".bar").getBoundingClientRect().bottom + gap;
@@ -2124,6 +2134,15 @@ function showEvents() {
   const dep = e.departures.to_short;
   list.append(el("div", { className: "count", textContent: (counted(e.arrivals) || "no arrivals affected") +
     (dep ? `; ${dep} fewer departures to it than the usual ${e.departures.to_usual}` : "") }));
+  // its moments: click to go there, as a guided pause does
+  const ms = momentsFor(ev, evCode);
+  if (ms.length) list.append(el("div", { className: "count", textContent: "Moments" }));
+  for (const m of ms) {
+    list.append(el("button", { type: "button", className: "moment", onclick: () => { pauseAt(m); showEvents(); } },
+      el("span", { textContent: timeText(m.t * 1000, d.meta.tz, state.dates) }),
+      el("span", { className: m.key ? "" : "muted", textContent: m.text })));
+  }
+  if (e.flights.length) list.append(el("div", { className: "count", textContent: "Flights" }));
   const fl = d.flights;
   for (const f of e.flights) {
     const info = flightInfo(fl, f.row);
@@ -2143,6 +2162,94 @@ function showEvents() {
     list.append(row);
   }
 }
+
+// ---- guided playback (guide.js): pauses at an event's key moments, labels by the aircraft or airport
+
+const LABEL_LINE_PX = 24;  // a guided label moved off another moves by this
+let guideSel = false;  // the selection was made by a pause at a moment, and goes when play carries on
+const guideMoments = () => (state.ev && state.day ? momentsFor(state.day.ev, state.ev.code) : []);
+const guidePaths = new Map();  // day/row -> {path, have}: the paths of the flights labelled
+function pathOf(d, row) {
+  const k = `${d.name}/${row}`;
+  let h = guidePaths.get(k);
+  if (!h || h.have !== d.have) guidePaths.set(k, h = { path: flightPath(d, row), have: d.have });
+  return h.path;
+}
+function airportAt(c) {
+  const a = state.basemap && state.basemap.airports.find((x) => x[0] === c);
+  return a ? { x: a[1], y: a[2] } : null;
+}
+// where a moment's label goes at T (seconds after the day's start): by its aircraft, where it is then or else where it
+// was at the moment; or at its airport
+function momentAt(m, T) {
+  const d = state.day;
+  if (m.row >= 0) {
+    const path = pathOf(d, m.row);  // none until its chunks are in
+    return path ? positionAt(path, T) || positionAt(path, m.t - d.meta.start) : null;
+  }
+  return m.airport ? airportAt(m.airport) : null;
+}
+// stop at a moment, with its aircraft selected (its path and card), until play carries on
+function pauseAt(m) {
+  const d = state.day;
+  state.T = Math.min(Math.max(m.t - d.meta.start, 0), d.meta.end - d.meta.start);
+  setPlaying(false);
+  if (m.row >= 0) {
+    const match = { day: d, row: m.row };
+    select(match, [match], [Infinity, Infinity]);
+    guideSel = true;
+  }
+}
+function drawGuide() {
+  const box = $("guide");
+  const d = state.day;
+  if (!state.ev || !d || !d.ev) {
+    if (box.childElementCount) box.replaceChildren();
+    return;
+  }
+  const dpr = window.devicePixelRatio || 1, T = state.T, now = d.meta.start + T;
+  const items = showing(guideMoments(), now).map((m) => ({ m, at: momentAt(m, T), ring: m.row < 0 }));
+  // a departures-only event's airport is ringed while it lasts
+  for (const e of evEvents(d.ev, state.ev.code)) {
+    const at = !e.arrivals.total && e.start <= now && now <= e.end ? airportAt(e.airports[0]) : null;
+    if (at && !items.some((i) => i.ring && i.m && i.m.airport === e.airports[0])) items.push({ at, ring: true });
+  }
+  const kids = [], placed = [];
+  for (const { m, at, ring } of items) {
+    if (!at) continue;
+    const [u, v] = toCanvas(at.x, at.y).map((c) => c / dpr);
+    if (u < -50 || v < -50 || u > innerWidth + 50 || v > innerHeight + 50) continue;
+    kids.push(el("span", { className: ring ? "mark ring" : "mark", style: `left: ${u}px; top: ${v}px` }));
+    if (!m) continue;
+    const text = labelText(m, timeText(m.t * 1000, d.meta.tz, state.dates));
+    // near the right edge, the label goes on the left of its mark; one that would cover another moves down a line,
+    // then up, until it is clear (newest first, so the newest keeps its place)
+    const left = u > innerWidth - 320, w = 7.2 * text.length + 20, gap = ring ? 20 : 14;
+    const x0 = left ? u - gap - w : u + gap;
+    let y = v;
+    for (const k of [0, 1, -1, 2, -2, 3, -3]) {
+      const yy = v + k * LABEL_LINE_PX;
+      if (!placed.some((b) => x0 < b[2] && b[0] < x0 + w && yy - 11 < b[3] && b[1] < yy + 11)) {
+        y = yy;
+        break;
+      }
+    }
+    placed.push([x0, y - 11, x0 + w, y + 11]);
+    kids.push(el("span", { className: `label${m.key ? " key" : ""}${ring ? " ring" : ""}${left ? " left" : ""}`,
+      style: `left: ${u}px; top: ${y}px`, textContent: text }));
+  }
+  const sig = kids.map((k) => k.className + k.style.cssText + k.textContent).join("|");
+  if (sig !== box.dataset.sig) {
+    box.dataset.sig = sig;
+    box.replaceChildren(...kids);
+  }
+}
+$("guide-on").addEventListener("change", (e) => {
+  state.guide = e.target.checked;
+  const params = new URLSearchParams(location.search);
+  state.guide ? params.delete("guide") : params.set("guide", "0");
+  writeQuery(params);
+});
 
 $("div-possible").addEventListener("change", (e) => {
   state.div.possible = e.target.checked;
@@ -2226,7 +2333,9 @@ function overlays() {
     for (const k of ["diverting", "continuing", "complete"]) set(`div-${k}`, `${n[k]} ${k}`);
   }
   if (state.ev && state.day) {
-    const text = tallyText(evCounts(state.day.ev, state.ev.code, m.start + state.T));
+    const shown = evEvents(state.day.ev, state.ev.code);
+    const text = shown.length && shown.every((e) => !e.arrivals.total) ? "departures only, no arrivals affected"
+      : tallyText(evCounts(state.day.ev, state.ev.code, m.start + state.T));
     if ($("ev-tally").textContent !== text) $("ev-tally").textContent = text;
   }
   const slider = $("time");
@@ -2317,6 +2426,10 @@ function frame(now) {
     if (state.playing) {
       const was = state.T, stop = divStopT();
       state.T += dt * state.speed;
+      if (state.ev && state.guide) {  // guided: stop at the first key moment passed
+        const hit = crossed(guideMoments(), state.meta.start + was, state.meta.start + state.T)[0];
+        if (hit) pauseAt(hit);
+      }
       if (stop !== null && was < stop && state.T >= stop) {  // a diversions page: the last of them has landed
         state.T = stop;
         setPlaying(false);
@@ -2334,6 +2447,7 @@ function frame(now) {
     updateCard();
     checkHover(now);
     drawLabels();
+    drawGuide();
     overlays();
   }
   checkIdle(now);
@@ -2402,6 +2516,9 @@ function frame(now) {
     const tog = $("toggle-diversions");
     Object.assign(tog, { hidden: false, textContent: "Events", title: "Events (F)" });
     $("div-possible").closest("label").hidden = true;
+    state.guide = params.get("guide") !== "0";
+    $("guide-on").checked = state.guide;
+    $("guide-box").hidden = false;
     $("diversions").querySelector(".hint").textContent = "Airline flights to the area that diverted, turned back, " +
       "went around or held for 10 minutes or more, and their onward flights.";
     $("planes").hidden = true;

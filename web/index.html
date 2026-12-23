@@ -18,6 +18,8 @@
 <canvas id="path"></canvas>
 <canvas id="labels"></canvas>
 
+<div id="guide" aria-live="polite"></div>  <!-- events pages: labels by the aircraft, under the controls and card -->
+
 <header id="huskorg">
   <h1>patterns.husk.org / flight</h1>
 </header>
@@ -84,6 +86,7 @@
     <div id="div-head"></div>
     <div id="div-list"></div>
     <label title="Also flights that landed away from their usual airport with no onward flight seen"><input type="checkbox" id="div-possible"> Include possible diversions</label>
+    <label id="guide-box" title="Pause at each key moment, with a label by the aircraft or airport" hidden><input type="checkbox" id="guide-on" checked> Guided</label>
     <p class="hint">Airline flights that landed away from the airport their callsign usually flies to, and their onward flights. Possible ones weren't seen flying on.</p>
   </div>
   <div id="display" class="bar panel" hidden>

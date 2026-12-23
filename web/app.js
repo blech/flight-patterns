@@ -1924,7 +1924,7 @@ window.addEventListener("keydown", (e) => {
     toggleKeys();
   } else if (keys.open) {
     return;  // the dialog handles Escape itself
-  } else if (e.code === "KeyF") {
+  } else if (e.code === (state.ev ? "KeyE" : "KeyF")) {  // events pages: E for the Events panel
     state.div || state.ev ? togglePanel($("toggle-diversions"), $("diversions"))
       : togglePanel($("toggle-filters"), $("filters"));
   } else if (e.code === "KeyD") {
@@ -2523,7 +2523,8 @@ function frame(now) {
       el("a", { href: "/events/", textContent: "events" }));
     $("toggle-filters").hidden = true;
     const tog = $("toggle-diversions");
-    Object.assign(tog, { hidden: false, textContent: "Events", title: "Events (F)" });
+    Object.assign(tog, { hidden: false, textContent: "Events", title: "Events (E)" });
+    $("key-panel").replaceChildren(el("th", {}, el("kbd", { textContent: "E" })), el("td", { textContent: "Events" }));
     $("div-possible").closest("label").hidden = true;
     state.guide = params.get("guide") !== "0";
     $("guide-on").checked = state.guide;

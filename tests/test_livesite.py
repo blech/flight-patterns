@@ -36,3 +36,12 @@ def test_index_doc_lists_days_with_diversions(tmp_path):
         (tmp_path / name).mkdir()
         (tmp_path / name / "meta.json").write_text(json.dumps(meta))
     assert index_doc(tmp_path)["diversions"] == ["2026-12-07-us"]
+
+
+def test_index_doc_lists_days_with_events(tmp_path):
+    from livesite import index_doc
+    for name, meta in (("2026-12-07-us", {"events": "events-ab.json"}), ("2026-12-08-us", {})):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "meta.json").write_text(json.dumps(meta))
+    assert index_doc(tmp_path)["events"] == ["2026-12-07-us"]
+    assert "events" not in index_doc(tmp_path / "2026-12-08-us")

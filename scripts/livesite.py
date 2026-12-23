@@ -47,8 +47,8 @@ def live_index(base: str = SITE_URL) -> list[str]:
 def index_doc(root: Path) -> dict:
     """The index.json for a folder of exports: every folder with a meta.json, those whose meta says the day is partial
     (it stops at 00:00 UTC until the next UTC day is released), how far each linked day is linked (if any is), and
-    the days with a diversions file (for the diversions pages' calendar; if any have one)."""
-    names, partial, linked, diversions = [], [], {}, []
+    the days with a diversions file and those with an events file (for those pages' calendars; if any have one)."""
+    names, partial, linked, diversions, events = [], [], {}, [], []
     for meta in sorted(root.glob("*/meta.json")):
         names.append(meta.parent.name)
         try:
@@ -59,7 +59,9 @@ def index_doc(root: Path) -> dict:
                 linked[meta.parent.name] = doc["linked_to"]
             if doc.get("diversions"):
                 diversions.append(meta.parent.name)
+            if doc.get("events"):
+                events.append(meta.parent.name)
         except (ValueError, OSError):
             pass
     return ({"datasets": names, "partial": partial} | ({"linked": linked} if linked else {})
-            | ({"diversions": diversions} if diversions else {}))
+            | ({"diversions": diversions} if diversions else {}) | ({"events": events} if events else {}))

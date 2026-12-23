@@ -361,3 +361,13 @@ def test_history_files_go_like_basemaps_and_published_ones_stay(tmp_path):
     assert "/data/history-us-2026-12-14.csv.gz" in blobs and names == ["2026-12-13-us", "2026-12-14-us"]
     files, blobs, _ = build(web, live, ["2026-12-13-us"], set(), set(), only={"history-us-2026-12-14.csv.gz"})
     assert set(p for p in blobs if p != "/data/index.json") == {"/data/history-us-2026-12-14.csv.gz"}
+
+
+def test_build_index_lists_days_with_an_events_file(tmp_path):
+    from deploy_web import build
+    web = tmp_path / "web"
+    _local_day(web, "a-us", 24, partial=False)
+    (web / "data" / "a-us" / "events-0a1b2c3d4e.json").write_text("{}")
+    live = {**_day("b-us"), "/data/b-us/events-1234567890.json": "x", **_day("c-us")}
+    _, blobs, _ = build(web, live, ["b-us", "c-us"], set(), set())
+    assert json.loads(blobs["/data/index.json"])["events"] == ["a-us", "b-us"]

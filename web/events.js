@@ -42,14 +42,20 @@ export function evEnd(ev, code) {
   return at.length ? Math.max(...at) : null;
 }
 
-// the running tally at t (UTC seconds): the shown events' flights by outcome, each once its first symptom has happened
+// the running tally at t (UTC seconds): the shown events' flights by outcome, each once its first symptom has happened;
+// and flew_on, the diverted or turned-back ones whose onward flight has left (for the airport they were bound for)
 export function evCounts(ev, code, t) {
-  const n = { diverted: 0, turned_back: 0, go_around: 0, held: 0 };
-  for (const e of evEvents(ev, code)) for (const f of e.flights) if (f.first <= t) n[KEY[f.outcome]]++;
+  const n = { diverted: 0, turned_back: 0, go_around: 0, held: 0, flew_on: 0 };
+  for (const e of evEvents(ev, code)) {
+    for (const f of e.flights) {
+      if (f.first <= t) n[KEY[f.outcome]]++;
+      if (f.next >= 0 && (f.onward_left ?? Infinity) <= t) n.flew_on++;
+    }
+  }
   return n;
 }
 
 export function tallyText(n) {
-  const parts = OUTCOMES.filter(([k]) => n[k]).map(([k, w]) => `${n[k]} ${w}`);
+  const parts = [...OUTCOMES, ["flew_on", "flew on"]].filter(([k]) => n[k]).map(([k, w]) => `${n[k]} ${w}`);
   return parts.length ? parts.join(", ") : "no flights affected yet";
 }

@@ -896,7 +896,7 @@ function showDay(name) {
   $("prev-day").disabled = i <= 0;
   $("next-day").disabled = i < 0 || i >= dates.length - 1;
   buildDays(dates, date);
-  document.title = `patterns.husk.org/flights - ${regionLabel(region)}, ${dateLabel(date, "short")}`;
+  document.title = `patterns.husk.org/${section() || "flights"} - ${regionLabel(region)}, ${dateLabel(date, "short")}`;
 }
 
 const regionDates = (region) => state.names.filter((n) => split(n)[1] === region).map((n) => split(n)[0]).sort();
@@ -2138,7 +2138,7 @@ function showEvents() {
     el("span", {}, info.callsign ? code(info.callsign) : "No callsign"),
     el("span", {}, code(info.from), " → ", code(f.dest)),
     el("span", { textContent: timeText(f.first * 1000, d.meta.tz, state.dates) }),
-    el("span", { className: "muted", textContent: OUTCOME_WORD[f.outcome] || f.outcome }));
+    el("span", { className: "muted", textContent: (OUTCOME_WORD[f.outcome] || f.outcome) + (f.next >= 0 ? ", flew on" : "") }));
     if (current) row.setAttribute("aria-current", "true");
     list.append(row);
   }
@@ -2394,8 +2394,10 @@ function frame(now) {
   }
   if (route.events !== undefined) {  // the diversions pages' layout, with events' panel and tally
     state.ev = { day: name, code: route.events };
-    document.title = "Events · Flight Patterns";
-    $("huskorg").querySelector("h1").textContent = "patterns.husk.org / events";
+    document.title = "patterns.husk.org/events";
+    // the site's front page, and the table of events
+    $("huskorg").querySelector("h1").replaceChildren(el("a", { href: "/", textContent: "patterns.husk.org" }), " / ",
+      el("a", { href: "/events/", textContent: "events" }));
     $("toggle-filters").hidden = true;
     const tog = $("toggle-diversions");
     Object.assign(tog, { hidden: false, textContent: "Events", title: "Events (F)" });
@@ -2404,7 +2406,8 @@ function frame(now) {
       "went around or held for 10 minutes or more, and their onward flights.";
     $("planes").hidden = true;
     $("div-count").replaceChildren(el("span", { id: "ev-tally",
-      title: "The event's flights so far, each counted by the first of: diverted, turned back, went around, held" }));
+      title: "The event's flights so far, each counted by the first of: diverted, turned back, went around, held; " +
+        "and those that diverted or turned back and then flew on" }));
     $("div-count").hidden = false;
     $("speed").value = "300";
     state.speed = 300;

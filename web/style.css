@@ -45,6 +45,8 @@ html, body {
   pointer-events: none;   /* drags and wheel zooms still reach the map underneath */
 }
 #huskorg a { pointer-events: auto; }   /* if you add a link */
+#huskorg h1 a { color: inherit; text-decoration: none; }
+#huskorg h1 a:hover { color: var(--accent); }
 header h1 {
   color: var(--text);
   font-size: 36px;

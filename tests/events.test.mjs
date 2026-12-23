@@ -4,7 +4,8 @@ import { ENTER_S, evBox, evCounts, evEnd, evEvents, evRows, evStart, tallyText }
 
 // as attach_events.py writes events-<h>.json
 const f = (row, outcome, first, landed, next = -1, onward_landed = null) =>
-  ({ row, outcome, first, landed, next, onward_landed, origin: "LAX", dest: "FAT", expected: "SFO" });
+  ({ row, outcome, first, landed, next, onward_landed, onward_left: next >= 0 ? landed + 1000 : null,
+     origin: "LAX", dest: "FAT", expected: "SFO" });
 const EV = {
   events: [
     { code: "SFO", start: 1000, end: 9000, box: [0, 0, 100, 50],
@@ -37,13 +38,17 @@ test("box, start (ENTER_S before the first symptom) and end", () => {
 });
 
 test("the tally: each flight counted by its outcome once its first symptom has happened", () => {
-  assert.deepEqual(evCounts(EV, "SFO", 0), { diverted: 0, turned_back: 0, go_around: 0, held: 0 });
-  assert.deepEqual(evCounts(EV, "SFO", 1600), { diverted: 1, turned_back: 0, go_around: 1, held: 0 });
-  assert.deepEqual(evCounts(EV, "", 30000), { diverted: 1, turned_back: 1, go_around: 1, held: 1 });
+  assert.deepEqual(evCounts(EV, "SFO", 0), { diverted: 0, turned_back: 0, go_around: 0, held: 0, flew_on: 0 });
+  assert.deepEqual(evCounts(EV, "SFO", 1600), { diverted: 1, turned_back: 0, go_around: 1, held: 0, flew_on: 0 });
+  // the diverted flight's onward flight left at 5000
+  assert.equal(evCounts(EV, "SFO", 4999).flew_on, 0);
+  assert.equal(evCounts(EV, "SFO", 5000).flew_on, 1);
+  assert.deepEqual(evCounts(EV, "", 30000), { diverted: 1, turned_back: 1, go_around: 1, held: 1, flew_on: 2 });
 });
 
 test("tally words leave out the outcomes not seen; nothing yet says so", () => {
   assert.equal(tallyText({ diverted: 12, turned_back: 0, go_around: 3, held: 20 }), "12 diverted, 3 went around, 20 held");
+  assert.equal(tallyText({ diverted: 12, turned_back: 0, go_around: 0, held: 0, flew_on: 5 }), "12 diverted, 5 flew on");
   assert.equal(tallyText({ diverted: 0, turned_back: 1, go_around: 0, held: 0 }), "1 turned back");
   assert.equal(tallyText({ diverted: 0, turned_back: 0, go_around: 0, held: 0 }), "no flights affected yet");
 });

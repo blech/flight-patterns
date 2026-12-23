@@ -65,6 +65,11 @@ def match_rows(icao: str, t0: float, first: dict, day_start: float | None = None
     return best[0] if best is not None and abs(best[1] - target) <= MATCH_S else -1
 
 
+def _code(v) -> str | None:
+    """An airport code, or None (events.py writes NaN for one not known, which browsers can't parse)."""
+    return v if isinstance(v, str) else None
+
+
 def _box(v: dict, sel: np.ndarray, centre) -> list | None:
     if centre is not None:
         sel = sel & (np.hypot(v["x"] - centre[0], v["y"] - centre[1]) <= BOX_REACH_M)
@@ -111,8 +116,8 @@ def events_doc(events: list[dict], flights: dict, v: dict, day_start: float) -> 
                 starts.append((v["x"][k], v["y"][k]))
             if nxt >= 0:
                 sel |= v["row"] == nxt
-            fl.append(dict(row=row, outcome=f["outcome"], origin=f["origin"], expected=f.get("expected"),
-                           dest=f["dest"], first=t_first, landed=f["t1"], next=nxt,
+            fl.append(dict(row=row, outcome=f["outcome"], origin=_code(f["origin"]), expected=_code(f.get("expected")),
+                           dest=_code(f["dest"]), first=t_first, landed=f["t1"], next=nxt,
                            onward_left=seen[nxt][0] if nxt >= 0 else None,
                            onward_landed=seen[nxt][1] if nxt >= 0 else None, symptoms=sym))
         centre = tuple(np.median(np.array(starts), axis=0)) if starts else None
@@ -133,7 +138,7 @@ def attach(d: Path, events: list[dict]) -> str | None:
     if mine:
         flights = json.loads((d / meta["flights"]).read_text())
         doc, missing = events_doc(mine, flights, export_vertices(d, meta), meta["start"])
-        data = json.dumps(doc, separators=(",", ":")).encode()
+        data = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
         name = f"events-{hashlib.sha1(data).hexdigest()[:10]}.json"
         (d / name).write_bytes(data)
         meta["events"] = name

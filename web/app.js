@@ -2104,8 +2104,9 @@ function showEvents() {
     head.replaceChildren(el("span", { textContent: "No events found for this day" }));
     return;
   }
-  const span = (e) => `${timeText(e.start * 1000, e.tz || d.meta.tz, state.dates)} to ${
-    timeText(e.end * 1000, e.tz || d.meta.tz, state.dates)}`;
+  // in the map's zone, as the clock and the flights' times are
+  const span = (e) => `${timeText(e.start * 1000, d.meta.tz, state.dates)} to ${
+    timeText(e.end * 1000, d.meta.tz, state.dates)}`;
   if (!evCode) {
     head.replaceChildren(el("span", { textContent: "The day's events, by when they began" }));
     for (const e of shown) {

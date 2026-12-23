@@ -104,3 +104,17 @@ def test_main_attaches_to_each_matching_export(tmp_path):
                                    events=[event([flight("a", START + 1000, START + 5000, "held")])])))
     main([str(evs), "--data", str(data)])
     assert "events" in json.loads((data / "2026-11-18-us" / "meta.json").read_text())
+
+
+def test_unknown_airports_are_null_not_nan(tmp_path):
+    # events.py writes a flight first seen in the air with origin NaN; browsers can't parse NaN
+    d = tmp_path / "2026-11-18-us"
+    write_export(d, [(0, [(0, 0, START + 1000), (5_000, 0, START + 5000)])], [("UAL1", "a")])
+    fl = flight("a", START + 1000, START + 5000, "held", expected=float("nan"))
+    fl["origin"] = float("nan")
+    text = (d / attach(d, [event([fl])])).read_text()
+
+    def refuse(c):
+        raise ValueError(c)
+    f = json.loads(text, parse_constant=refuse)["events"][0]["flights"][0]
+    assert f["origin"] is None and f["expected"] is None

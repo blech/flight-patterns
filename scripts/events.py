@@ -610,7 +610,8 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
                           go_around=count["go-around"], held=count["held"]),
             departures=dep,
             flights=[dict(icao=r["icao"], callsign=r["callsign"], t0=float(r["t0"]), t1=float(r["t1"]),
-                          origin=r["origin"], dest=r["dest"],
+                          origin=r["origin"] if isinstance(r["origin"], str) else None,
+                          dest=r["dest"] if isinstance(r["dest"], str) else None,
                           expected=r["expected"] if isinstance(r["expected"], str) else None,
                           outcome=r["outcome"], symptoms=[[float(t), k, d] for t, k, d in r["symptoms"]])
                      for r in sorted(fl, key=lambda r: r["first_t"])],

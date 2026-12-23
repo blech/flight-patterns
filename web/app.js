@@ -22,7 +22,8 @@ import { ALT_STEP, ALT_TOP, band, bandParam, bandText, parseBand } from "./band.
 import { candidates, clears, fitPath, flightPath, isCurrent, needsEnds, positionAt } from "./pick.js";
 import { capacity, REF_WLU, WEIGHT_STEPS, weights } from "./capacity.js";
 import { CLIMB_RGB, climbRgb, climbs, directionRgb, MIXED_RGB, WHEEL } from "./motion.js";
-import { dayPath, pathFor, routeName, split, diversionDays } from "./route.js";
+import { dayPath, pathFor, routeName, split, sectionDays } from "./route.js";
+import { evBox, evCounts, evEnd, evEvents, evRows, evStart, tallyText, OUTCOMES } from "./events.js";
 import { divBox, divClusters, divCounts, divEnd, divFlights, divGroups, divRows, divStart } from "./diversions.js";
 
 // Display's Colour; the shaders' u_mode is the index. Capacity is the single colour with each trail's weight scaled by
@@ -94,6 +95,8 @@ const state = {
   sel: null, preview: null,
   // on a diversions page (/diversions/...): {day (the export's name), airport ("" for all of the day's), possible}
   div: null,
+  // on an events page (/events/...): {day, code ("" for all of the day's events)}
+  ev: null,
 };
 
 function fail(msg) {
@@ -379,7 +382,7 @@ function writePath(name, how) {
   const params = new URLSearchParams(location.search);
   params.delete("data");  // the old form, ?data=<date>-<region>
   params.delete("flight");  // it belongs to the day being left
-  history[how === "push" ? "pushState" : "replaceState"](null, "", address(dayPath(name, divPath()), params, location.hash));
+  history[how === "push" ? "pushState" : "replaceState"](null, "", address(dayPath(name, divPath(), section()), params, location.hash));
 }
 
 // Same rules as flights.select_flights: route is either direction; every field given must match. The altitude band
@@ -416,8 +419,9 @@ function showBand() {
   return b;
 }
 
-// a filter on flights that the current day can apply (it needs the day's flights table); a diversions page is one
-const byFlight = () => !!((filterSpec || state.div) && state.day && state.day.flights);
+// a filter on flights that the current day can apply (it needs the day's flights table); a diversions or events page
+// is one
+const byFlight = () => !!((filterSpec || state.div || state.ev) && state.day && state.day.flights);
 // other traffic not drawn at all: Other traffic set to Hidden while a filter is on
 const hideOthers = () => state.filterActive && state.others === "hide";
 
@@ -461,6 +465,12 @@ function selectFlights(d) {
     for (const row of divRows(divFlights(d.div, d.name === state.div.day ? state.div.airport : "", state.div.possible))) {
       mask[row] = 1;
     }
+    d.mask = mask;
+    return uploadSelection(d);
+  }
+  if (state.ev && fl) {  // an events page: its flights and their onward flights
+    const mask = new Uint8Array(fl.n);
+    for (const row of evRows(d.ev, d.name === state.ev.day ? state.ev.code : "")) mask[row] = 1;
     d.mask = mask;
     return uploadSelection(d);
   }
@@ -767,10 +777,12 @@ async function loadDay(name, T, quiet) {
   const flights = meta.flights ? await fetchJSON(base + meta.flights) : null;
   // on a diversions page, the day's diversions (none: an export without them, or a failed fetch)
   const div = state.div && meta.diversions ? await fetchJSON(base + meta.diversions).catch(() => null) : null;
+  // on an events page, the day's events
+  const ev = state.ev && meta.events ? await fetchJSON(base + meta.events).catch(() => null) : null;
   if (d.dropped) return d;
-  if (typeof T === "function") T = T(meta, div);  // a time that needs the export's clock (a link's ?t=)
+  if (typeof T === "function") T = T(meta, div, ev);  // a time that needs the export's clock (a link's ?t=)
   d.T = T;
-  Object.assign(d, { meta, flights, div, chunks: new Array(meta.chunks.length).fill(null) });
+  Object.assign(d, { meta, flights, div, ev, chunks: new Array(meta.chunks.length).fill(null) });
   weigh(d);
   uploadSelection(d);
   selectFlights(d);
@@ -821,6 +833,7 @@ async function loadEnds(d) {
 // make d the current day, keeping the overlays and URL in step
 function setCurrent(d, how = "replace") {
   if (state.div && state.div.day !== d.name) Object.assign(state.div, { day: d.name, airport: "" });
+  if (state.ev && state.ev.day !== d.name) Object.assign(state.ev, { day: d.name, code: "" });
   state.day = d;
   state.meta = d.meta;
   state.flights = d.flights;
@@ -831,6 +844,7 @@ function setCurrent(d, how = "replace") {
   fillDatalists();
   showSelection();
   showDiversions();
+  showEvents();
   loadBasemap(d.meta.view || "us");
 }
 
@@ -1017,14 +1031,20 @@ async function loadDataset(name, how = "keep") {
     const t = divStart(div, airport(), state.div.possible);
     return t === null ? state.T : Math.max(0, t - meta.start);
   };
-  const d = await loadDay(name, at ? (meta) => clockToT(meta, name, at) ?? state.T : state.div ? divT : state.T);
+  // an events page starts a little before its event's (or the day's first event's) first symptom
+  const evT = (meta, div, ev) => {
+    const t = evStart(ev, state.ev.day === name ? state.ev.code : "");
+    return t === null ? state.T : Math.max(0, t - meta.start);
+  };
+  const d = await loadDay(name, at ? (meta) => clockToT(meta, name, at) ?? state.T
+    : state.div ? divT : state.ev ? evT : state.T);
   if (token !== loadToken) return dropDay(d);
   state.days = [d];
-  state.T = Math.min(at || state.div ? d.T : state.T, d.meta.end - d.meta.start);
+  state.T = Math.min(at || state.div || state.ev ? d.T : state.T, d.meta.end - d.meta.start);
   setCurrent(d, how);
   applyFilters();  // the form may hold filters from the URL
   fitView(!sameRegion);
-  if (state.div && !(hashPending && parseHash().view)) frameDiversions();
+  if ((state.div || state.ev) && !(hashPending && parseHash().view)) frameDiversions();
   if (hashPending) readHash();
   hashPending = false;
   noteView();
@@ -1146,7 +1166,7 @@ function writeHash() {
   if (!home) parts.push(state.zoom.toFixed(2), (state.center[0] / 1000).toFixed(2), (state.center[1] / 1000).toFixed(2));
   const h = parts.length ? "#" + parts.join("/") : "";
   const flight = !!state.sel && new URLSearchParams(location.search).has("flight");
-  const path = pathFor(location.pathname, state.day.name, paused || flight, divPath());
+  const path = pathFor(location.pathname, state.day.name, paused || flight, divPath(), section());
   if (h !== location.hash || path !== location.pathname) history.replaceState(null, "", path + location.search + h);
 }
 // the current time as the clock shows it, to the minute; the very end of a day is written as a minute before it,
@@ -1188,14 +1208,17 @@ window.addEventListener("hashchange", () => {
 // back and forward between days: the address names the day, its hash the moment and view
 window.addEventListener("popstate", () => {
   if (!state.day) return;
-  const { name, diversions } = routeName(state.names, location);
-  if ((diversions !== undefined) !== !!state.div) return location.reload();  // into or out of the diversions pages
+  const { name, diversions, events } = routeName(state.names, location);
+  // into or out of the diversions or events pages
+  if ((diversions !== undefined) !== !!state.div || (events !== undefined) !== !!state.ev) return location.reload();
   if (state.div && name === state.day.name && diversions !== state.div.airport) {
     return setDivAirport(diversions, "keep");
   }
+  if (state.ev && name === state.day.name && events !== state.ev.code) return setEvCode(events, "keep");
   if (!name || name === state.day.name) return;
   if (state.div) state.div.day = name;
   if (state.div) state.div.airport = diversions;
+  if (state.ev) Object.assign(state.ev, { day: name, code: events });
   const at = parseHash().time;
   linkTime = at;
   hashPending = true;
@@ -1367,7 +1390,7 @@ function writeFlight() {
   const key = sel && sel.day === state.day ? flightKey(sel.day, sel.row) : null;
   if (key === params.get("flight")) return;
   key ? params.set("flight", key) : params.delete("flight");
-  writeQuery(params, key ? pathFor(location.pathname, sel.day.name, true, divPath()) : location.pathname);
+  writeQuery(params, key ? pathFor(location.pathname, sel.day.name, true, divPath(), section()) : location.pathname);
 }
 
 // As the linked day arrives: select the link's flight once it is certain which it is. A link with no time goes to the
@@ -1896,7 +1919,8 @@ window.addEventListener("keydown", (e) => {
   } else if (keys.open) {
     return;  // the dialog handles Escape itself
   } else if (e.code === "KeyF") {
-    state.div ? togglePanel($("toggle-diversions"), $("diversions")) : togglePanel($("toggle-filters"), $("filters"));
+    state.div || state.ev ? togglePanel($("toggle-diversions"), $("diversions"))
+      : togglePanel($("toggle-filters"), $("filters"));
   } else if (e.code === "KeyD") {
     togglePanel($("toggle-display"), $("display"));
   } else if (e.code === "BracketLeft" || e.code === "BracketRight") {
@@ -1921,22 +1945,26 @@ window.addEventListener("keydown", (e) => {
 
 const DIV_STOP_AFTER_S = 120;  // playback stops this long after the last diverted or onward flight landed
 
-// on a diversions page, the time playback stops (seconds after the current day's start), or null
+// on a diversions or events page, the time playback stops (seconds after the current day's start), or null
 function divStopT() {
   const d = state.day;
-  if (!state.div || !d || !d.div) return null;
-  const t = divEnd(d.div, state.div.airport, state.div.possible);
+  if (!d) return null;
+  const t = state.div && d.div ? divEnd(d.div, state.div.airport, state.div.possible)
+    : state.ev && d.ev ? evEnd(d.ev, state.ev.code) : null;
   return t === null ? null : t - d.meta.start + DIV_STOP_AFTER_S;
 }
 
-// the airport part of the address: undefined off the diversions pages
+// the section the page is in (diversions, events; undefined: the ordinary player), and what follows the date in its
+// address: the airport, or the event's code
+const section = () => (state.div ? "diversions" : state.ev ? "events" : undefined);
 function divPath() {
-  return state.div ? state.div.airport : undefined;
+  return state.div ? state.div.airport : state.ev ? state.ev.code : undefined;
 }
 
-// zoom to the box round the shown diversions, in the space beside the open panel or below it
+// zoom to the box round the shown diversions or events, in the space beside the open panel or below it
 function frameDiversions() {
-  const box = state.day && divBox(state.day.div, state.div.airport, state.div.possible);
+  const box = state.day && (state.div ? divBox(state.day.div, state.div.airport, state.div.possible)
+    : evBox(state.day.ev, state.ev.code));
   if (!box) return;
   const gap = 24, W = innerWidth, H = innerHeight, dpr = window.devicePixelRatio || 1;
   const top = $("play").closest(".bar").getBoundingClientRect().bottom + gap;
@@ -2033,6 +2061,88 @@ function showDiversions() {
     list.append(row);
   }
 }
+// ---------------------------------------------------------------- the events pages
+// /events/<region>/<date>/<code> (events.js): only one event's affected flights and the flights they carried on as
+// are drawn (all the day's events', without a code), framed on them, from a little before the first symptom to the
+// end. The page is the diversions pages' (their panel, tally and playback), with events' words.
+
+// another event of the day ("": all of them): redraw, reframe, and play from just before it
+function setEvCode(code, how = "push") {
+  const d = state.day;
+  state.ev.code = code;
+  if (how !== "keep") {
+    const params = new URLSearchParams(location.search);
+    params.delete("flight");
+    history[how === "push" ? "pushState" : "replaceState"](null, "", address(dayPath(d.name, code, "events"), params, ""));
+  }
+  clearSelection();
+  selectFlights(d);
+  showEvents();
+  frameDiversions();
+  const t = evStart(d.ev, code);
+  if (t !== null) state.T = Math.min(Math.max(t - d.meta.start, 0), d.meta.end - d.meta.start);
+  setPlaying(true);
+}
+
+const OUTCOME_WORD = { diverted: "diverted", "turned back": "turned back", "go-around": "went around", held: "held" };
+const counted = (a) => OUTCOMES.filter(([k]) => a[k]).map(([k, w]) => `${a[k]} ${w}`).join(", ");
+
+// the panel: the day's events, or one event's flights
+function showEvents() {
+  if (!state.ev || !state.day) return;
+  const d = state.day, { code: evCode } = state.ev, ev = d.ev;
+  const head = $("div-head"), list = $("div-list");
+  list.replaceChildren();
+  const go = (c) => (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+    e.preventDefault();
+    setEvCode(c);
+  };
+  const href = (c) => address(dayPath(d.name, c, "events"), new URLSearchParams(location.search), "");
+  const shown = evEvents(ev, evCode);
+  if (!shown.length) {
+    head.replaceChildren(el("span", { textContent: "No events found for this day" }));
+    return;
+  }
+  const span = (e) => `${timeText(e.start * 1000, e.tz || d.meta.tz, state.dates)} to ${
+    timeText(e.end * 1000, e.tz || d.meta.tz, state.dates)}`;
+  if (!evCode) {
+    head.replaceChildren(el("span", { textContent: "The day's events, by when they began" }));
+    for (const e of shown) {
+      list.append(el("div", { className: "count", textContent: span(e) }));
+      list.append(el("div", { className: "cluster" },
+        el("a", { href: href(e.code), onclick: go(e.code) }, code(e.code)),
+        el("span", { className: "muted" }, `${e.areas.join(", ")}: ${counted(e.arrivals) || "departures fell short"}`)));
+    }
+    return;
+  }
+  const e = shown[0];
+  head.replaceChildren(
+    el("span", {}, code(e.code), ` ${e.areas.join(", ")}, ${span(e)}`),
+    el("a", { href: href(""), onclick: go(""), title: "Every event this day" }, "All of the day's"));
+  const dep = e.departures.to_short;
+  list.append(el("div", { className: "count", textContent: (counted(e.arrivals) || "no arrivals affected") +
+    (dep ? `; ${dep} fewer departures to it than the usual ${e.departures.to_usual}` : "") }));
+  const fl = d.flights;
+  for (const f of e.flights) {
+    const info = flightInfo(fl, f.row);
+    const show = () => { state.preview = held({ day: d, row: f.row }); }, unshow = () => { state.preview = null; };
+    const current = state.sel && state.sel.day === d && state.sel.row === f.row;
+    const row = el("button", { type: "button", onpointerenter: show, onfocus: show, onpointerleave: unshow, onblur: unshow,
+      onclick: () => {
+        const match = { day: d, row: f.row };
+        select(match, [match], [Infinity, Infinity]);
+        showEvents();
+      } },
+    el("span", {}, info.callsign ? code(info.callsign) : "No callsign"),
+    el("span", {}, code(info.from), " → ", code(f.dest)),
+    el("span", { textContent: timeText(f.first * 1000, d.meta.tz, state.dates) }),
+    el("span", { className: "muted", textContent: OUTCOME_WORD[f.outcome] || f.outcome }));
+    if (current) row.setAttribute("aria-current", "true");
+    list.append(row);
+  }
+}
+
 $("div-possible").addEventListener("change", (e) => {
   state.div.possible = e.target.checked;
   const params = new URLSearchParams(location.search);
@@ -2114,6 +2224,10 @@ function overlays() {
     const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
     for (const k of ["diverting", "continuing", "complete"]) set(`div-${k}`, `${n[k]} ${k}`);
   }
+  if (state.ev && state.day) {
+    const text = tallyText(evCounts(state.day.ev, state.ev.code, m.start + state.T));
+    if ($("ev-tally").textContent !== text) $("ev-tally").textContent = text;
+  }
   const slider = $("time");
   if (document.activeElement !== slider) slider.value = Math.floor(state.T);
   slider.style.setProperty("--p", `${(100 * slider.value) / slider.max}%`);  // the played part of the track
@@ -2140,7 +2254,8 @@ function draw() {
   gl.uniform1i(trails.u.u_weigh, state.colour === "capacity" ? 1 : 0);
   gl.uniform1i(trails.u.u_byFlight, byFlight() ? 1 : 0);
   gl.uniform2f(trails.u.u_band, altBand ? altBand[0] / 1000 : -1, altBand && altBand[1] !== Infinity ? altBand[1] / 1000 : 1e6);
-  gl.uniform1i(trails.u.u_only, state.div || hideOthers() ? 1 : 0);  // a diversions page draws only its flights
+  // a diversions or events page draws only its flights
+  gl.uniform1i(trails.u.u_only, state.div || state.ev || hideOthers() ? 1 : 0);
   gl.activeTexture(gl.TEXTURE0);
   gl.uniform1i(trails.u.u_sel, 0);
   // every loaded day, each at the current time in its own clock (the previous day's last trails, the next's first)
@@ -2250,8 +2365,8 @@ function frame(now) {
   const regions = fetchJSON("/regions.json").then((r) => { REGIONS = r; }, () => {});
   let names = [];
   try {
-    // the diversions pages' calendar, ‹ › and latest day go by the days with diversions
-    names = diversionDays(await fetchJSON("/data/index.json", { cache: "no-cache" }), location);
+    // the diversions and events pages' calendar, ‹ › and latest day go by the days with diversions or events
+    names = sectionDays(await fetchJSON("/data/index.json", { cache: "no-cache" }), location);
   } catch {
     if (!params.get("data")) fail("No data/index.json: run scripts/export_web.py first.");
   }
@@ -2276,6 +2391,29 @@ function frame(now) {
     $("alt-hi").value = ALT_TOP;
     altBand = showBand();
   }
+  if (route.events !== undefined) {  // the diversions pages' layout, with events' panel and tally
+    state.ev = { day: name, code: route.events };
+    document.title = "Events · Flight Patterns";
+    $("huskorg").querySelector("h1").textContent = "patterns.husk.org / events";
+    $("toggle-filters").hidden = true;
+    const tog = $("toggle-diversions");
+    Object.assign(tog, { hidden: false, textContent: "Events", title: "Events (F)" });
+    $("div-possible").closest("label").hidden = true;
+    $("diversions").querySelector(".hint").textContent = "Airline flights to the area that diverted, turned back, " +
+      "went around or held for 10 minutes or more, and their onward flights.";
+    $("planes").hidden = true;
+    $("div-count").replaceChildren(el("span", { id: "ev-tally",
+      title: "The event's flights so far, each counted by the first of: diverted, turned back, went around, held" }));
+    $("div-count").hidden = false;
+    $("speed").value = "300";
+    state.speed = 300;
+    $("end").closest("label").hidden = true;  // playback stops at the event's end (divStopT)
+    setEnd("stop", false);
+    togglePanel(tog, $("diversions"), true);
+    $("alt-lo").value = 0;
+    $("alt-hi").value = ALT_TOP;
+    altBand = showBand();
+  }
   if (!names.includes(name)) names.push(name);  // ?data= naming a local export the index doesn't list
   state.names = names;
   if (route.unlisted) {  // a day or region with no data: say so, and show the latest instead
@@ -2285,7 +2423,7 @@ function frame(now) {
   await regions;
   fillMenus();
   showDay(name);
-  if (!state.div && (FILTERS.some((k) => params.get(k)) || linkBand)) togglePanel($("toggle-filters"), $("filters"), true);
+  if (!state.div && !state.ev && (FILTERS.some((k) => params.get(k)) || linkBand)) togglePanel($("toggle-filters"), $("filters"), true);
   resize();
   requestAnimationFrame(frame);
   // start mid-morning, when the sky is filling up; a link with a time (#1435, or the old ?t=1435) opens paused there

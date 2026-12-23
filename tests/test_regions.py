@@ -45,6 +45,9 @@ def test_redirects_cover_every_region():
         assert (f"/{name}/*", "/index.html", "200") in rules, name
     assert ("/diversions", "/index.html", "200") in rules
     assert ("/diversions/*", "/index.html", "200") in rules
+    # /events itself is the table page (web/events/index.html); the events below it are the player
+    assert ("/events/*", "/index.html", "200") in rules
+    assert not any(r[0] == "/events" for r in rules)
 
 
 def test_serve_routes_every_region():
@@ -56,6 +59,9 @@ def test_serve_routes_every_region():
         assert serve.ROUTE.match(f"/{name}") and serve.ROUTE.match(f"/{name}/2026-12-10"), name
     assert serve.ROUTE.match("/diversions") and serve.ROUTE.match("/diversions/us/2026-12-10/SFO")
     assert not serve.ROUTE.match("/about/")
+    assert serve.ROUTE.match("/events/us/2026-12-10/JFK-2") and serve.ROUTE.match("/events/europe")
+    assert not serve.ROUTE.match("/events") and not serve.ROUTE.match("/events/")
+    assert not serve.ROUTE.match("/events/page.js")
 
 
 def test_web_link_is_the_same_file():

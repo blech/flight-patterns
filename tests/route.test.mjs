@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dayPath, diversionDays, pathFor, routeName } from "../web/route.js";
+import { dayPath, diversionDays, pathFor, routeName, sectionDays } from "../web/route.js";
 
 // the index is sorted by name; Japan's newest (partial) day is dated a day ahead of the others'
 const NAMES = ["2026-12-12-europe", "2026-12-12-neasia", "2026-12-12-us", "2026-12-13-europe", "2026-12-13-neasia",
@@ -73,4 +73,27 @@ test("diversions pages offer only the days with a diversions file; an old index 
   assert.deepEqual(diversionDays(index, { pathname: "/us", search: "" }), NAMES);  // the ordinary pages: all
   assert.deepEqual(diversionDays({ datasets: NAMES }, loc), NAMES);
   assert.deepEqual(diversionDays({ datasets: NAMES, diversions: [] }, loc), NAMES);  // none at all: don't go blank
+});
+
+test("/events/<region>/<date>/<code>: one event; without a code, the day's events", () => {
+  assert.deepEqual(at("/events/us/2026-12-12/SFO"), { name: "2026-12-12-us", events: "SFO" });
+  assert.deepEqual(at("/events/us/2026-12-12/jfk-2/"), { name: "2026-12-12-us", events: "JFK-2" });
+  assert.deepEqual(at("/events/us/2026-12-12"), { name: "2026-12-12-us", events: "" });
+  assert.deepEqual(at("/events/europe"), { name: "2026-12-13-europe", events: "" });
+  assert.deepEqual(at("/events/us/2020-01-01/SFO"),
+    { name: "2026-12-13-us", events: "", unlisted: true, path: "/events/us" });
+});
+
+test("an events address keeps naming its day and event", () => {
+  assert.equal(dayPath("2026-12-12-us", "JFK-2", "events"), "/events/us/2026-12-12/JFK-2");
+  assert.equal(dayPath("2026-12-12-us", "", "events"), "/events/us/2026-12-12");
+  assert.equal(pathFor("/events/us/2026-12-12/SFO", "2026-12-12-us", true, "SFO", "events"),
+    "/events/us/2026-12-12/SFO");
+});
+
+test("the events pages offer only days with an events file", () => {
+  const index = { datasets: NAMES, events: ["2026-12-12-us"], diversions: ["2026-12-13-us"] };
+  assert.deepEqual(sectionDays(index, { pathname: "/events/us", search: "" }), ["2026-12-12-us"]);
+  assert.deepEqual(sectionDays(index, { pathname: "/diversions/us", search: "" }), ["2026-12-13-us"]);
+  assert.deepEqual(sectionDays(index, { pathname: "/us", search: "" }), NAMES);
 });

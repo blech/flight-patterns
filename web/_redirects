@@ -15,3 +15,5 @@ https://flight-patterns.netlify.app/*  https://patterns.husk.org/:splat  301!
 /world/*    /index.html  200
 /diversions    /index.html  200
 /diversions/*  /index.html  200
+# /events is the table page (web/events/index.html, a real file, so it wins); the events below it are the player
+/events/*      /index.html  200

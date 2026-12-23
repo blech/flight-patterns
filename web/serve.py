@@ -14,9 +14,11 @@ import sys
 from pathlib import Path
 
 # the player's day addresses, /<region>/<date>, are all index.html (as web/_redirects has Netlify do), for every
-# region in regions.json; and so are the diversions pages, /diversions/<region>/<date>/<airport>
+# region in regions.json; and so are the diversions pages, /diversions/<region>/<date>/<airport>, and the events pages,
+# /events/<region>/<date>/<code> (but not /events itself, the table page, nor its files)
 REGIONS = json.loads((Path(__file__).resolve().parent / "regions.json").read_text())
-ROUTE = re.compile(rf"^/({'|'.join(map(re.escape, [*REGIONS, 'diversions']))})(/[^?#]*)?(?:[?#].*)?$")
+ROUTE = re.compile(rf"^(/({'|'.join(map(re.escape, [*REGIONS, 'diversions']))})(/[^?#]*)?"
+                   rf"|/events/({'|'.join(map(re.escape, REGIONS))})(/[^?#]*)?)(?:[?#].*)?$")
 
 
 class NoCache(http.server.SimpleHTTPRequestHandler):

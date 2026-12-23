@@ -451,3 +451,23 @@ html.about body { overflow: visible; height: auto; }  /* the page scrolls, not b
 .about table { border-collapse: collapse; }
 .about th { text-align: left; font-weight: 600; padding: 3px 18px 3px 0; white-space: nowrap; color: #ddd; vertical-align: top; }
 .about td { padding: 3px 0; }
+
+/* /events: the table of events (web/events/index.html) */
+.events main { max-width: 980px; }
+.events .muted { color: var(--muted); }
+.events .choices { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: baseline; margin: 6px 0 14px; font-size: 13px; }
+.events .choices select, .events .choices input { font: inherit; color: #eee; background: #111; border: 1px solid #333; border-radius: 3px; padding: 2px 4px; }
+.events .choices input { width: 11em; }
+.events table { width: 100%; font-size: 14px; }
+.events th { color: #ddd; font-weight: 600; border-bottom: 1px solid #333; padding: 4px 14px 4px 0; cursor: help; }
+.events th[data-sort] { cursor: pointer; }
+.events th[aria-sort="descending"]::after { content: " ▾"; color: var(--accent); }
+.events th[aria-sort="ascending"]::after { content: " ▴"; color: var(--accent); }
+.events td { padding: 3px 14px 3px 0; border-bottom: 1px solid #1a1a1a; white-space: nowrap; }
+.events .num { text-align: right; }
+.events td.span, .events .code { font-family: "B612 Mono", monospace; font-size: 12px; }
+.events tbody tr:hover { background: #111; }
+.events .key { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin-top: 22px; font-size: 12px; color: var(--muted); }
+.events .key dt { color: #bbb; }
+.events .key dd { margin: 0; }
+@media (max-width: 640px) { .events table { font-size: 12px; } .events td, .events th { padding-right: 8px; } }

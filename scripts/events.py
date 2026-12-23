@@ -602,7 +602,8 @@ def build_events(eps: list[Episode], outcomes: pd.DataFrame, s: pd.DataFrame, ar
         moments.append([float(end), top["code"], "recovered", "recovered", True])
 
         return dict(
-            code=top["code"], day=day.isoformat() if day else _local_day(start, top["tz"]), region=region, areas=ev_areas,
+            code=top["code"], day=day.isoformat() if day else _local_day(start, top["tz"]), region=region,
+            tz=top["tz"], areas=ev_areas,
             area_names=[cen.at[a, "area_name"] for a in ev_areas], airports=codes, start=float(start),
             end=float(end), box=[min(lons), min(lats), max(lons), max(lats)],
             arrivals=dict(total=len(fl), diverted=count["diverted"], turned_back=count["turned back"],

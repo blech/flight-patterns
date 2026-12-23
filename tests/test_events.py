@@ -618,3 +618,9 @@ def test_departures_column_only_counts_short_bins(areas):
     outs = [outcome("a1", "SF", "2026-11-18T18:00"), outcome("a2", "SF", "2026-11-18T18:10")]
     e = build([ep("SF", "2026-11-18T17:45", "2026-11-18T19:00")], outs, areas, s)[0]
     assert e["departures"]["to_short"] == 0
+
+
+def test_event_has_its_airports_time_zone(areas):
+    e = build([ep("LON", "2026-11-18T08:00", "2026-11-18T09:00")],
+              [outcome("l1", "LON", "2026-11-18T08:10", dest="LHR", expected=None, outcome="held")], areas)[0]
+    assert e["tz"] == "Europe/London"

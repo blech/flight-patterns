@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en" class="about events">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Events - Flight Patterns</title>
+    <meta name="description" content="Disruptions at airports: diversions, turn-backs, go-arounds, long holds and departures that stopped, gathered into events.">
+    <link rel="canonical" href="https://patterns.husk.org/events">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body class="about events">
+
+<header id="huskorg">
+    <h1>patterns.husk.org / events</h1>
+</header>
+
+<main>
+    <form id="choices" class="choices" onsubmit="return false">
+        <label>Region <select id="region"></select></label>
+        <label>Month <select id="month"><option value="">Any</option></select></label>
+        <label>Airport <input id="airport" type="search" placeholder="code or city" autocomplete="off" spellcheck="false"></label>
+        <span id="count" class="muted"></span>
+    </form>
+
+    <table id="events">
+        <thead>
+            <tr>
+                <th data-sort="date" title="The local day, from 03:00">Date</th>
+                <th title="The airport areas affected; an area is the airports of one city">Area</th>
+                <th title="The airports the affected flights were trying to land at">Airports</th>
+                <th title="From the first sign of disruption to recovery, local time">Time span</th>
+                <th data-sort="hours" class="num" title="From the first sign of disruption to recovery">Hours</th>
+                <th data-sort="arrivals" class="num" title="Flights to this area that diverted, turned back, went around or held for 10 minutes or more">Arrivals</th>
+                <th data-sort="departures" class="num" title="Fewer flights left for this area than usually do at this time of day">Departures</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+    <p id="status" class="muted"></p>
+
+    <dl class="key">
+        <dt>Arrivals</dt><dd>flights to the area that diverted, turned back, went around or held for 10 minutes or more</dd>
+        <dt>Departures</dt><dd>how many fewer flights left for the area than usually do at that time of day</dd>
+        <dt>Time span</dt><dd>from the first sign of disruption to recovery, in the area’s local time</dd>
+    </dl>
+</main>
+
+<script type="module" src="/events/page.js"></script>
+</body>
+</html>

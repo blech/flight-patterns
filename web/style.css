@@ -302,6 +302,7 @@ body:has(#ui.hidden, #ui.idle) header h1 { font-size: 20px; line-height: 30px; l
 #guide .label.left { transform: translate(calc(-100% - 14px), -50%); border-left: none; }
 #guide .label.left.key { border-right: 2px solid var(--accent); }
 #guide .label.left.ring { transform: translate(calc(-100% - 20px), -50%); }
+#guide .label.unplaced { transform: none; }
 #div-list > .moment > span:last-child { grid-column: 2 / -1; }
 
 /* ------------------------------------------------------------ overlays */

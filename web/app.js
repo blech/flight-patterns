@@ -2187,6 +2187,7 @@ function momentAt(m, T) {
     const path = pathOf(d, m.row);  // none until its chunks are in
     return path ? positionAt(path, T) || positionAt(path, m.t - d.meta.start) : null;
   }
+  if (m.x != null) return { x: m.x, y: m.y };  // the file's position for the airport (the basemap has only 50)
   return m.airport ? airportAt(m.airport) : null;
 }
 // stop at a moment, with its aircraft selected (its path and card), until play carries on
@@ -2215,6 +2216,12 @@ function drawGuide() {
     if (at && !items.some((i) => i.ring && i.m && i.m.airport === e.airports[0])) items.push({ at, ring: true });
   }
   const kids = [], placed = [];
+  // a moment with nowhere to put it still shows its label, under the controls
+  const spare = $("play").closest(".bar").getBoundingClientRect().bottom + 16;
+  items.filter((i) => i.m && !i.at).forEach(({ m }, k) => {
+    kids.push(el("span", { className: `label unplaced${m.key ? " key" : ""}`, style: `left: 18px; top: ${spare + k * LABEL_LINE_PX}px`,
+      textContent: labelText(m, timeText(m.t * 1000, d.meta.tz, state.dates)) }));
+  });
   for (const { m, at, ring } of items) {
     if (!at) continue;
     const [u, v] = toCanvas(at.x, at.y).map((c) => c / dpr);

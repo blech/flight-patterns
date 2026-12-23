@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["numpy"]
+# dependencies = ["numpy", "pandas", "pyproj"]
 # ///
 """Add events.py's events to player exports that already exist: events-<h>.json beside each day's other files,
 named in its meta.json (`meta.events`), for the player's /events pages. No export is redone.
@@ -13,8 +13,9 @@ first seen before the day's start is first seen at it there), and a diversion's 
 same aircraft's next row under the same callsign, first seen within ONWARD_S of its landing. The file:
 
     {"events": [{code, areas (names), airports, tz, start, end (UTC seconds), arrivals, departures,
-                 moments: [{t, row (of the flight, or -1), airport (for departures, the peak and recovery), kind,
-                            text, key (pause there)}, ...],
+                 moments: [{t, row (of the flight, or -1), airport (for departures, the peak and recovery), x, y
+                            (the airport's position, projected metres, or null: the player's basemap has only the
+                            busiest 50), kind, text, key (pause there)}, ...],
                  box (projected metres: the flights from 10 minutes before the start to their landing, and their
                       onward flights, within BOX_REACH_M of where they were at their first symptom; padded),
                  flights: [{row, outcome, origin, expected, dest, first (first symptom), landed, next (row of the
@@ -84,8 +85,23 @@ def _box(v: dict, sel: np.ndarray, centre) -> list | None:
     return [round(cx - pw / 2), round(cy - ph / 2), round(cx + pw / 2), round(cy + ph / 2)]
 
 
-def events_doc(events: list[dict], flights: dict, v: dict, day_start: float) -> tuple[dict, int]:
-    """The events file for one export, and how many of the events' flights weren't found in it."""
+def airport_locator(region: str):
+    """code -> (lat, lon), from the region's major airports (which have IST and BER, missing from openflights), else
+    any openflights airport; None if unknown."""
+    import airports
+    majors = {a.code: (a.lat, a.lon) for a in airports.major_airports(region)}
+
+    def locate(code):
+        if code in majors:
+            return majors[code]
+        info = airports.airport_info(code)
+        return (info[2], info[3]) if info else None
+    return locate
+
+
+def events_doc(events: list[dict], flights: dict, v: dict, day_start: float, place=None) -> tuple[dict, int]:
+    """The events file for one export, and how many of the events' flights weren't found in it. place: airport code ->
+    projected (x, y), or None."""
     cols = flights["columns"]
     order = np.argsort(v["row"], kind="stable")
     rows_sorted = v["row"][order]
@@ -130,9 +146,12 @@ def events_doc(events: list[dict], flights: dict, v: dict, day_start: float) -> 
             if "/" in subject:
                 if subject not in row_of:
                     continue
-                moments.append(dict(t=t, row=row_of[subject], airport=None, kind=kind, text=text, key=key))
+                moments.append(dict(t=t, row=row_of[subject], airport=None, x=None, y=None, kind=kind, text=text,
+                                    key=key))
             else:
-                moments.append(dict(t=t, row=-1, airport=subject, kind=kind, text=text, key=key))
+                xy = place(subject) if place else None
+                moments.append(dict(t=t, row=-1, airport=subject, x=xy[0] if xy else None, y=xy[1] if xy else None,
+                                    kind=kind, text=text, key=key))
         centre = tuple(np.median(np.array(starts), axis=0)) if starts else None
         out.append(dict(code=e["code"], areas=e["area_names"], airports=e["airports"], tz=e.get("tz"),
                         start=e["start"], end=e["end"], arrivals=e["arrivals"], departures=e["departures"],
@@ -140,9 +159,10 @@ def events_doc(events: list[dict], flights: dict, v: dict, day_start: float) -> 
     return dict(events=out), missing
 
 
-def attach(d: Path, events: list[dict]) -> str | None:
+def attach(d: Path, events: list[dict], locate=None) -> str | None:
     """Write the events of export d's day and region into it and name the file in its meta.json; returns the name
-    (None, and any old file dropped from meta, if the day has none)."""
+    (None, and any old file dropped from meta, if the day has none). locate: airport code -> (lat, lon) or None
+    (default airport_locator)."""
     date, region = d.name[:10], d.name[11:]
     mine = [e for e in events if e["day"] == date and e["region"] == region]
     meta = json.loads((d / "meta.json").read_text())
@@ -150,7 +170,14 @@ def attach(d: Path, events: list[dict]) -> str | None:
     name = None
     if mine:
         flights = json.loads((d / meta["flights"]).read_text())
-        doc, missing = events_doc(mine, flights, export_vertices(d, meta), meta["start"])
+        from pyproj import Transformer
+        tf = Transformer.from_crs("EPSG:4326", meta["proj"], always_xy=True)
+        locate = locate or airport_locator(region)
+
+        def place(code):
+            ll = locate(code)
+            return tuple(round(float(c)) for c in tf.transform(ll[1], ll[0])) if ll else None
+        doc, missing = events_doc(mine, flights, export_vertices(d, meta), meta["start"], place)
         data = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
         name = f"events-{hashlib.sha1(data).hexdigest()[:10]}.json"
         (d / name).write_bytes(data)
@@ -170,9 +197,10 @@ def main(argv=None) -> None:
     opts = ap.parse_args(argv)
     for p in opts.events:
         doc = json.loads(p.read_text())
+        locate = airport_locator(doc["region"])  # once per region: it reads the airport databases
         for d in sorted(opts.data.glob(f"*-{doc['region']}")):
             if (d / "meta.json").exists() and d.name[:10] in doc["days"]:
-                attach(d, doc["events"])
+                attach(d, doc["events"], locate)
 
 
 if __name__ == "__main__":

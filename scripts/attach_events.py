@@ -99,6 +99,18 @@ def airport_locator(region: str):
     return locate
 
 
+UNLABELLED = {"hold"}  # moments the player doesn't label: a busy day's holds (New York, 12 Nov) bury the rest
+
+
+def _onward_dest(flights: dict, row: int) -> str | None:
+    """Where a flights-table row landed (dictionary-coded), or None."""
+    v = flights["columns"].get("dest", [None] * (row + 1))[row]
+    names = flights.get("dicts", {}).get("airports")
+    if isinstance(v, int) and v >= 0 and names:
+        return names[v]
+    return v if isinstance(v, str) else None
+
+
 def events_doc(events: list[dict], flights: dict, v: dict, day_start: float, place=None) -> tuple[dict, int]:
     """The events file for one export, and how many of the events' flights weren't found in it. place: airport code ->
     projected (x, y), or None."""
@@ -143,6 +155,8 @@ def events_doc(events: list[dict], flights: dict, v: dict, day_start: float, pla
         # flight not found here are left out
         moments = []
         for t, subject, kind, text, key in e["moments"]:
+            if kind in UNLABELLED:
+                continue
             if "/" in subject:
                 if subject not in row_of:
                     continue
@@ -152,6 +166,13 @@ def events_doc(events: list[dict], flights: dict, v: dict, day_start: float, pla
                 xy = place(subject) if place else None
                 moments.append(dict(t=t, row=-1, airport=subject, x=xy[0] if xy else None, y=xy[1] if xy else None,
                                     kind=kind, text=text, key=key))
+        # a diverted or turned-back flight's onward flight leaving: a label, not a pause
+        for f in fl:
+            if f["next"] >= 0:
+                to = _onward_dest(flights, f["next"]) or f["expected"] or "?"
+                moments.append(dict(t=f["onward_left"], row=f["next"], airport=None, x=None, y=None, kind="onward",
+                                    text=f"{cols['callsign'][f['next']]} leaves {f['dest'] or '?'} for {to}", key=False))
+        moments.sort(key=lambda m: m["t"])
         centre = tuple(np.median(np.array(starts), axis=0)) if starts else None
         out.append(dict(code=e["code"], areas=e["area_names"], airports=e["airports"], tz=e.get("tz"),
                         start=e["start"], end=e["end"], arrivals=e["arrivals"], departures=e["departures"],

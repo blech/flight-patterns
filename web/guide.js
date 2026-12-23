@@ -19,8 +19,13 @@ export function crossed(moments, from, to) {
 }
 
 // the labels showing at t: moments from LABEL_S before it, newest first
-export function showing(moments, t) {
-  return moments.filter((m) => m.t <= t && t < m.t + LABEL_S).sort((a, b) => b.t - a.t).slice(0, MAX_LABELS);
+export const GONE_S = 180;  // an aircraft's label stays this long after it was last seen (landed, or out of coverage)
+
+// the labels showing at t (UTC s), newest first: each for LABEL_S from its moment, an aircraft's no longer than GONE_S
+// after lastSeen(m), when it was last seen (undefined: not known, or an airport's)
+export function showing(moments, t, lastSeen = () => undefined) {
+  const until = (m) => Math.min(m.t + LABEL_S, (lastSeen(m) ?? Infinity) + GONE_S);
+  return moments.filter((m) => m.t <= t && t < until(m)).sort((a, b) => b.t - a.t).slice(0, MAX_LABELS);
 }
 
 export const labelText = (m, time) => `${time}, ${m.text}`;

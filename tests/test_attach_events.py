@@ -124,13 +124,13 @@ def test_moments_name_a_row_or_an_airport(tmp_path):
     d = tmp_path / "2026-11-18-us"
     write_export(d, [(0, [(0, 0, START + 1000), (5_000, 0, START + 5000)])], [("UAL1", "a")])
     ev = event([flight("a", START + 1000, START + 5000, "held")])
-    ev["moments"] = [[START + 1600, f"a/{int(START + 1000)}", "hold", "UAL1 holds (12 min)", True],
+    ev["moments"] = [[START + 1600, f"a/{int(START + 1000)}", "go-around", "UAL1 goes around", True],
                      [START + 2000, "zz/123", "go-around", "XYZ9 goes around", False],    # not in the export
                      [START + 3000, "SFO", "dep-stop", "departures from SFO stop", True],
                      [START + 9000, "SFO", "recovered", "recovered", True]]
     doc = json.loads((d / attach(d, [ev], locate=lambda c: None)).read_text())
     assert doc["events"][0]["moments"] == [
-        dict(t=START + 1600, row=0, airport=None, x=None, y=None, kind="hold", text="UAL1 holds (12 min)", key=True),
+        dict(t=START + 1600, row=0, airport=None, x=None, y=None, kind="go-around", text="UAL1 goes around", key=True),
         dict(t=START + 3000, row=-1, airport="SFO", x=None, y=None, kind="dep-stop", text="departures from SFO stop",
              key=True),
         dict(t=START + 9000, row=-1, airport="SFO", x=None, y=None, kind="recovered", text="recovered", key=True)]
@@ -150,3 +150,21 @@ def test_airport_moments_carry_their_position(tmp_path):
     x, y = Transformer.from_crs("EPSG:4326", "EPSG:5070", always_xy=True).transform(-80.0956, 26.6832)
     assert abs(pbi["x"] - x) < 1 and abs(pbi["y"] - y) < 1
     assert xxx["x"] is None and xxx["y"] is None
+
+
+def test_holds_unlabelled_and_onward_departures_labelled(tmp_path):
+    # UAL1 diverts to FAT (row 0) and flies on to SFO (row 1, first seen at 6000); holds get no moment
+    d = tmp_path / "2026-11-18-us"
+    write_export(d, [(0, [(0, 0, START + 1000), (50_000, 0, START + 5000)]),
+                     (1, [(50_000, 0, START + 6000), (10_000, 20_000, START + 8000)])],
+                 [("UAL1", "a"), ("UAL1", "a")])
+    fl = json.loads((d / "flights-x.json").read_text())
+    fl["columns"]["dest"], fl["dicts"]["airports"] = [0, 1], ["FAT", "OAK"]   # it went on to OAK, not SFO
+    (d / "flights-x.json").write_text(json.dumps(fl))
+    ev = event([flight("a", START + 1000, START + 5000, "diverted")])
+    ev["moments"] = [[START + 1600, f"a/{int(START + 1000)}", "hold", "UAL1 holds (12 min)", True],
+                     [START + 4000, f"a/{int(START + 1000)}", "divert", "UAL1 diverts to FAT", True]]
+    ms = json.loads((d / attach(d, [ev], locate=lambda c: None)).read_text())["events"][0]["moments"]
+    assert [(m["t"], m["row"], m["kind"], m["text"], m["key"]) for m in ms] == [
+        (START + 4000, 0, "divert", "UAL1 diverts to FAT", True),
+        (START + 6000, 1, "onward", "UAL1 leaves FAT for OAK", False)]

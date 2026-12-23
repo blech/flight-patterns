@@ -78,11 +78,15 @@ def _symptom_rows(f: pd.DataFrame, events: pd.DataFrame, tcol: str) -> pd.DataFr
     return m.astype({"flight_id": f["flight_id"].dtype})
 
 
+LANDED_S = 120  # a diversion's nearest point to the expected airport this close to its landing is the landing
+
+
 def flight_outcomes(f: pd.DataFrame, div: pd.DataFrame, holds: pd.DataFrame, gas: pd.DataFrame,
                     areas: pd.DataFrame, turn_away: dict | None = None) -> pd.DataFrame:
     """One row per affected flight: flight_id, icao, callsign, t0, t1, origin, dest, expected, area (the area it was
     trying to land in), origin_area, outcome (OUTCOMES, the first that applies), first_t, symptoms ([(t, kind, detail)]
-    in time order: go-around/airport, hold/minutes, turn-away/where it landed, turn-back/its origin) and onward_t1
+    in time order: go-around/airport, hold/minutes, turn-away/where it landed (divert/where it landed, at its
+    landing, if it came nearest the expected airport there), turn-back/its origin) and onward_t1
     (when the flight it carried on as landed, else NaN). div: diversions.find rows (likely, and possible ones that
     returned or flew on). turn_away: {(icao, t0): UTC seconds} when a diverted or returned flight turned away; else
     its landing time stands in."""
@@ -101,8 +105,10 @@ def flight_outcomes(f: pd.DataFrame, div: pd.DataFrame, holds: pd.DataFrame, gas
     for r in d.itertuples():
         returned = r.reason == "returned"
         t = (turn_away or {}).get((r.icao, r.t0), r.t1)
-        sym.setdefault(r.flight_id, []).append((float(t), "turn-back" if returned else "turn-away",
-                                                r.origin if returned else r.dest))
+        # nearest the expected airport where it landed: it never turned away from it (UAL2280, ORD to MCO, came down
+        # at Charleston), so the moment is its landing
+        what = "turn-back" if returned else "divert" if t >= r.t1 - LANDED_S else "turn-away"
+        sym.setdefault(r.flight_id, []).append((float(t), what, r.origin if returned else r.dest))
         kind[r.flight_id] = ("turned back" if returned else "diverted", r.expected)
 
     # go-arounds
@@ -484,6 +490,7 @@ def _subject(r) -> str:
 
 
 TEXT = {"go-around": "{cs} goes around", "hold": "{cs} holds ({d} min)", "turn-away": "{cs} turns away for {d}",
+        "divert": "{cs} diverts to {d}",
         "turn-back": "{cs} turns back to {d}"}
 
 

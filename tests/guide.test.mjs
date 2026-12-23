@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LABEL_S, MAX_LABELS, crossed, labelText, momentsFor, showing } from "../web/guide.js";
+import { GONE_S, LABEL_S, MAX_LABELS, crossed, labelText, momentsFor, showing } from "../web/guide.js";
 
 // as attach_events.py writes them
 const m = (t, kind, key, row = 5, airport = null) => ({ t, row, airport, kind, text: `${kind} text`, key });
@@ -39,4 +39,11 @@ test("labels show from their moment for LABEL_S, newest first, at most MAX_LABEL
 
 test("a label's words: the time as the clock shows it, then what happened", () => {
   assert.equal(labelText({ text: "KAL023 turns away for LAX" }, "12:18 PM"), "12:18 PM, KAL023 turns away for LAX");
+});
+
+test("an aircraft's label goes GONE_S after it was last seen, as its trail fades (UAL2280 landing at CHS)", () => {
+  const ms = [m(1000, "divert", false, 5), m(1000, "dep-stop", true, -1, "MCO")];
+  const lastSeen = (x) => (x.row === 5 ? 1000 : undefined);
+  assert.deepEqual(showing(ms, 1000 + GONE_S - 1, lastSeen).map((x) => x.kind), ["divert", "dep-stop"]);
+  assert.deepEqual(showing(ms, 1000 + GONE_S, lastSeen).map((x) => x.kind), ["dep-stop"]);  // an airport's stays
 });

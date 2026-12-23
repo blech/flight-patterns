@@ -72,8 +72,23 @@ def test_outcome_priority(areas):
     r = o.iloc[0]
     assert r["outcome"] == "diverted" and r["area"] == "SF" and r["origin_area"] == "LA"
     assert r["first_t"] == ts("2026-11-18T17:33")
-    assert [k for _, k, _ in r["symptoms"]] == ["go-around", "go-around", "turn-away"]
+    # no turn-away time known: the landing stands in, so it diverted, with no turn away seen
+    assert [k for _, k, _ in r["symptoms"]] == ["go-around", "go-around", "divert"]
     assert r["onward_t1"] == ts("2026-11-18T20:50")
+
+
+def test_turn_away_at_the_landing_is_a_divert(areas):
+    # UAL2280 (ORD-MCO, 14 Dec 2026) came nearest Orlando where it landed, at Charleston: it never turned away
+    from events import flight_outcomes
+    f = flights(("a1", "UAL2280", "ORD", "CHS", "2026-12-14T14:00", "2026-12-14T16:41"),
+                ("a2", "ASA597", "LAX", "FAT", "2026-11-18T16:30", "2026-11-18T18:40"))
+    t1 = ts("2026-12-14T16:41")
+    d = pd.concat([div(f, "a1", expected="SFO"), div(f, "a2")])
+    o = flight_outcomes(f, d, NO_HOLDS, NO_GAS, areas,
+                        turn_away={("a1", ts("2026-12-14T14:00")): t1 - 1, ("a2", ts("2026-11-18T16:30")): ts("2026-11-18T18:00")})
+    sym = dict(zip(o["callsign"], o["symptoms"]))
+    assert sym["UAL2280"] == [(t1 - 1, "divert", "CHS")]
+    assert sym["ASA597"] == [(ts("2026-11-18T18:00"), "turn-away", "FAT")]
 
 
 def test_short_hold_not_counted(areas):

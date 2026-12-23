@@ -2209,7 +2209,9 @@ function drawGuide() {
     return;
   }
   const dpr = window.devicePixelRatio || 1, T = state.T, now = d.meta.start + T;
-  const items = showing(guideMoments(), now).map((m) => ({ m, at: momentAt(m, T), ring: m.row < 0 }));
+  // an aircraft's label goes soon after it was last seen (its path, once its chunks are in)
+  const lastSeen = (m) => { const p = m.row >= 0 ? pathOf(d, m.row) : null; return p ? d.meta.start + p.end : undefined; };
+  const items = showing(guideMoments(), now, lastSeen).map((m) => ({ m, at: momentAt(m, T), ring: m.row < 0 }));
   // a departures-only event's airport is ringed while it lasts
   for (const e of evEvents(d.ev, state.ev.code)) {
     const at = !e.arrivals.total && e.start <= now && now <= e.end ? airportAt(e.airports[0]) : null;

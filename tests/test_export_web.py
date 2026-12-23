@@ -497,3 +497,22 @@ def test_a_diversion_without_next_flight_finds_its_onward_flight_from_the_csv():
     csv["onward_min"] = pd.array([60, pd.NA], dtype="Int64")  # nothing of this aircraft's starts then
     f = diversions_table(csv, flights, fid, x, y, t, day="2026-11-18")["flights"][0]
     assert (f["next"], f["onward_left"], f["onward_landed"]) == (-1, None, None)
+
+
+def test_basemap_has_no_state_lines(tmp_path, monkeypatch):
+    # Without national borders beside them, state lines ran on past the US (Washington's into Canada)
+    import export_web
+    called = []
+    monkeypatch.setattr(export_web.basemap, "state_lines", lambda *a, **k: called.append(1) or [[(-120.0, 45.0), (-110.0, 45.0)]])
+    monkeypatch.setattr(export_web.basemap, "runways", lambda *a, **k: [])
+    monkeypatch.setattr(export_web, "basemap_airports", lambda view, n: [])
+    monkeypatch.setattr(export_web, "grid_points", lambda *a, **k: [])
+    from pyproj import Transformer
+    import flightgeo
+    view = flightgeo.VIEWS["us"]
+    tr = Transformer.from_crs("EPSG:4326", view["proj"], always_xy=True)
+    out = tmp_path / "basemap-us.json.gz"
+    export_web.export_basemap(out, view, tr, (-3e6, 0.0, 3e6, 4e6), 50)
+    import gzip, json
+    d = json.loads(gzip.decompress(out.read_bytes()))
+    assert d["layers"]["states"] == {"starts": [], "xy": []} and not called

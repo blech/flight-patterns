@@ -452,7 +452,9 @@ def export_basemap(path: Path, view: dict, transformer, box, n_airports: int, ru
                     coast.append(list(ring) + [ring[0]])
     else:
         print(f"warning: {basemap.LAND_50M} not found; no coastline", file=sys.stderr)
-    states = basemap.state_lines() if basemap.STATES.exists() else []
+    # No state lines: without national borders beside them, Washington's ran on north into Canada (the countries
+    # file is coarser than the states one). The layer stays, empty, so the player reads it as before.
+    states: list = []
     airports = basemap_airports(view, n_airports)
     near = [(c, la, lo) for c, la, lo, _ in airports]
     every = basemap.runways(lonlat)

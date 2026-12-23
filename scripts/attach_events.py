@@ -169,9 +169,10 @@ def events_doc(events: list[dict], flights: dict, v: dict, day_start: float, pla
         # a diverted or turned-back flight's onward flight leaving: a label, not a pause
         for f in fl:
             if f["next"] >= 0:
+                # "flies on", as the tally's "flew on": the same flight carrying on, not a new departure
                 to = _onward_dest(flights, f["next"]) or f["expected"] or "?"
                 moments.append(dict(t=f["onward_left"], row=f["next"], airport=None, x=None, y=None, kind="onward",
-                                    text=f"{cols['callsign'][f['next']]} leaves {f['dest'] or '?'} for {to}", key=False))
+                                    text=f"{cols['callsign'][f['next']]} flies on to {to}", key=False))
         moments.sort(key=lambda m: m["t"])
         centre = tuple(np.median(np.array(starts), axis=0)) if starts else None
         out.append(dict(code=e["code"], areas=e["area_names"], airports=e["airports"], tz=e.get("tz"),

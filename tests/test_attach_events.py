@@ -167,4 +167,4 @@ def test_holds_unlabelled_and_onward_departures_labelled(tmp_path):
     ms = json.loads((d / attach(d, [ev], locate=lambda c: None)).read_text())["events"][0]["moments"]
     assert [(m["t"], m["row"], m["kind"], m["text"], m["key"]) for m in ms] == [
         (START + 4000, 0, "divert", "UAL1 diverts to FAT", True),
-        (START + 6000, 1, "onward", "UAL1 leaves FAT for OAK", False)]
+        (START + 6000, 1, "onward", "UAL1 flies on to OAK", False)]
